@@ -7,7 +7,7 @@ A native macOS real-time PlantUML IDE featuring live vector preview, syntax high
 - **Real-Time Live Rendering**: Uses a persistent local PlantUML PicoWeb rendering daemon over loopback HTTP for low-latency SVG updates while keeping the last valid diagram visible during incomplete edits. Local `!include` directives resolve via process piping against the active file or workspace folder.
 - **Native Code Editor**: Custom syntax highlighting for PlantUML directives, preprocessor commands, comments, strings, hex colors, arrows, and keywords, plus context-aware autocomplete (`⌃Space` / `Tab`) and error-line jumping.
 - **Visual Parameters Inspector**: Bidirectional synchronization between diagram UI controls (target dimensions, layout direction, routing style, spacing, themes, colors, fonts, shadows, monochrome, handwritten mode) and `.puml` directives.
-- **IDE Workspace Explorer**: Resizable file tree sidebar supporting folder browsing, filename filtering, a **PUML**-only filter, external filesystem monitoring, context-menu actions (`New Diagram Here…`, `Copy !include Directive`, `Reveal in Finder`), and folder drag-and-drop.
+- **IDE Workspace Explorer**: Resizable file tree sidebar supporting folder browsing, filename filtering, a **PUML**-only filter, external filesystem monitoring, multi-file in-memory unsaved buffers with persistent orange indicators and **Save All**, context-menu actions (`New Diagram Here…`, `Copy !include Directive`, `Reveal in Finder`), and folder drag-and-drop.
 - **Toggleable 4-Pane Layout**: Show or hide **Files** (`⌘B`), **Text** (`⌘1`), **Diagram** (`⌘2`), and **Params** (`⌘3`) independently, with pan/zoom gestures and Light / Grid / Dark canvas backdrops.
 - **High-Resolution Export**: Exports crisp opaque RGB JPEG images at `1x`–`4x` presets or custom pixel widths with embedded DPI metadata, alongside `2×` PNG and vector SVG export.
 
@@ -45,7 +45,7 @@ make clean
 | `⌥⌘N` | New Diagram in Folder… |
 | `⌘O` | Open File… |
 | `⇧⌘O` | Open Folder… |
-| `⌘S` / `⇧⌘S` | Save / Save As… |
+| `⌘S` / `⇧⌘S` / `⌥⌘S` | Save / Save As… / Save All |
 | `⇧⌘E` | Export High-Res JPEG… |
 | `⌘B` | Toggle Files Sidebar |
 | `⌘1` | Toggle Text Pane |

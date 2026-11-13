@@ -3,7 +3,8 @@ import PlantUMLStudioCore
 import SwiftUI
 
 struct CodeEditorView: NSViewRepresentable {
-    @Binding var text: String
+    let text: String
+    let documentIdentity: String
     var errorLine: Int?
     var jumpToLineTrigger: (line: Int, nonce: UUID)?
     var onTextEdited: (String) -> Void
@@ -21,6 +22,7 @@ struct CodeEditorView: NSViewRepresentable {
         context.coordinator.hostView = host
         context.coordinator.textView = textView
         context.coordinator.gutterView = host.gutterView
+        context.coordinator.lastDocumentIdentity = documentIdentity
 
         textView.string = text
         context.coordinator.applyHighlighting(errorLine: errorLine)
@@ -35,7 +37,20 @@ struct CodeEditorView: NSViewRepresentable {
         let textView = host.textView
         let gutter = host.gutterView
 
-        if textView.string != text {
+        let didSwitchDocument = context.coordinator.lastDocumentIdentity != documentIdentity
+        if didSwitchDocument {
+            context.coordinator.lastDocumentIdentity = documentIdentity
+            context.coordinator.dismissAutocomplete()
+            context.coordinator.isApplyingExternalUpdate = true
+            textView.string = text
+            // Reset undo stack per file switch so Cmd+Z never reverts into another file's buffer.
+            textView.undoManager?.removeAllActions()
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            context.coordinator.isApplyingExternalUpdate = false
+            context.coordinator.applyHighlighting(errorLine: errorLine)
+            host.syncTextViewWidthAndGutter()
+        } else if textView.string != text {
             context.coordinator.isApplyingExternalUpdate = true
             let selected = textView.selectedRanges
             let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
@@ -80,6 +95,7 @@ struct CodeEditorView: NSViewRepresentable {
         weak var textView: PlantUMLTextView?
         weak var gutterView: LineNumberGutterView?
         var isApplyingExternalUpdate = false
+        var lastDocumentIdentity: String?
         var lastHighlightedErrorLine: Int?
         var lastJumpNonce: UUID?
 
@@ -93,12 +109,15 @@ struct CodeEditorView: NSViewRepresentable {
             self.parent = parent
         }
 
+        func dismissAutocomplete() {
+            autocompletePanel.hide()
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternalUpdate, let textView else { return }
             let updated = textView.string
             applyHighlighting(errorLine: parent.errorLine)
             gutterView?.needsDisplay = true
-            parent.text = updated
             parent.onTextEdited(updated)
             dismissedForOffset = nil
             refreshAutocomplete(forceTrigger: false)

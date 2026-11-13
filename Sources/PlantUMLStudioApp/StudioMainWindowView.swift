@@ -392,9 +392,12 @@ struct StudioMainWindowView: View {
                     }
                 } label: {
                     Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("More export formats (PNG / SVG)")
             }
@@ -484,7 +487,8 @@ struct StudioMainWindowView: View {
             }
 
             CodeEditorView(
-                text: $viewModel.sourceCode,
+                text: viewModel.sourceCode,
+                documentIdentity: viewModel.activeDocumentIdentity,
                 errorLine: viewModel.syntaxError?.line,
                 jumpToLineTrigger: viewModel.jumpToLineTrigger,
                 onTextEdited: { newText in

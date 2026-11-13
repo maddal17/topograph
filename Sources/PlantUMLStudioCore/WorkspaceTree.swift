@@ -68,6 +68,21 @@ public struct FlatTreeEntry: Identifiable, Sendable, Equatable {
     }
 }
 
+/// In-memory buffer tracking unsaved edits and disk baseline for an opened workspace file.
+public struct UnsavedFileBuffer: Sendable, Equatable {
+    public let canonicalPath: String
+    public let url: URL
+    public var content: String
+    public var savedBaseline: String?
+
+    public init(canonicalPath: String, url: URL, content: String, savedBaseline: String?) {
+        self.canonicalPath = canonicalPath
+        self.url = url
+        self.content = content
+        self.savedBaseline = savedBaseline
+    }
+}
+
 /// Bounded recursive directory scanner and virtual tree flattener for workspace navigation.
 public enum WorkspaceScanner {
     public static let plantUMLExtensions: Set<String> = ["puml", "plantuml", "iuml", "wsd", "pu"]
@@ -152,6 +167,20 @@ public enum WorkspaceScanner {
             }
         }
         return nil
+    }
+
+    /// Returns true if any descendant file in `node` matches a canonical path in `dirtyPaths`.
+    public static func containsDescendant(in node: FileTreeNode, matchingCanonicalPaths dirtyPaths: Set<String>) -> Bool {
+        guard !dirtyPaths.isEmpty else { return false }
+        if !node.isDirectory {
+            return dirtyPaths.contains(node.id)
+        }
+        for child in node.children {
+            if containsDescendant(in: child, matchingCanonicalPaths: dirtyPaths) {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Private Scanning & Flattening Helpers

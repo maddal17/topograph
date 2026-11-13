@@ -42,6 +42,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var sidebarSearchQuery: String = ""
     @Published public var filterPlantUMLOnly: Bool = false
     @Published public var isScanningWorkspace: Bool = false
+    @Published public private(set) var unsavedBuffers: [String: UnsavedFileBuffer] = [:]
 
     @Published public var isExportSheetPresented: Bool = false
     @Published public var exportOptions: JPEGExportOptions = JPEGExportOptions()
@@ -54,6 +55,8 @@ public final class StudioViewModel: ObservableObject {
 
     private var isSyncingFromEditor = false
     private var isSyncingFromInspector = false
+    private var currentSavedBaseline: String?
+    private var untitledSessionID = UUID()
     private var renderTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
     private var statusClearTask: Task<Void, Never>?
@@ -65,6 +68,7 @@ public final class StudioViewModel: ObservableObject {
     public init() {
         let initialTemplate = StarterTemplate.all[0].code
         self.sourceCode = initialTemplate
+        self.currentSavedBaseline = initialTemplate
         self.params = DiagramParamsSyncEngine.parse(from: initialTemplate)
 
         self.appActiveObserver = NotificationCenter.default.addObserver(
@@ -118,6 +122,26 @@ public final class StudioViewModel: ObservableObject {
         currentFileURL.map(WorkspaceScanner.canonicalPath(for:))
     }
 
+    public var activeDocumentIdentity: String {
+        activeCanonicalFilePath ?? "untitled-\(untitledSessionID.uuidString)"
+    }
+
+    public var hasAnyUnsavedChanges: Bool {
+        isDirty || !unsavedBuffers.isEmpty
+    }
+
+    public var dirtyCanonicalPaths: Set<String> {
+        Set(unsavedBuffers.keys)
+    }
+
+    public func hasUnsavedChanges(forCanonicalPath path: String) -> Bool {
+        unsavedBuffers[path] != nil
+    }
+
+    public func directoryHasUnsavedChanges(_ node: FileTreeNode) -> Bool {
+        WorkspaceScanner.containsDescendant(in: node, matchingCanonicalPaths: dirtyCanonicalPaths)
+    }
+
     private var effectiveRenderDocumentURL: URL? {
         currentFileURL ?? workspaceFolderURL?.appendingPathComponent("Untitled.puml")
     }
@@ -128,8 +152,8 @@ public final class StudioViewModel: ObservableObject {
 
         isSyncingFromEditor = true
         sourceCode = newCode
-        isDirty = true
         params = DiagramParamsSyncEngine.parse(from: newCode)
+        syncActiveBufferDirtyState()
         isSyncingFromEditor = false
 
         scheduleRender(debounceNs: 120_000_000)
@@ -144,11 +168,31 @@ public final class StudioViewModel: ObservableObject {
         let updatedCode = DiagramParamsSyncEngine.apply(newParams, to: sourceCode)
         if updatedCode != sourceCode {
             sourceCode = updatedCode
-            isDirty = true
+            syncActiveBufferDirtyState()
         }
         isSyncingFromInspector = false
 
         scheduleRender(debounceNs: 80_000_000)
+    }
+
+    private func syncActiveBufferDirtyState() {
+        if let url = currentFileURL {
+            let key = WorkspaceScanner.canonicalPath(for: url)
+            if let baseline = currentSavedBaseline, sourceCode == baseline {
+                isDirty = false
+                unsavedBuffers.removeValue(forKey: key)
+            } else {
+                isDirty = true
+                unsavedBuffers[key] = UnsavedFileBuffer(
+                    canonicalPath: key,
+                    url: url.standardizedFileURL,
+                    content: sourceCode,
+                    savedBaseline: currentSavedBaseline
+                )
+            }
+        } else {
+            isDirty = (sourceCode != (currentSavedBaseline ?? ""))
+        }
     }
 
     public func resetAllParameters() {
@@ -211,19 +255,22 @@ public final class StudioViewModel: ObservableObject {
     // MARK: - File Operations
 
     public func newDocument() {
-        guard confirmDiscardIfDirty() else { return }
-        loadFreshContent(StarterTemplate.all[0].code, url: nil, dirty: false)
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        let template = StarterTemplate.all[0].code
+        loadFreshContent(template, url: nil, savedBaseline: template, dirty: false)
         showTransientStatus("New diagram created")
     }
 
     public func loadTemplate(_ template: StarterTemplate) {
-        guard confirmDiscardIfDirty() else { return }
-        loadFreshContent(template.code, url: nil, dirty: false)
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
         showTransientStatus("Loaded template: \(template.name)")
     }
 
     public func openDocumentPanel() {
-        guard confirmDiscardIfDirty() else { return }
+        guard confirmDiscardUntitledIfDirty() else { return }
 
         let panel = NSOpenPanel()
         panel.title = "Open PlantUML File"
@@ -239,12 +286,25 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func openFile(at url: URL) {
+        syncActiveBufferDirtyState()
+        let standardized = url.standardizedFileURL
+        let key = WorkspaceScanner.canonicalPath(for: standardized)
+
+        if let buffered = unsavedBuffers[key] {
+            let diskBaseline = buffered.savedBaseline ?? (try? String(contentsOf: standardized, encoding: .utf8))
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(buffered.content, url: standardized, savedBaseline: diskBaseline, dirty: true)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            showTransientStatus("Opened \(standardized.lastPathComponent) (unsaved edits)")
+            return
+        }
+
         do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            loadFreshContent(content, url: url, dirty: false)
-            expandAncestorsIfInsideWorkspace(for: url)
-            showTransientStatus("Opened \(url.lastPathComponent)")
+            let content = try String(contentsOf: standardized, encoding: .utf8)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(content, url: standardized, savedBaseline: content, dirty: false)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            showTransientStatus("Opened \(standardized.lastPathComponent)")
         } catch {
             presentErrorAlert(title: "Could Not Open File", message: error.localizedDescription)
         }
@@ -273,17 +333,107 @@ public final class StudioViewModel: ObservableObject {
         return false
     }
 
-    private func writeContent(to url: URL) -> Bool {
+    @discardableResult
+    public func saveBuffer(forCanonicalPath canonicalPath: String) -> Bool {
+        if canonicalPath == activeCanonicalFilePath {
+            return saveDocument()
+        }
+        guard let buffer = unsavedBuffers[canonicalPath] else {
+            return true
+        }
         do {
-            try sourceCode.write(to: url, atomically: true, encoding: .utf8)
-            currentFileURL = url
-            isDirty = false
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            expandAncestorsIfInsideWorkspace(for: url)
+            try buffer.content.write(to: buffer.url, atomically: true, encoding: .utf8)
+            unsavedBuffers.removeValue(forKey: canonicalPath)
+            NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
             if workspaceFolderURL != nil {
                 refreshWorkspaceTree(silent: true)
             }
-            showTransientStatus("Saved \(url.lastPathComponent)")
+            showTransientStatus("Saved \(buffer.url.lastPathComponent)")
+            return true
+        } catch {
+            presentErrorAlert(title: "Could Not Save File", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveAllDocuments() -> Bool {
+        syncActiveBufferDirtyState()
+
+        if currentFileURL == nil && isDirty {
+            guard saveDocumentAs() else { return false }
+        }
+
+        let pending = unsavedBuffers.values.sorted {
+            $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+        }
+        guard !pending.isEmpty else {
+            showTransientStatus("All files already saved")
+            return true
+        }
+
+        for buffer in pending {
+            do {
+                try buffer.content.write(to: buffer.url, atomically: true, encoding: .utf8)
+                unsavedBuffers.removeValue(forKey: buffer.canonicalPath)
+                NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
+                if buffer.canonicalPath == activeCanonicalFilePath {
+                    currentSavedBaseline = sourceCode
+                    isDirty = false
+                }
+            } catch {
+                presentErrorAlert(title: "Could Not Save \(buffer.url.lastPathComponent)", message: error.localizedDescription)
+                return false
+            }
+        }
+
+        if workspaceFolderURL != nil {
+            refreshWorkspaceTree(silent: true)
+        }
+        showTransientStatus("Saved \(pending.count) file\(pending.count == 1 ? "" : "s")")
+        return true
+    }
+
+    public func discardUnsavedChanges(for node: FileTreeNode) {
+        guard unsavedBuffers[node.id] != nil else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved changes in \"\(node.name)\"?"
+        alert.informativeText = "Your unsaved edits in \(node.name) will revert to the last saved version on disk."
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        unsavedBuffers.removeValue(forKey: node.id)
+        if node.id == activeCanonicalFilePath {
+            do {
+                let diskContent = try String(contentsOf: node.url, encoding: .utf8)
+                loadFreshContent(diskContent, url: node.url, savedBaseline: diskContent, dirty: false)
+            } catch {
+                presentErrorAlert(title: "Could Not Reload File", message: error.localizedDescription)
+                return
+            }
+        }
+        showTransientStatus("Discarded changes in \(node.name)")
+    }
+
+    private func writeContent(to url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let key = WorkspaceScanner.canonicalPath(for: standardized)
+        do {
+            try sourceCode.write(to: standardized, atomically: true, encoding: .utf8)
+            currentFileURL = standardized
+            currentSavedBaseline = sourceCode
+            isDirty = false
+            unsavedBuffers.removeValue(forKey: key)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            if workspaceFolderURL != nil {
+                refreshWorkspaceTree(silent: true)
+            }
+            showTransientStatus("Saved \(standardized.lastPathComponent)")
             return true
         } catch {
             presentErrorAlert(title: "Could Not Save File", message: error.localizedDescription)
@@ -369,6 +519,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func closeWorkspaceFolder() {
+        guard confirmDiscardIfDirty() else { return }
         stopWatchingFolder()
         workspaceScanTask?.cancel()
         workspaceFolderURL = nil
@@ -419,7 +570,7 @@ public final class StudioViewModel: ObservableObject {
             return
         }
 
-        guard confirmDiscardIfDirty() else { return }
+        guard confirmDiscardUntitledIfDirty() else { return }
         if !isTextVisible && !isDiagramVisible {
             isDiagramVisible = true
         }
@@ -435,7 +586,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func createNewDiagramInFolder(targetDirectory: URL? = nil) {
-        guard confirmDiscardIfDirty() else { return }
+        guard confirmDiscardUntitledIfDirty() else { return }
 
         let baseDir = targetDirectory ?? workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
         let panel = NSSavePanel()
@@ -447,17 +598,19 @@ public final class StudioViewModel: ObservableObject {
 
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
 
+        syncActiveBufferDirtyState()
         let template = StarterTemplate.all[0].code
+        let standardized = destURL.standardizedFileURL
         do {
-            try template.write(to: destURL, atomically: true, encoding: .utf8)
-            NSDocumentController.shared.noteNewRecentDocumentURL(destURL)
-            loadFreshContent(template, url: destURL, dirty: false)
+            try template.write(to: standardized, atomically: true, encoding: .utf8)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(template, url: standardized, savedBaseline: template, dirty: false)
             isTextVisible = true
-            expandAncestorsIfInsideWorkspace(for: destURL)
+            expandAncestorsIfInsideWorkspace(for: standardized)
             if workspaceFolderURL != nil {
                 refreshWorkspaceTree(silent: true)
             }
-            showTransientStatus("Created \(destURL.lastPathComponent)")
+            showTransientStatus("Created \(standardized.lastPathComponent)")
         } catch {
             presentErrorAlert(title: "Could Not Create File", message: error.localizedDescription)
         }
@@ -534,31 +687,81 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    public func confirmDiscardIfDirty() -> Bool {
-        guard isDirty else { return true }
+    private func confirmDiscardUntitledIfDirty() -> Bool {
+        guard currentFileURL == nil && isDirty else { return true }
         let alert = NSAlert()
-        alert.messageText = "Save changes to \"\(currentFileURL?.lastPathComponent ?? "Untitled.puml")\"?"
-        alert.informativeText = "Your unsaved PlantUML edits will be lost if you don't save them."
+        alert.messageText = "Save changes to \"Untitled.puml\"?"
+        alert.informativeText = "Your unsaved edits in the untitled buffer will be lost if you don't save them."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Don't Save")
         alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .warning
 
-        let response = alert.runModal()
-        switch response {
+        switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return saveDocument()
+            return saveDocumentAs()
         case .alertSecondButtonReturn:
+            isDirty = false
             return true
         default:
             return false
         }
     }
 
-    private func loadFreshContent(_ code: String, url: URL?, dirty: Bool) {
+    public func confirmDiscardIfDirty() -> Bool {
+        syncActiveBufferDirtyState()
+
+        var unsavedNames: [String] = unsavedBuffers.values
+            .map { $0.url.lastPathComponent }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if currentFileURL == nil && isDirty {
+            unsavedNames.append("Untitled.puml")
+        }
+
+        guard !unsavedNames.isEmpty else { return true }
+
+        let alert = NSAlert()
+        if unsavedNames.count == 1, let singleName = unsavedNames.first {
+            alert.messageText = "Save changes to \"\(singleName)\"?"
+            alert.informativeText = "Your unsaved PlantUML edits will be lost if you don't save them."
+            alert.addButton(withTitle: "Save")
+        } else {
+            alert.messageText = "Save unsaved changes in \(unsavedNames.count) files?"
+            let previewList = unsavedNames.prefix(8).map { "• \($0)" }.joined(separator: "\n")
+            let suffix = unsavedNames.count > 8 ? "\n…and \(unsavedNames.count - 8) more" : ""
+            alert.informativeText = "The following files have unsaved changes:\n\n\(previewList)\(suffix)"
+            alert.addButton(withTitle: "Save All")
+        }
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if unsavedNames.count == 1 {
+                if let onlyPath = unsavedBuffers.keys.first {
+                    return saveBuffer(forCanonicalPath: onlyPath)
+                }
+                return saveDocument()
+            }
+            return saveAllDocuments()
+        case .alertSecondButtonReturn:
+            unsavedBuffers.removeAll()
+            isDirty = false
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool) {
         isSyncingFromInspector = true
+        if url == nil {
+            untitledSessionID = UUID()
+        }
         sourceCode = code
         currentFileURL = url
+        currentSavedBaseline = savedBaseline
         isDirty = dirty
         params = DiagramParamsSyncEngine.parse(from: code)
         isSyncingFromInspector = false

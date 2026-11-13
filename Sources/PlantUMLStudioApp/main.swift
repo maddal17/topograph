@@ -79,16 +79,21 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
     }
 
     private func observeWindowMetadata() {
-        Publishers.CombineLatest3(viewModel.$currentFileURL, viewModel.$isDirty, viewModel.$workspaceFolderURL)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] url, dirty, workspaceURL in
-                guard let self, let win = self.mainWindow else { return }
-                win.title = self.viewModel.windowTitle
-                win.subtitle = self.viewModel.windowSubtitle
-                win.representedURL = url ?? workspaceURL
-                win.isDocumentEdited = dirty
-            }
-            .store(in: &cancellables)
+        Publishers.CombineLatest4(
+            viewModel.$currentFileURL,
+            viewModel.$isDirty,
+            viewModel.$workspaceFolderURL,
+            viewModel.$unsavedBuffers
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] url, _, workspaceURL, _ in
+            guard let self, let win = self.mainWindow else { return }
+            win.title = self.viewModel.windowTitle
+            win.subtitle = self.viewModel.windowSubtitle
+            win.representedURL = url ?? workspaceURL
+            win.isDocumentEdited = self.viewModel.hasAnyUnsavedChanges
+        }
+        .store(in: &cancellables)
     }
 
     // MARK: - Menu Actions & Validation
@@ -100,6 +105,7 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
     @objc private func menuCloseFolder(_ sender: Any?) { viewModel.closeWorkspaceFolder() }
     @objc private func menuSaveDocument(_ sender: Any?) { viewModel.saveDocument() }
     @objc private func menuSaveDocumentAs(_ sender: Any?) { viewModel.saveDocumentAs() }
+    @objc private func menuSaveAllDocuments(_ sender: Any?) { viewModel.saveAllDocuments() }
     @objc private func menuExportJPEG(_ sender: Any?) { viewModel.openExportJPEGSheet() }
     @objc private func menuExportPNG(_ sender: Any?) { viewModel.exportPNGPanel() }
     @objc private func menuExportSVG(_ sender: Any?) { viewModel.exportSVGPanel() }
@@ -124,6 +130,8 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
             menuItem.state = viewModel.isInspectorVisible ? .on : .off
         case #selector(menuCloseFolder(_:)):
             return viewModel.workspaceFolderURL != nil
+        case #selector(menuSaveAllDocuments(_:)):
+            return viewModel.hasAnyUnsavedChanges
         default:
             break
         }
@@ -163,6 +171,8 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         fileMenu.addItem(withTitle: "Save", action: #selector(menuSaveDocument(_:)), keyEquivalent: "s")
         let saveAs = fileMenu.addItem(withTitle: "Save As…", action: #selector(menuSaveDocumentAs(_:)), keyEquivalent: "s")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
+        let saveAll = fileMenu.addItem(withTitle: "Save All", action: #selector(menuSaveAllDocuments(_:)), keyEquivalent: "s")
+        saveAll.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(.separator())
         let exportJPEG = fileMenu.addItem(withTitle: "Export High-Res JPEG…", action: #selector(menuExportJPEG(_:)), keyEquivalent: "e")
         exportJPEG.keyEquivalentModifierMask = [.command, .shift]
@@ -359,18 +369,75 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
 
-        guard let betaEntry = viewModel.visibleWorkspaceEntries.first(where: { $0.node.name == "beta.puml" }) else {
-            await failSelfTest("beta.puml was not found in visibleWorkspaceEntries")
+        guard let betaEntry = viewModel.visibleWorkspaceEntries.first(where: { $0.node.name == "beta.puml" }),
+              let alphaEntry = viewModel.visibleWorkspaceEntries.first(where: { $0.node.name == "alpha.puml" }) else {
+            await failSelfTest("alpha.puml or beta.puml was not found in visibleWorkspaceEntries")
         }
 
+        // Open alpha.puml and edit via NSTextView (verifies CodeEditorView -> ViewModel dirty sync)
+        viewModel.selectTreeNode(alphaEntry.node)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+
+        guard viewModel.currentFileURL?.lastPathComponent == "alpha.puml" else {
+            await failSelfTest("selectTreeNode did not open alpha.puml")
+        }
+
+        guard let activeTextView = findFirstSubview(of: PlantUMLTextView.self, in: contentView) else {
+            await failSelfTest("Active PlantUMLTextView not found after restoring text pane")
+        }
+
+        let editedAlpha = "@startuml\nAlice -> Bob : UnsavedAlphaEdit\n@enduml\n"
+        let fullAlphaRange = NSRange(location: 0, length: (activeTextView.string as NSString).length)
+        if activeTextView.shouldChangeText(in: fullAlphaRange, replacementString: editedAlpha) {
+            activeTextView.textStorage?.replaceCharacters(in: fullAlphaRange, with: editedAlpha)
+            activeTextView.didChangeText()
+        } else {
+            await failSelfTest("shouldChangeText refused edit on alpha.puml")
+        }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        guard viewModel.isDirty && viewModel.hasUnsavedChanges(forCanonicalPath: alphaEntry.id) else {
+            await failSelfTest("Real NSTextView typing did not mark alpha.puml as dirty in unsavedBuffers")
+        }
+
+        // Switch to beta.puml: alpha.puml must keep its unsaved state (orange dot) without blocking switch
         viewModel.selectTreeNode(betaEntry.node)
-        try? await Task.sleep(nanoseconds: 900_000_000)
+        try? await Task.sleep(nanoseconds: 800_000_000)
 
         guard viewModel.currentFileURL?.lastPathComponent == "beta.puml" else {
-            await failSelfTest("selectTreeNode did not open beta.puml")
+            await failSelfTest("selectTreeNode did not switch to beta.puml")
+        }
+        guard !viewModel.isDirty else {
+            await failSelfTest("Clean beta.puml should not be marked isDirty")
+        }
+        guard viewModel.hasUnsavedChanges(forCanonicalPath: alphaEntry.id) else {
+            await failSelfTest("alpha.puml lost its unsaved state after switching to beta.puml")
         }
         guard viewModel.lastValidSVG.contains("BetaNestedDiagram") else {
             await failSelfTest("Selecting beta.puml did not render BetaNestedDiagram SVG")
+        }
+
+        // Switch back to alpha.puml: unsaved edit must still be present in ViewModel, NSTextView, and rendered SVG
+        viewModel.selectTreeNode(alphaEntry.node)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+
+        guard viewModel.sourceCode.contains("UnsavedAlphaEdit"),
+              activeTextView.string.contains("UnsavedAlphaEdit"),
+              viewModel.isDirty,
+              viewModel.lastValidSVG.contains("UnsavedAlphaEdit") else {
+            await failSelfTest("Returning to alpha.puml did not restore unsaved edit across editor and preview")
+        }
+
+        // Save all clears dirty buffers and persists edited content to disk
+        guard viewModel.saveAllDocuments() else {
+            await failSelfTest("saveAllDocuments returned false")
+        }
+        guard viewModel.unsavedBuffers.isEmpty && !viewModel.isDirty else {
+            await failSelfTest("unsavedBuffers should be empty after saveAllDocuments")
+        }
+        let diskAlpha = (try? String(contentsOf: alphaEntry.node.url, encoding: .utf8)) ?? ""
+        guard diskAlpha.contains("UnsavedAlphaEdit") else {
+            await failSelfTest("alpha.puml on disk missing persisted UnsavedAlphaEdit after saveAllDocuments")
         }
 
         viewModel.toggleSidebarPane()

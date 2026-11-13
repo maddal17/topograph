@@ -243,6 +243,19 @@ struct TestRunner {
         )
         let searchNames = searchEntries.map(\.node.name)
         try assertEqual(searchNames, ["02_services", "order.puml"], "Search should auto-expand matching nested folder")
+
+        // Ancestor dirty descendant check
+        let orderCanonical = WorkspaceScanner.canonicalPath(for: dir02.appendingPathComponent("order.puml"))
+        let dir02Node = scan.rootNode.children.first { $0.name == "02_services" }!
+        let dir01Node = scan.rootNode.children.first { $0.name == "01_common" }!
+        try assertTrue(
+            WorkspaceScanner.containsDescendant(in: dir02Node, matchingCanonicalPaths: [orderCanonical]),
+            "02_services should report dirty descendant matching order.puml"
+        )
+        try assertTrue(
+            !WorkspaceScanner.containsDescendant(in: dir01Node, matchingCanonicalPaths: [orderCanonical]),
+            "01_common should not report dirty descendant for order.puml"
+        )
         print("  PASS testWorkspaceScanner")
     }
 

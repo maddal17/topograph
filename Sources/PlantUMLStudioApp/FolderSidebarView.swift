@@ -58,6 +58,18 @@ struct FolderSidebarView: View {
                 .help("Open Folder… (⇧⌘O)")
 
                 if viewModel.workspaceFolderURL != nil {
+                    if !viewModel.unsavedBuffers.isEmpty {
+                        Button {
+                            viewModel.saveAllDocuments()
+                        } label: {
+                            Image(systemName: "square.and.arrow.down.on.square")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Save All Unsaved Files (\(viewModel.unsavedBuffers.count)) — ⌥⌘S")
+                    }
+
                     Button {
                         viewModel.refreshWorkspaceTree()
                     } label: {
@@ -94,6 +106,7 @@ struct FolderSidebarView: View {
                             .font(.caption)
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .help("Folder Options")
                 }
@@ -205,10 +218,14 @@ struct FolderSidebarView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(entries) { entry in
+                        let rowUnsaved = entry.node.isDirectory
+                            ? (!entry.isExpanded && viewModel.directoryHasUnsavedChanges(entry.node))
+                            : viewModel.hasUnsavedChanges(forCanonicalPath: entry.id)
+
                         FileTreeRowView(
                             entry: entry,
                             isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
-                            isDirty: viewModel.isDirty,
+                            hasUnsavedChanges: rowUnsaved,
                             onSelect: {
                                 viewModel.selectTreeNode(entry.node)
                             },
@@ -217,6 +234,12 @@ struct FolderSidebarView: View {
                             },
                             onNewDiagramHere: {
                                 viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url)
+                            },
+                            onSaveFile: {
+                                viewModel.saveBuffer(forCanonicalPath: entry.id)
+                            },
+                            onDiscardChanges: {
+                                viewModel.discardUnsavedChanges(for: entry.node)
                             },
                             onRevealInFinder: {
                                 viewModel.revealInFinder(entry.node.url)
@@ -275,6 +298,12 @@ struct FolderSidebarView: View {
                     .lineLimit(1)
             }
             Spacer()
+            if !viewModel.unsavedBuffers.isEmpty {
+                Text("• \(viewModel.unsavedBuffers.count) unsaved")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
             if viewModel.isScanningWorkspace {
                 ProgressView()
                     .controlSize(.mini)
@@ -294,10 +323,12 @@ struct FolderSidebarView: View {
 private struct FileTreeRowView: View {
     let entry: FlatTreeEntry
     let isSelected: Bool
-    let isDirty: Bool
+    let hasUnsavedChanges: Bool
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
     let onNewDiagramHere: () -> Void
+    let onSaveFile: () -> Void
+    let onDiscardChanges: () -> Void
     let onRevealInFinder: () -> Void
     let onOpenDefaultApp: () -> Void
     let onCopyPath: () -> Void
@@ -330,15 +361,25 @@ private struct FileTreeRowView: View {
 
             Spacer(minLength: 4)
 
-            if isSelected && isDirty {
+            if entry.node.isDirectory {
+                HStack(spacing: 5) {
+                    if hasUnsavedChanges {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                            .help("Contains files with unsaved edits")
+                    }
+                    if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
+                        Text("\(entry.node.plantUMLDescendantCount)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } else if hasUnsavedChanges {
                 Circle()
                     .fill(Color.orange)
-                    .frame(width: 6, height: 6)
-                    .help("Unsaved edits")
-            } else if entry.node.isDirectory && !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
-                Text("\(entry.node.plantUMLDescendantCount)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .frame(width: 7, height: 7)
+                    .help("Unsaved changes — press ⌘S or right-click to save")
             }
         }
         .padding(.leading, CGFloat(entry.depth) * 14 + 8)
@@ -374,6 +415,15 @@ private struct FileTreeRowView: View {
                     onCopyPath()
                 }
             } else {
+                if hasUnsavedChanges {
+                    Button("Save \"\(entry.node.name)\"") {
+                        onSaveFile()
+                    }
+                    Button("Discard Unsaved Changes…") {
+                        onDiscardChanges()
+                    }
+                    Divider()
+                }
                 if entry.node.isEditableText {
                     Button("Open in Editor") {
                         onSelect()
