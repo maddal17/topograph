@@ -1,0 +1,352 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import PlantUMLStudioCore
+
+enum TestFailure: Error, CustomStringConvertible {
+    case assertion(String)
+    var description: String {
+        switch self {
+        case .assertion(let msg): return msg
+        }
+    }
+}
+
+func assertTrue(_ condition: Bool, _ message: String) throws {
+    if !condition {
+        throw TestFailure.assertion(message)
+    }
+}
+
+func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) throws {
+    if actual != expected {
+        throw TestFailure.assertion("\(message) — expected \(expected), got \(actual)")
+    }
+}
+
+@main
+struct TestRunner {
+    static func main() async {
+        do {
+            try testTranscoder()
+            try testBidirectionalParamsSync()
+            try testSyntaxHighlighter()
+            try testAutocompleteEngine()
+            try testWorkspaceScanner()
+            try await testLiveRenderAndJPEGExport()
+            print("ALL TESTS PASSED")
+            exit(0)
+        } catch {
+            fputs("TEST FAILURE: \(error)\n", stderr)
+            exit(1)
+        }
+    }
+
+    static func testTranscoder() throws {
+        print("Running testTranscoder...")
+        let ascii = "@startuml\nAlice -> Bob : Hello\n@enduml"
+        let res1 = PlantUMLTranscoder.prepareAndEncode(ascii)
+        try assertTrue(!res1.encoded.isEmpty, "Encoded ASCII payload must not be empty")
+        try assertEqual(res1.leadingTrimmedLines, 0, "No leading lines should be trimmed")
+
+        let unicode = """
+        ' Leading comment 1
+        
+        @startuml
+        Alice -> Bob : Привет 🚀 #F8FAFC
+        @enduml
+        """
+        let res2 = PlantUMLTranscoder.prepareAndEncode(unicode)
+        try assertEqual(res2.leadingTrimmedLines, 2, "Should track 2 leading comment/blank lines")
+        try assertTrue(res2.normalizedSource.hasPrefix("@startuml"), "Normalized source should start with @startuml")
+        try assertTrue(!res2.encoded.contains("+") && !res2.encoded.contains("/"), "Must use PlantUML 64-char alphabet")
+        print("  PASS testTranscoder")
+    }
+
+    static func testBidirectionalParamsSync() throws {
+        print("Running testBidirectionalParamsSync...")
+        var params = DiagramParameters()
+        params.targetWidth = 1200
+        params.direction = .leftToRight
+        params.lineType = .orthogonal
+        params.nodeSpacing = 45
+        params.rankSpacing = 60
+        params.padding = 10
+        params.theme = "cerulean"
+        params.shadowing = false
+        params.monochrome = false
+        params.handwritten = true
+        params.canvasBackgroundColor = "#F8FAFC"
+        params.elementBackgroundColor = "#EFF6FF"
+        params.elementBorderColor = "#2563EB"
+        params.elementBorderThickness = 2.0
+        params.roundCorner = 12
+        params.fontName = "Helvetica Neue"
+        params.fontSize = 14
+        params.fontColor = "#0F172A"
+        params.arrowColor = "#1D4ED8"
+        params.arrowThickness = 1.5
+
+        let baseCode = """
+        @startuml
+        ' User diagram comment
+        participant "API Gateway" as GW
+        participant "Auth Service" as Auth
+        GW -> Auth : Authenticate
+        @enduml
+        """
+
+        let applied = DiagramParamsSyncEngine.apply(params, to: baseCode)
+        try assertTrue(applied.contains(DiagramParamsSyncEngine.startMarker), "Managed start marker missing")
+        try assertTrue(applied.contains("scale 1200 width"), "Width directive missing")
+        try assertTrue(applied.contains("left to right direction"), "Direction directive missing")
+        try assertTrue(applied.contains("!theme cerulean"), "Theme directive missing")
+        try assertTrue(applied.contains("GW -> Auth : Authenticate"), "Diagram content must remain intact")
+
+        let reparsed = DiagramParamsSyncEngine.parse(from: applied)
+        try assertEqual(reparsed, params, "Reparsed parameters must match applied parameters exactly")
+
+        // Parsing external standalone directives
+        let externalPUML = """
+        @startuml
+        scale 900 width
+        left to right direction
+        !theme blueprint
+        skinparam backgroundColor #F8FAFC
+        skinparam linetype ortho
+        A -> B : Ping
+        @enduml
+        """
+        let parsedExt = DiagramParamsSyncEngine.parse(from: externalPUML)
+        try assertEqual(parsedExt.targetWidth, 900, "Standalone scale width should parse")
+        try assertEqual(parsedExt.direction, .leftToRight, "Standalone direction should parse")
+        try assertEqual(parsedExt.theme, "blueprint", "Standalone theme should parse")
+        try assertEqual(parsedExt.canvasBackgroundColor, "#F8FAFC", "Standalone backgroundColor should parse")
+        try assertEqual(parsedExt.lineType, .orthogonal, "Standalone linetype should parse")
+
+        // Resetting parameters must remove managed block while preserving 100% of user lines
+        let resetCode = DiagramParamsSyncEngine.apply(DiagramParameters(), to: applied)
+        try assertTrue(!resetCode.contains(DiagramParamsSyncEngine.startMarker), "Managed block should be removed on reset")
+        try assertTrue(resetCode.contains("' User diagram comment"), "User comment must be preserved on reset")
+        try assertTrue(resetCode.contains("GW -> Auth : Authenticate"), "User arrows must be preserved on reset")
+        print("  PASS testBidirectionalParamsSync")
+    }
+
+    static func testSyntaxHighlighter() throws {
+        print("Running testSyntaxHighlighter...")
+        let sample = """
+        @startuml
+        !theme cerulean
+        ' Full-line comment
+        participant "User's Gateway" as GW
+        GW -> Auth : "User's Order" #2563EB
+        @enduml
+        """
+        let tokens = PlantUMLSyntaxHighlighter.tokenize(sample)
+        let ns = sample as NSString
+
+        let directives = tokens.filter { $0.kind == .directive }.map { ns.substring(with: $0.range) }
+        try assertTrue(directives.contains("@startuml") && directives.contains("@enduml"), "Must tokenize directives")
+
+        let preprocs = tokens.filter { $0.kind == .preprocessor }.map { ns.substring(with: $0.range) }
+        try assertTrue(preprocs.contains("!theme"), "Must tokenize !theme preprocessor")
+
+        let comments = tokens.filter { $0.kind == .comment }.map { ns.substring(with: $0.range) }
+        try assertEqual(comments.count, 1, "Only the full-line comment should be tokenized as comment")
+        try assertTrue(comments[0].contains("Full-line comment"), "Comment text mismatch")
+
+        let strings = tokens.filter { $0.kind == .string }.map { ns.substring(with: $0.range) }
+        try assertTrue(strings.contains("\"User's Order\""), "Apostrophe inside string must stay a string token")
+
+        let arrows = tokens.filter { $0.kind == .arrow }.map { ns.substring(with: $0.range) }
+        try assertTrue(arrows.contains("->"), "Must tokenize -> arrow")
+
+        let hexes = tokens.filter { $0.kind == .colorHex }.map { ns.substring(with: $0.range) }
+        try assertTrue(hexes.contains("#2563EB"), "Must tokenize hex color")
+        print("  PASS testSyntaxHighlighter")
+    }
+
+    static func testAutocompleteEngine() throws {
+        print("Running testAutocompleteEngine...")
+        // 1. Theme context
+        let themeSrc = "@startuml\n!theme cer"
+        let themeRes = PlantUMLAutocompleteEngine.complete(in: themeSrc, cursorUTF16Offset: (themeSrc as NSString).length)
+        try assertTrue(themeRes.items.contains(where: { $0.label == "cerulean" }), "Should suggest cerulean after !theme")
+
+        // 2. Skinparam context
+        let skinSrc = "@startuml\nskinparam round"
+        let skinRes = PlantUMLAutocompleteEngine.complete(in: skinSrc, cursorUTF16Offset: (skinSrc as NSString).length)
+        try assertTrue(skinRes.items.contains(where: { $0.label == "roundCorner" }), "Should suggest roundCorner after skinparam")
+
+        // 3. Declared document symbols
+        let symSrc = "@startuml\nparticipant \"Order Service\" as OrderSvc\nOrder"
+        let symRes = PlantUMLAutocompleteEngine.complete(in: symSrc, cursorUTF16Offset: (symSrc as NSString).length)
+        try assertTrue(symRes.items.contains(where: { $0.label == "OrderSvc" && $0.category == .symbol }), "Should suggest declared OrderSvc symbol")
+
+        // 4. Suppressed in comments
+        let commentSrc = "@startuml\n' partic"
+        let commentRes = PlantUMLAutocompleteEngine.complete(in: commentSrc, cursorUTF16Offset: (commentSrc as NSString).length)
+        try assertTrue(commentRes.items.isEmpty, "Autocomplete must be suppressed inside comments")
+        print("  PASS testAutocompleteEngine")
+    }
+
+    static func testWorkspaceScanner() throws {
+        print("Running testWorkspaceScanner...")
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlantUMLScannerTest-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let dir02 = root.appendingPathComponent("02_services", isDirectory: true)
+        let dir01 = root.appendingPathComponent("01_common", isDirectory: true)
+        let dirDocs = root.appendingPathComponent("empty_docs", isDirectory: true)
+        let dirGit = root.appendingPathComponent(".git", isDirectory: true)
+        let dirModules = root.appendingPathComponent("node_modules/pkg", isDirectory: true)
+
+        try FileManager.default.createDirectory(at: dir02, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir01, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirDocs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirGit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirModules, withIntermediateDirectories: true)
+
+        try "@startuml\nA -> B\n@enduml\n".write(to: dir02.appendingPathComponent("order.puml"), atomically: true, encoding: .utf8)
+        try "@startuml\nskinparam shadowing false\n@enduml\n".write(to: dir01.appendingPathComponent("theme.iuml"), atomically: true, encoding: .utf8)
+        try "# Notes\n".write(to: dirDocs.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/main\n".write(to: dirGit.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try "@startuml\nX -> Y\n@enduml\n".write(to: dirModules.appendingPathComponent("ignored.puml"), atomically: true, encoding: .utf8)
+        try "@startuml\nRoot -> Leaf\n@enduml\n".write(to: root.appendingPathComponent("root_flow.puml"), atomically: true, encoding: .utf8)
+
+        let scan = WorkspaceScanner.scan(rootURL: root)
+        try assertEqual(scan.plantUMLFiles, 3, "Expected 3 non-ignored PlantUML files")
+        try assertEqual(scan.totalFiles, 4, "Expected 4 total non-ignored files")
+
+        let childNames = scan.rootNode.children.map(\.name)
+        try assertEqual(childNames, ["01_common", "02_services", "empty_docs", "root_flow.puml"], "Expected folders sorted first naturally")
+
+        // Filter: PlantUML only prunes empty_docs
+        let pumlOnly = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: [],
+            searchQuery: "",
+            plantUMLOnly: true
+        )
+        let pumlTopNames = pumlOnly.map(\.node.name)
+        try assertEqual(pumlTopNames, ["01_common", "02_services", "root_flow.puml"], "Empty/non-PUML folder must be pruned in PUML-only mode")
+
+        // Search auto-expands nested matches even when expandedPaths is empty
+        let searchEntries = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: [],
+            searchQuery: "order",
+            plantUMLOnly: false
+        )
+        let searchNames = searchEntries.map(\.node.name)
+        try assertEqual(searchNames, ["02_services", "order.puml"], "Search should auto-expand matching nested folder")
+        print("  PASS testWorkspaceScanner")
+    }
+
+    static func testLiveRenderAndJPEGExport() async throws {
+        print("Running testLiveRenderAndJPEGExport...")
+        let service = PlantUMLRenderService()
+        defer {
+            Task { await service.shutdown() }
+        }
+
+        // Warm-up + Sequence diagram
+        let seq = StarterTemplate.all[0].code
+        let seqRes = try await service.renderSVG(source: seq)
+        try assertTrue(seqRes.syntaxError == nil, "Sequence template should have no syntax error")
+        try assertTrue(seqRes.svgString.contains("<svg"), "Sequence output must contain <svg")
+        try assertTrue(seqRes.diagramWidth > 50 && seqRes.diagramHeight > 50, "Sequence dimensions must be > 50")
+
+        // Class diagram (requires Graphviz dot)
+        let cls = StarterTemplate.all[2].code
+        let clsRes = try await service.renderSVG(source: cls)
+        try assertTrue(clsRes.syntaxError == nil, "Class template should render cleanly")
+        try assertTrue(clsRes.svgString.contains("<svg"), "Class output must contain <svg")
+        try assertTrue(clsRes.diagramWidth > 50, "Class diagram width must be > 50")
+
+        // Component diagram (warm latency check)
+        let comp = StarterTemplate.all[1].code
+        let compRes = try await service.renderSVG(source: comp)
+        try assertTrue(compRes.syntaxError == nil, "Component template should render cleanly")
+        print("  Warm component diagram render took \(compRes.renderDurationMs) ms (size \(compRes.diagramWidth)x\(compRes.diagramHeight))")
+        try assertTrue(compRes.renderDurationMs < 500, "Warm render should be fast (< 500ms)")
+
+        // Syntax error detection with leading comment offset check
+        let broken = """
+        ' Leading comment line 1
+        ' Leading comment line 2
+        @startuml
+        Alice -> Bob : OK
+        invalid_unknown_token_xyz ???
+        @enduml
+        """
+        let errRes = try await service.renderSVG(source: broken)
+        try assertTrue(errRes.syntaxError != nil, "Broken syntax must produce syntaxError")
+        if let err = errRes.syntaxError {
+            print("  Detected syntax error at line \(err.line): \(err.message)")
+            try assertEqual(err.line, 5, "Error line must map to exact 1-based editor line 5")
+            try assertTrue(!err.message.isEmpty, "Error message must be non-empty")
+        }
+
+        // High-res JPEG Export: 3x (288 DPI)
+        let opts3x = JPEGExportOptions(sizingMode: .scaleMultiplier(3.0), quality: 0.95, backgroundColorHex: "#FFFFFF")
+        let jpeg3x = try await service.exportHighResJPEG(
+            source: seq,
+            baseWidth: seqRes.diagramWidth,
+            options: opts3x
+        )
+        try assertTrue(jpeg3x.jpegData.count > 10_000, "3x JPEG data must be substantial")
+        try assertEqual(jpeg3x.jpegData[0], 0xFF, "JPEG magic byte 0")
+        try assertEqual(jpeg3x.jpegData[1], 0xD8, "JPEG magic byte 1")
+        try assertEqual(jpeg3x.jpegData[2], 0xFF, "JPEG magic byte 2")
+        try assertEqual(jpeg3x.effectiveDPI, 288, "3x DPI should be 288")
+
+        // Verify opaque white background pixel (no transparent-to-black corruption)
+        try verifyJPEGPropertiesAndBackground(jpegData: jpeg3x.jpegData, expectedDPI: 288)
+
+        // High-res JPEG Export: Custom Pixel Width = 2400 (proves no 4x scale cap)
+        let opts2400 = JPEGExportOptions(sizingMode: .customPixelWidth(2400), quality: 0.95, backgroundColorHex: "#FFFFFF")
+        let jpeg2400 = try await service.exportHighResJPEG(
+            source: seq,
+            baseWidth: seqRes.diagramWidth,
+            options: opts2400
+        )
+        print("  Custom 2400px JPEG exported at \(jpeg2400.pixelWidth)x\(jpeg2400.pixelHeight) px @ \(jpeg2400.effectiveDPI) DPI (\(jpeg2400.jpegData.count) bytes)")
+        try assertTrue(jpeg2400.pixelWidth >= 2300 && jpeg2400.pixelWidth <= 2500, "Custom 2400px JPEG width should be ~2400px, got \(jpeg2400.pixelWidth)")
+        try verifyJPEGPropertiesAndBackground(jpegData: jpeg2400.jpegData, expectedDPI: jpeg2400.effectiveDPI)
+
+        await service.shutdown()
+        print("  PASS testLiveRenderAndJPEGExport")
+    }
+
+    static func verifyJPEGPropertiesAndBackground(jpegData: Data, expectedDPI: Int) throws {
+        guard let src = CGImageSourceCreateWithData(jpegData as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            throw TestFailure.assertion("Unable to decode exported JPEG via CGImageSource")
+        }
+
+        let dpiW = props[kCGImagePropertyDPIWidth] as? Int ?? 0
+        try assertEqual(dpiW, expectedDPI, "Embedded JPEG DPI metadata mismatch")
+
+        // Sample top-left pixel (0,0) in RGB
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else {
+            throw TestFailure.assertion("Failed to create 1x1 pixel sampling context")
+        }
+        ctx.draw(img, in: CGRect(x: 0, y: -(img.height - 1), width: img.width, height: img.height))
+        try assertTrue(pixel[0] >= 248 && pixel[1] >= 248 && pixel[2] >= 248, "Top-left background pixel must be white, got RGB(\(pixel[0]), \(pixel[1]), \(pixel[2]))")
+    }
+}

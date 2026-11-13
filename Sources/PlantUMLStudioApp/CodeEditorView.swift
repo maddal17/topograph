@@ -1,0 +1,810 @@
+import AppKit
+import PlantUMLStudioCore
+import SwiftUI
+
+struct CodeEditorView: NSViewRepresentable {
+    @Binding var text: String
+    var errorLine: Int?
+    var jumpToLineTrigger: (line: Int, nonce: UUID)?
+    var onTextEdited: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> EditorHostView {
+        let host = EditorHostView(frame: NSRect(x: 0, y: 0, width: 520, height: 640))
+        let textView = host.textView
+        textView.delegate = context.coordinator
+        textView.autocompleteDelegate = context.coordinator
+
+        context.coordinator.hostView = host
+        context.coordinator.textView = textView
+        context.coordinator.gutterView = host.gutterView
+
+        textView.string = text
+        context.coordinator.applyHighlighting(errorLine: errorLine)
+        host.gutterView.errorLine = errorLine
+        host.syncTextViewWidthAndGutter()
+
+        return host
+    }
+
+    func updateNSView(_ host: EditorHostView, context: Context) {
+        context.coordinator.parent = self
+        let textView = host.textView
+        let gutter = host.gutterView
+
+        if textView.string != text {
+            context.coordinator.isApplyingExternalUpdate = true
+            let selected = textView.selectedRanges
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            if textView.shouldChangeText(in: fullRange, replacementString: text) {
+                textView.textStorage?.replaceCharacters(in: fullRange, with: text)
+                textView.didChangeText()
+            } else {
+                textView.string = text
+            }
+            let newLen = (textView.string as NSString).length
+            let clamped = selected.compactMap { val -> NSValue? in
+                let r = val.rangeValue
+                let loc = min(r.location, newLen)
+                let len = min(r.length, max(0, newLen - loc))
+                return NSValue(range: NSRange(location: loc, length: len))
+            }
+            if !clamped.isEmpty {
+                textView.setSelectedRanges(clamped, affinity: .downstream, stillSelecting: false)
+            }
+            context.coordinator.isApplyingExternalUpdate = false
+            context.coordinator.applyHighlighting(errorLine: errorLine)
+            host.syncTextViewWidthAndGutter()
+        } else if context.coordinator.lastHighlightedErrorLine != errorLine {
+            context.coordinator.applyHighlighting(errorLine: errorLine)
+        }
+
+        if gutter.errorLine != errorLine {
+            gutter.errorLine = errorLine
+            gutter.needsDisplay = true
+        }
+
+        if let trigger = jumpToLineTrigger, trigger.nonce != context.coordinator.lastJumpNonce {
+            context.coordinator.lastJumpNonce = trigger.nonce
+            context.coordinator.scrollToLine(trigger.line)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate, PlantUMLTextViewAutocompleteDelegate {
+        var parent: CodeEditorView
+        weak var hostView: EditorHostView?
+        weak var textView: PlantUMLTextView?
+        weak var gutterView: LineNumberGutterView?
+        var isApplyingExternalUpdate = false
+        var lastHighlightedErrorLine: Int?
+        var lastJumpNonce: UUID?
+
+        private lazy var autocompletePanel = AutocompletePopupController { [weak self] item in
+            self?.acceptCompletion(item)
+        }
+        private var currentReplacementRange = NSRange(location: 0, length: 0)
+        private var dismissedForOffset: Int?
+
+        init(parent: CodeEditorView) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isApplyingExternalUpdate, let textView else { return }
+            let updated = textView.string
+            applyHighlighting(errorLine: parent.errorLine)
+            gutterView?.needsDisplay = true
+            parent.text = updated
+            parent.onTextEdited(updated)
+            dismissedForOffset = nil
+            refreshAutocomplete(forceTrigger: false)
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            gutterView?.needsDisplay = true
+            if autocompletePanel.isVisible {
+                refreshAutocomplete(forceTrigger: false)
+            }
+        }
+
+        func triggerAutocompleteManually() {
+            dismissedForOffset = nil
+            refreshAutocomplete(forceTrigger: true)
+        }
+
+        func handleAutocompleteNavigation(_ action: AutocompleteKeyAction) -> Bool {
+            guard autocompletePanel.isVisible else { return false }
+            switch action {
+            case .moveDown:
+                autocompletePanel.moveSelection(delta: 1)
+                return true
+            case .moveUp:
+                autocompletePanel.moveSelection(delta: -1)
+                return true
+            case .accept:
+                if let selected = autocompletePanel.selectedItem {
+                    acceptCompletion(selected)
+                    return true
+                }
+                return false
+            case .dismiss:
+                dismissedForOffset = textView?.selectedRange().location
+                autocompletePanel.hide()
+                return true
+            }
+        }
+
+        private func refreshAutocomplete(forceTrigger: Bool) {
+            guard let textView else { return }
+            let caret = textView.selectedRange()
+            guard caret.length == 0 else {
+                autocompletePanel.hide()
+                return
+            }
+            if !forceTrigger, dismissedForOffset == caret.location {
+                return
+            }
+
+            let result = PlantUMLAutocompleteEngine.complete(
+                in: textView.string,
+                cursorUTF16Offset: caret.location,
+                forceTrigger: forceTrigger
+            )
+            guard !result.items.isEmpty else {
+                autocompletePanel.hide()
+                return
+            }
+
+            currentReplacementRange = result.replacementRange
+            let screenRect = caretScreenRect(in: textView, at: result.replacementRange.location)
+            autocompletePanel.show(items: result.items, anchoredAtScreenRect: screenRect, parentWindow: textView.window)
+        }
+
+        private func acceptCompletion(_ item: CompletionItem) {
+            guard let textView else { return }
+            let currentLen = (textView.string as NSString).length
+            let loc = min(currentReplacementRange.location, currentLen)
+            let len = min(currentReplacementRange.length, max(0, currentLen - loc))
+            let safeRange = NSRange(location: loc, length: len)
+
+            autocompletePanel.hide()
+
+            if textView.shouldChangeText(in: safeRange, replacementString: item.insertText) {
+                textView.textStorage?.replaceCharacters(in: safeRange, with: item.insertText)
+                textView.didChangeText()
+                let newCaret = loc + (item.insertText as NSString).length
+                textView.setSelectedRange(NSRange(location: newCaret, length: 0))
+            }
+        }
+
+        private func caretScreenRect(in textView: NSTextView, at offset: Int) -> NSRect {
+            let safeLoc = min(offset, (textView.string as NSString).length)
+            var actual = NSRange()
+            let rect = textView.firstRect(forCharacterRange: NSRange(location: safeLoc, length: 0), actualRange: &actual)
+            if rect != .zero {
+                return rect
+            }
+            if let window = textView.window {
+                let winPt = textView.convert(NSPoint(x: 20, y: 20), to: nil)
+                let screenPt = window.convertPoint(toScreen: winPt)
+                return NSRect(origin: screenPt, size: NSSize(width: 2, height: 16))
+            }
+            return .zero
+        }
+
+        func scrollToLine(_ oneBasedLine: Int) {
+            guard let textView else { return }
+            let nsText = textView.string as NSString
+            var currentLine = 1
+            var offset = 0
+            while offset < nsText.length && currentLine < oneBasedLine {
+                let lineRange = nsText.lineRange(for: NSRange(location: offset, length: 0))
+                offset = NSMaxRange(lineRange)
+                currentLine += 1
+            }
+            let targetRange = nsText.lineRange(for: NSRange(location: min(offset, max(0, nsText.length - 1)), length: 0))
+            textView.scrollRangeToVisible(targetRange)
+            textView.setSelectedRange(NSRange(location: targetRange.location, length: 0))
+            textView.window?.makeFirstResponder(textView)
+        }
+
+        func applyHighlighting(errorLine: Int?) {
+            lastHighlightedErrorLine = errorLine
+            guard let textView, let storage = textView.textStorage else { return }
+            let text = textView.string
+            let fullRange = NSRange(location: 0, length: (text as NSString).length)
+
+            let savedSelection = textView.selectedRanges
+            storage.beginEditing()
+            storage.setAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                .foregroundColor: EditorPalette.foreground
+            ], range: fullRange)
+
+            let tokens = PlantUMLSyntaxHighlighter.tokenize(text)
+            for token in tokens {
+                guard NSMaxRange(token.range) <= fullRange.length else { continue }
+                storage.addAttributes(attributes(for: token.kind), range: token.range)
+            }
+
+            if let errorLine, errorLine >= 1 {
+                let nsText = text as NSString
+                var currentLine = 1
+                var pos = 0
+                while pos < nsText.length {
+                    let lr = nsText.lineRange(for: NSRange(location: pos, length: 0))
+                    if currentLine == errorLine {
+                        storage.addAttribute(.backgroundColor, value: NSColor.systemRed.withAlphaComponent(0.22), range: lr)
+                        break
+                    }
+                    pos = NSMaxRange(lr)
+                    currentLine += 1
+                }
+            }
+
+            storage.endEditing()
+            textView.selectedRanges = savedSelection
+            gutterView?.needsDisplay = true
+        }
+
+        private func attributes(for kind: PlantUMLTokenKind) -> [NSAttributedString.Key: Any] {
+            switch kind {
+            case .directive:
+                return [
+                    .foregroundColor: EditorPalette.directive,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+                ]
+            case .preprocessor:
+                return [
+                    .foregroundColor: EditorPalette.preprocessor,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+                ]
+            case .typeKeyword:
+                return [
+                    .foregroundColor: EditorPalette.typeKeyword,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+                ]
+            case .keyword:
+                return [
+                    .foregroundColor: EditorPalette.keyword,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+                ]
+            case .skinparam:
+                return [
+                    .foregroundColor: EditorPalette.skinparam,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
+                ]
+            case .arrow:
+                return [
+                    .foregroundColor: EditorPalette.arrow,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+                ]
+            case .string:
+                return [.foregroundColor: EditorPalette.string]
+            case .comment:
+                return [.foregroundColor: EditorPalette.comment]
+            case .colorHex:
+                return [
+                    .foregroundColor: EditorPalette.colorHex,
+                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+                ]
+            }
+        }
+    }
+}
+
+// MARK: - Explicit-Geometry Host View (Gutter + ScrollView + NSTextView)
+
+@MainActor
+final class EditorHostView: NSView {
+    static let gutterWidth: CGFloat = 44
+
+    let gutterView: LineNumberGutterView
+    let scrollView: NSScrollView
+    let textView: PlantUMLTextView
+    private var didAutoFocusOnce = false
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        let initialWidth = max(320, frameRect.width)
+        let initialHeight = max(240, frameRect.height)
+        let scrollWidth = max(160, initialWidth - Self.gutterWidth)
+
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        textStorage.addLayoutManager(layoutManager)
+
+        let textContainer = NSTextContainer(containerSize: NSSize(width: scrollWidth - 16, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = true
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+
+        let tv = PlantUMLTextView(frame: NSRect(x: 0, y: 0, width: scrollWidth, height: initialHeight), textContainer: textContainer)
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.allowsUndo = true
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.minSize = NSSize(width: 100, height: 100)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainerInset = NSSize(width: 8, height: 12)
+        tv.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        tv.textColor = EditorPalette.foreground
+        tv.backgroundColor = EditorPalette.background
+        tv.insertionPointColor = NSColor.systemBlue
+        tv.selectedTextAttributes = [
+            .backgroundColor: NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35)
+        ]
+
+        // Disable prose smart-substitutions so PlantUML quotes and `--` arrows stay raw.
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
+        self.textView = tv
+
+        let sv = NSScrollView(frame: NSRect(x: Self.gutterWidth, y: 0, width: scrollWidth, height: initialHeight))
+        sv.hasVerticalScroller = true
+        sv.hasHorizontalScroller = false
+        sv.autohidesScrollers = true
+        sv.borderType = .noBorder
+        sv.drawsBackground = true
+        sv.backgroundColor = EditorPalette.background
+        sv.documentView = tv
+        sv.contentView.postsBoundsChangedNotifications = true
+        sv.contentView.postsFrameChangedNotifications = true
+        self.scrollView = sv
+
+        self.gutterView = LineNumberGutterView(textView: tv, scrollView: sv)
+
+        super.init(frame: frameRect)
+
+        wantsLayer = true
+        layer?.backgroundColor = EditorPalette.background.cgColor
+
+        addSubview(gutterView)
+        addSubview(sv)
+
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            self,
+            selector: #selector(handleClipViewNotification(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: sv.contentView
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleClipViewNotification(_:)),
+            name: NSView.frameDidChangeNotification,
+            object: sv.contentView
+        )
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleClipViewNotification(_ notification: Notification) {
+        syncTextViewWidthAndGutter()
+    }
+
+    override func layout() {
+        super.layout()
+        let h = max(100, bounds.height)
+        let w = max(180, bounds.width)
+        gutterView.frame = NSRect(x: 0, y: 0, width: Self.gutterWidth, height: h)
+        scrollView.frame = NSRect(x: Self.gutterWidth, y: 0, width: max(100, w - Self.gutterWidth), height: h)
+        syncTextViewWidthAndGutter()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, !didAutoFocusOnce else { return }
+        didAutoFocusOnce = true
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window else { return }
+            if !(window.firstResponder is NSTextView) {
+                window.makeFirstResponder(self.textView)
+            }
+            self.syncTextViewWidthAndGutter()
+        }
+    }
+
+    func syncTextViewWidthAndGutter() {
+        let contentSize = scrollView.contentSize
+        let targetWidth = max(100, contentSize.width)
+        let minHeight = max(100, contentSize.height)
+
+        if abs(textView.frame.width - targetWidth) > 0.5 || textView.frame.height < minHeight {
+            textView.frame = NSRect(
+                x: 0,
+                y: 0,
+                width: targetWidth,
+                height: max(minHeight, textView.frame.height)
+            )
+        }
+        let containerWidth = max(60, targetWidth - textView.textContainerInset.width * 2)
+        if let container = textView.textContainer, abs(container.containerSize.width - containerWidth) > 0.5 {
+            container.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+        }
+        gutterView.needsDisplay = true
+    }
+}
+
+// MARK: - Palette
+
+private enum EditorPalette {
+    static let background = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 1.0)
+    static let gutterBackground = NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
+    static let gutterText = NSColor(calibratedRed: 0.45, green: 0.49, blue: 0.58, alpha: 1.0)
+    static let foreground = NSColor(calibratedRed: 0.90, green: 0.92, blue: 0.96, alpha: 1.0)
+    static let directive = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.35, alpha: 1.0)
+    static let preprocessor = NSColor(calibratedRed: 0.80, green: 0.54, blue: 0.98, alpha: 1.0)
+    static let typeKeyword = NSColor(calibratedRed: 0.38, green: 0.78, blue: 0.98, alpha: 1.0)
+    static let keyword = NSColor(calibratedRed: 0.52, green: 0.68, blue: 0.99, alpha: 1.0)
+    static let skinparam = NSColor(calibratedRed: 0.95, green: 0.78, blue: 0.38, alpha: 1.0)
+    static let arrow = NSColor(calibratedRed: 0.40, green: 0.90, blue: 0.72, alpha: 1.0)
+    static let string = NSColor(calibratedRed: 0.62, green: 0.86, blue: 0.55, alpha: 1.0)
+    static let comment = NSColor(calibratedRed: 0.47, green: 0.53, blue: 0.62, alpha: 1.0)
+    static let colorHex = NSColor(calibratedRed: 0.98, green: 0.55, blue: 0.68, alpha: 1.0)
+}
+
+// MARK: - Custom NSTextView with Autocomplete & Smart Indentation
+
+enum AutocompleteKeyAction {
+    case moveUp
+    case moveDown
+    case accept
+    case dismiss
+}
+
+@MainActor
+protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
+    func triggerAutocompleteManually()
+    func handleAutocompleteNavigation(_ action: AutocompleteKeyAction) -> Bool
+}
+
+final class PlantUMLTextView: NSTextView {
+    weak var autocompleteDelegate: PlantUMLTextViewAutocompleteDelegate?
+
+    override func keyDown(with event: NSEvent) {
+        // Control+Space manually opens autocomplete
+        if event.modifierFlags.contains(.control) && event.charactersIgnoringModifiers == " " {
+            autocompleteDelegate?.triggerAutocompleteManually()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        if autocompleteDelegate?.handleAutocompleteNavigation(.moveDown) == true { return }
+        super.moveDown(sender)
+    }
+
+    override func moveUp(_ sender: Any?) {
+        if autocompleteDelegate?.handleAutocompleteNavigation(.moveUp) == true { return }
+        super.moveUp(sender)
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if autocompleteDelegate?.handleAutocompleteNavigation(.accept) == true { return }
+        insertText("  ", replacementRange: selectedRange())
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if autocompleteDelegate?.handleAutocompleteNavigation(.accept) == true { return }
+
+        // Preserve leading indentation of the current line
+        let nsText = string as NSString
+        let sel = selectedRange()
+        let lineRange = nsText.lineRange(for: NSRange(location: min(sel.location, nsText.length), length: 0))
+        let line = nsText.substring(with: lineRange)
+        var indent = ""
+        for ch in line {
+            if ch == " " || ch == "\t" {
+                indent.append(ch)
+            } else {
+                break
+            }
+        }
+        super.insertNewline(sender)
+        if !indent.isEmpty {
+            insertText(indent, replacementRange: selectedRange())
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if autocompleteDelegate?.handleAutocompleteNavigation(.dismiss) == true { return }
+        super.cancelOperation(sender)
+    }
+}
+
+// MARK: - Line Number Gutter (Flipped NSView Synced to ClipView Scroll)
+
+@MainActor
+final class LineNumberGutterView: NSView {
+    private weak var textView: NSTextView?
+    private weak var scrollView: NSScrollView?
+    var errorLine: Int?
+
+    override var isFlipped: Bool { true }
+
+    init(textView: NSTextView, scrollView: NSScrollView) {
+        self.textView = textView
+        self.scrollView = scrollView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        EditorPalette.gutterBackground.setFill()
+        bounds.fill()
+
+        NSColor.white.withAlphaComponent(0.08).setFill()
+        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+
+        guard let textView,
+              let scrollView,
+              let layoutManager = textView.layoutManager,
+              let container = textView.textContainer else { return }
+
+        let visibleRect = scrollView.contentView.bounds
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: container)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        let nsText = textView.string as NSString
+        var lineNumber = 1
+        var scanIdx = 0
+        while scanIdx < charRange.location && scanIdx < nsText.length {
+            let lr = nsText.lineRange(for: NSRange(location: scanIdx, length: 0))
+            scanIdx = NSMaxRange(lr)
+            lineNumber += 1
+        }
+
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let normalAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: EditorPalette.gutterText
+        ]
+        let errorAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold),
+            .foregroundColor: NSColor.systemRed
+        ]
+
+        if nsText.length == 0 {
+            let y = textView.textContainerInset.height - visibleRect.origin.y
+            ("1" as NSString).draw(at: NSPoint(x: bounds.width - 16, y: y), withAttributes: normalAttrs)
+            return
+        }
+
+        let totalGlyphs = layoutManager.numberOfGlyphs
+        var index = charRange.location
+        let endIndex = max(charRange.location, NSMaxRange(charRange))
+
+        while index <= endIndex && index <= nsText.length {
+            let safeIndex = min(index, max(0, nsText.length - 1))
+            let lineRange = nsText.lineRange(for: NSRange(location: safeIndex, length: 0))
+
+            let y: CGFloat
+            let lineHeight: CGFloat
+            if totalGlyphs > 0 {
+                let glyphIdx = min(
+                    layoutManager.glyphRange(forCharacterRange: NSRange(location: lineRange.location, length: 0), actualCharacterRange: nil).location,
+                    totalGlyphs - 1
+                )
+                let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
+                y = lineRect.minY + textView.textContainerInset.height - visibleRect.origin.y
+                lineHeight = lineRect.height
+            } else {
+                y = textView.textContainerInset.height - visibleRect.origin.y
+                lineHeight = 16
+            }
+
+            if errorLine == lineNumber {
+                NSColor.systemRed.withAlphaComponent(0.22).setFill()
+                NSRect(x: 0, y: y, width: bounds.width - 1, height: lineHeight).fill()
+            }
+
+            let label = "\(lineNumber)" as NSString
+            let attrs = (errorLine == lineNumber) ? errorAttrs : normalAttrs
+            let size = label.size(withAttributes: attrs)
+            label.draw(
+                at: NSPoint(x: bounds.width - size.width - 10, y: y + (lineHeight - size.height) * 0.5),
+                withAttributes: attrs
+            )
+
+            lineNumber += 1
+            let nextIndex = NSMaxRange(lineRange)
+            if nextIndex <= index { break }
+            index = nextIndex
+            if index == nsText.length { break }
+        }
+    }
+}
+
+// MARK: - Non-Activating Autocomplete Popup
+
+@MainActor
+final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    private let panel: NSPanel
+    private let tableView: NSTableView
+    private var items: [CompletionItem] = []
+    private let onSelect: (CompletionItem) -> Void
+
+    var isVisible: Bool { panel.isVisible }
+
+    var selectedItem: CompletionItem? {
+        let row = tableView.selectedRow
+        guard row >= 0 && row < items.count else { return nil }
+        return items[row]
+    }
+
+    init(onSelect: @escaping (CompletionItem) -> Void) {
+        self.onSelect = onSelect
+        self.panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 210),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.tableView = NSTableView()
+        super.init()
+
+        panel.level = .floating
+        panel.hasShadow = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hidesOnDeactivate = true
+
+        let visualEffect = NSVisualEffectView()
+        visualEffect.material = .popover
+        visualEffect.state = .active
+        visualEffect.wantsLayer = true
+        visualEffect.layer?.cornerRadius = 8
+        visualEffect.layer?.borderWidth = 1
+        visualEffect.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("completion"))
+        col.width = 330
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.rowHeight = 26
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .regular
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.doubleAction = #selector(handleDoubleClick)
+        tableView.target = self
+
+        let scroll = NSScrollView()
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        visualEffect.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor, constant: 4),
+            scroll.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor, constant: -4),
+            scroll.topAnchor.constraint(equalTo: visualEffect.topAnchor, constant: 4),
+            scroll.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor, constant: -4)
+        ])
+
+        panel.contentView = visualEffect
+    }
+
+    func show(items: [CompletionItem], anchoredAtScreenRect caretRect: NSRect, parentWindow: NSWindow?) {
+        self.items = items
+        tableView.reloadData()
+        if !items.isEmpty {
+            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            tableView.scrollRowToVisible(0)
+        }
+
+        let visibleRows = min(items.count, 8)
+        let height = CGFloat(visibleRows) * 26 + 10
+        let width: CGFloat = 350
+
+        var originX = caretRect.minX
+        var originY = caretRect.minY - height - 4
+
+        if let screenFrame = parentWindow?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+            if originX + width > screenFrame.maxX {
+                originX = screenFrame.maxX - width - 8
+            }
+            if originY < screenFrame.minY {
+                originY = caretRect.maxY + 4
+            }
+        }
+
+        panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
+        if !panel.isVisible {
+            parentWindow?.addChildWindow(panel, ordered: .above)
+            panel.orderFront(nil)
+        }
+    }
+
+    func hide() {
+        if let parent = panel.parent {
+            parent.removeChildWindow(panel)
+        }
+        panel.orderOut(nil)
+    }
+
+    func moveSelection(delta: Int) {
+        guard !items.isEmpty else { return }
+        let current = tableView.selectedRow
+        let next = max(0, min(items.count - 1, (current < 0 ? 0 : current) + delta))
+        tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        tableView.scrollRowToVisible(next)
+    }
+
+    @objc private func handleDoubleClick() {
+        if let selected = selectedItem {
+            onSelect(selected)
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        items.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row < items.count else { return nil }
+        let item = items[row]
+
+        let cell = NSTableCellView()
+        let badge = NSTextField(labelWithString: item.category.rawValue.prefix(3).uppercased())
+        badge.font = NSFont.monospacedSystemFont(ofSize: 9, weight: .bold)
+        badge.textColor = .secondaryLabelColor
+        badge.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: item.label)
+        title.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
+        title.translatesAutoresizingMaskIntoConstraints = false
+
+        let detail = NSTextField(labelWithString: item.detail)
+        detail.font = NSFont.systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.translatesAutoresizingMaskIntoConstraints = false
+
+        cell.addSubview(badge)
+        cell.addSubview(title)
+        cell.addSubview(detail)
+
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            badge.widthAnchor.constraint(equalToConstant: 28),
+
+            title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 6),
+            title.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+            detail.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 8),
+            detail.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+            detail.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+
+        return cell
+    }
+}
