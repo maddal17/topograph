@@ -7,10 +7,12 @@ struct FolderSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            sidebarHeader
+            explorerActionBar
             Divider()
 
             if viewModel.workspaceFolderURL != nil {
+                workspaceFolderHeader
+                Divider()
                 filterBar
                 Divider()
                 treeContent
@@ -23,98 +25,203 @@ struct FolderSidebarView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
     }
 
-    // MARK: - Header
+    // MARK: - Top Explorer Action Bar (File & Template Actions)
 
-    private var sidebarHeader: some View {
+    private var explorerActionBar: some View {
+        HStack(spacing: 3) {
+            // Create New dropdown with templates + custom template management
+            Menu {
+                Section("Basic Templates") {
+                    ForEach(viewModel.builtInTemplates) { template in
+                        Button {
+                            viewModel.createFromTemplate(template)
+                        } label: {
+                            Label(template.name, systemImage: template.kind.systemImage)
+                        }
+                    }
+                }
+
+                if !viewModel.customTemplates.isEmpty {
+                    Section("Custom Templates") {
+                        ForEach(viewModel.customTemplates) { template in
+                            Button {
+                                viewModel.createFromTemplate(template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    viewModel.createBlankDiagram()
+                } label: {
+                    Label("Blank Diagram", systemImage: "doc")
+                }
+
+                if viewModel.workspaceFolderURL != nil {
+                    Menu("New File in Folder…") {
+                        ForEach(viewModel.templates) { template in
+                            Button {
+                                viewModel.createNewDiagramInFolder(template: template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    viewModel.createNewTemplateInManager(fromCurrentEditor: false)
+                } label: {
+                    Label("New Template…", systemImage: "plus.rectangle.on.rectangle")
+                }
+
+                Button {
+                    viewModel.createNewTemplateInManager(fromCurrentEditor: true)
+                } label: {
+                    Label("Save Current as Template…", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    viewModel.openTemplateManager()
+                } label: {
+                    Label("Edit Templates…", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("New")
+                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .background(Color.accentColor.opacity(0.16))
+                .foregroundColor(.accentColor)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Create a new diagram from a template or manage templates (⌘N)")
+
+            ExplorerCompactActionButton(
+                title: "Open",
+                systemImage: "doc.text",
+                isHighlighted: false,
+                helpText: "Open PlantUML file (⌘O)"
+            ) {
+                viewModel.openDocumentPanel()
+            }
+
+            ExplorerCompactActionButton(
+                title: "Folder",
+                systemImage: "folder",
+                isHighlighted: false,
+                helpText: "Open workspace folder (⇧⌘O)"
+            ) {
+                viewModel.openFolderPanel()
+            }
+
+            ExplorerCompactActionButton(
+                title: "Save",
+                systemImage: "square.and.arrow.down",
+                isHighlighted: viewModel.isDirty,
+                helpText: "Save active file (⌘S)"
+            ) {
+                viewModel.saveDocument()
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    // MARK: - Workspace Folder Header
+
+    private var workspaceFolderHeader: some View {
         HStack(spacing: 6) {
             Image(systemName: "folder.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             Text(viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer")
-                .font(.subheadline.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                if !viewModel.unsavedBuffers.isEmpty {
+                    Button {
+                        viewModel.saveAllDocuments()
+                    } label: {
+                        Image(systemName: "square.and.arrow.down.on.square")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Save All Unsaved Files (\(viewModel.unsavedBuffers.count)) — ⌥⌘S")
+                }
+
                 Button {
-                    viewModel.createNewDiagramInFolder()
+                    viewModel.refreshWorkspaceTree()
                 } label: {
-                    Image(systemName: "doc.badge.plus")
+                    Image(systemName: "arrow.clockwise")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("New Diagram in Workspace (⌥⌘N)")
+                .help("Refresh Folder Tree")
 
                 Button {
-                    viewModel.openFolderPanel()
+                    viewModel.collapseAllFolders()
                 } label: {
-                    Image(systemName: "folder.badge.gearshape")
+                    Image(systemName: "rectangle.compress.vertical")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Open Folder… (⇧⌘O)")
+                .help("Collapse All Folders")
 
-                if viewModel.workspaceFolderURL != nil {
-                    if !viewModel.unsavedBuffers.isEmpty {
-                        Button {
-                            viewModel.saveAllDocuments()
-                        } label: {
-                            Image(systemName: "square.and.arrow.down.on.square")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
+                Menu {
+                    if let rootURL = viewModel.workspaceFolderURL {
+                        Button("Reveal Folder in Finder") {
+                            viewModel.revealInFinder(rootURL)
                         }
-                        .buttonStyle(.borderless)
-                        .help("Save All Unsaved Files (\(viewModel.unsavedBuffers.count)) — ⌥⌘S")
-                    }
-
-                    Button {
-                        viewModel.refreshWorkspaceTree()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Refresh Folder Tree")
-
-                    Button {
-                        viewModel.collapseAllFolders()
-                    } label: {
-                        Image(systemName: "rectangle.compress.vertical")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Collapse All Folders")
-
-                    Menu {
-                        if let rootURL = viewModel.workspaceFolderURL {
-                            Button("Reveal Folder in Finder") {
-                                viewModel.revealInFinder(rootURL)
-                            }
-                            Button("Copy Folder Path") {
-                                copyToPasteboard(rootURL.path)
-                            }
-                            Divider()
+                        Button("Copy Folder Path") {
+                            copyToPasteboard(rootURL.path)
                         }
-                        Button("Close Folder") {
-                            viewModel.closeWorkspaceFolder()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.caption)
+                        Divider()
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Folder Options")
+                    Button("Close Folder") {
+                        viewModel.closeWorkspaceFolder()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Folder Options")
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.9))
     }
 
     // MARK: - Filter Bar
@@ -224,6 +331,7 @@ struct FolderSidebarView: View {
 
                         FileTreeRowView(
                             entry: entry,
+                            templates: viewModel.templates,
                             isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
                             hasUnsavedChanges: rowUnsaved,
                             onSelect: {
@@ -232,8 +340,8 @@ struct FolderSidebarView: View {
                             onDoubleClickNonEditable: {
                                 viewModel.openNodeInDefaultApp(entry.node)
                             },
-                            onNewDiagramHere: {
-                                viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url)
+                            onNewDiagramHere: { chosenTemplate in
+                                viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url, template: chosenTemplate)
                             },
                             onSaveFile: {
                                 viewModel.saveBuffer(forCanonicalPath: entry.id)
@@ -320,13 +428,68 @@ struct FolderSidebarView: View {
     }
 }
 
+private struct ExplorerCompactActionButton: View {
+    let title: String
+    let systemImage: String
+    let isHighlighted: Bool
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2.5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5))
+                Text(title)
+                    .font(.system(size: 11, weight: isHighlighted ? .semibold : .medium))
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 5)
+            .background(background)
+            .foregroundColor(foreground)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(helpText)
+    }
+
+    private var background: Color {
+        if isHighlighted {
+            return Color.orange.opacity(0.16)
+        }
+        if isHovering {
+            return Color.primary.opacity(0.08)
+        }
+        return Color(nsColor: .controlBackgroundColor)
+    }
+
+    private var foreground: Color {
+        isHighlighted ? .orange : .primary
+    }
+
+    private var borderColor: Color {
+        isHighlighted ? Color.orange.opacity(0.40) : Color.primary.opacity(0.10)
+    }
+}
+
 private struct FileTreeRowView: View {
     let entry: FlatTreeEntry
+    let templates: [DiagramTemplate]
     let isSelected: Bool
     let hasUnsavedChanges: Bool
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
-    let onNewDiagramHere: () -> Void
+    let onNewDiagramHere: (DiagramTemplate?) -> Void
     let onSaveFile: () -> Void
     let onDiscardChanges: () -> Void
     let onRevealInFinder: () -> Void
@@ -404,8 +567,12 @@ private struct FileTreeRowView: View {
         }
         .contextMenu {
             if entry.node.isDirectory {
-                Button("New Diagram Here…") {
-                    onNewDiagramHere()
+                Menu("New Diagram Here…") {
+                    ForEach(templates) { template in
+                        Button(template.name) {
+                            onNewDiagramHere(template)
+                        }
+                    }
                 }
                 Divider()
                 Button("Reveal in Finder") {

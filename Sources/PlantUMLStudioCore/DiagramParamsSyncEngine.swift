@@ -5,11 +5,12 @@ public enum DiagramParamsSyncEngine {
     public static let endMarker = "' === End PlantUML Studio Parameters ==="
 
     private enum StyleContext {
-        case none
         case root
         case document
         case element
         case arrow
+        case mindmapDiagram
+        case mindmapNode
         case other
     }
 
@@ -20,60 +21,47 @@ public enum DiagramParamsSyncEngine {
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
 
-        var styleContext: StyleContext = .none
-        var styleBraceDepth = 0
+        var contextStack: [StyleContext] = []
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("'") { continue }
 
             let lower = trimmed.lowercased()
+            let collapsedLower = collapsedWhitespaceLower(trimmed)
 
-            if lower == "<style>" {
-                styleContext = .root
-                styleBraceDepth = 0
+            if collapsedLower == "<style>" {
+                contextStack = [.root]
                 continue
             }
-            if lower == "</style>" {
-                styleContext = .none
-                styleBraceDepth = 0
+            if collapsedLower == "</style>" {
+                contextStack.removeAll()
                 continue
             }
 
-            if styleContext != .none {
-                if styleBraceDepth == 0 {
-                    if lower.hasPrefix("document") && lower.contains("{") {
-                        styleContext = .document
-                        styleBraceDepth = 1
-                        continue
-                    } else if lower.hasPrefix("element") && lower.contains("{") {
-                        styleContext = .element
-                        styleBraceDepth = 1
-                        continue
-                    } else if lower.hasPrefix("arrow") && lower.contains("{") {
-                        styleContext = .arrow
-                        styleBraceDepth = 1
-                        continue
-                    } else if lower.contains("{") {
-                        styleContext = .other
-                        styleBraceDepth = 1
-                        continue
+            if !contextStack.isEmpty {
+                let current = contextStack.last ?? .root
+                if trimmed.contains("{") && !trimmed.contains("}") {
+                    let header = collapsedLower.replacingOccurrences(of: "{", with: "").trimmingCharacters(in: .whitespaces)
+                    let childContext: StyleContext
+                    switch (current, header) {
+                    case (.root, "document"): childContext = .document
+                    case (.root, "element"): childContext = .element
+                    case (.root, "arrow"): childContext = .arrow
+                    case (.root, "mindmapdiagram"): childContext = .mindmapDiagram
+                    case (.mindmapDiagram, "node"): childContext = .mindmapNode
+                    default: childContext = .other
                     }
-                } else {
-                    if trimmed.contains("}") {
-                        styleBraceDepth = max(0, styleBraceDepth - 1)
-                        if styleBraceDepth == 0 {
-                            styleContext = .root
-                        }
-                        continue
-                    }
-                    if trimmed.contains("{") {
-                        styleBraceDepth += 1
-                        continue
-                    }
-
-                    parseStyleProperty(trimmed, context: styleContext, into: &params)
+                    contextStack.append(childContext)
+                    continue
                 }
+                if trimmed.contains("}") && !trimmed.contains("{") {
+                    if contextStack.count > 1 {
+                        contextStack.removeLast()
+                    }
+                    continue
+                }
+                parseStyleProperty(trimmed, context: current, into: &params)
                 continue
             }
 
@@ -87,13 +75,23 @@ public enum DiagramParamsSyncEngine {
                 params.targetHeight = height
             } else if let factor = matchDouble(trimmed, pattern: #"^scale\s+(\d+(?:\.\d+)?)\s*$"#) {
                 params.scaleFactor = factor
-            } else if lower == "left to right direction" {
+            } else if collapsedLower == "left to right direction" {
                 params.direction = .leftToRight
-            } else if lower == "top to bottom direction" {
+            } else if collapsedLower == "top to bottom direction" {
                 params.direction = .topToBottom
             } else if let themeName = matchString(trimmed, pattern: #"^!theme\s+([A-Za-z0-9_-]+)"#) {
                 params.theme = themeName
-            } else if lower.hasPrefix("skinparam ") {
+            } else if collapsedLower == "autonumber" {
+                params.autonumber = true
+            } else if collapsedLower == "hide footbox" {
+                params.hideFootbox = true
+            } else if collapsedLower == "hide circle" {
+                params.hideCircle = true
+            } else if collapsedLower == "hide empty members" {
+                params.hideEmptyMembers = true
+            } else if collapsedLower == "hide empty description" {
+                params.hideEmptyDescription = true
+            } else if lower.hasPrefix("skinparam ") || lower.hasPrefix("skinparam\t") {
                 parseSkinparamLine(trimmed, into: &params)
             }
         }
@@ -106,6 +104,8 @@ public enum DiagramParamsSyncEngine {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
+        let isUMLDiagram = detectIsUMLDiagram(in: normalized)
+
         var lines = normalized.components(separatedBy: "\n")
         lines = stripManagedBlock(from: lines)
         lines = stripStandaloneManagedDirectives(from: lines)
@@ -114,7 +114,10 @@ public enum DiagramParamsSyncEngine {
             return cleanupExcessBlankLines(lines).joined(separator: "\n")
         }
 
-        let blockLines = renderManagedBlock(for: params)
+        let blockLines = renderManagedBlock(for: params, isUMLDiagram: isUMLDiagram)
+        guard blockLines.count > 2 else {
+            return cleanupExcessBlankLines(lines).joined(separator: "\n")
+        }
 
         if let startIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("@start") }) {
             let insertIdx = startIdx + 1
@@ -144,6 +147,25 @@ public enum DiagramParamsSyncEngine {
     }
 
     // MARK: - Private Parsing Helpers
+
+    private static func detectIsUMLDiagram(in normalizedSource: String) -> Bool {
+        for rawLine in normalizedSource.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
+            if trimmed.isEmpty || trimmed.hasPrefix("'") { continue }
+            if trimmed.hasPrefix("@startmindmap") || trimmed.hasPrefix("@startwbs") || trimmed.hasPrefix("@startgantt") || trimmed.hasPrefix("@startjson") || trimmed.hasPrefix("@startyaml") {
+                return false
+            }
+            if trimmed.hasPrefix("@start") {
+                return true
+            }
+            return true
+        }
+        return true
+    }
+
+    private static func collapsedWhitespaceLower(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+    }
 
     private static func parseStyleProperty(_ line: String, context: StyleContext, into params: inout DiagramParameters) {
         let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
@@ -184,7 +206,16 @@ public enum DiagramParamsSyncEngine {
             default:
                 break
             }
-        case .none, .root, .other:
+        case .mindmapNode:
+            switch key {
+            case "padding":
+                if let v = Int(val) { params.mindmapNodePadding = v }
+            case "margin":
+                if let v = Int(val) { params.mindmapNodeMargin = v }
+            default:
+                break
+            }
+        case .root, .mindmapDiagram, .other:
             break
         }
     }
@@ -201,11 +232,12 @@ public enum DiagramParamsSyncEngine {
 
         let key = String(line[keyRange]).lowercased()
         let val = String(line[valRange]).trimmingCharacters(in: .whitespaces)
+        let valLower = val.lowercased()
 
         switch key {
         case "linetype":
-            if val.lowercased() == "ortho" { params.lineType = .orthogonal }
-            else if val.lowercased() == "polyline" { params.lineType = .polyline }
+            if valLower == "ortho" { params.lineType = .orthogonal }
+            else if valLower == "polyline" { params.lineType = .polyline }
         case "nodesep":
             if let v = Int(val) { params.nodeSpacing = v }
         case "ranksep":
@@ -232,6 +264,61 @@ public enum DiagramParamsSyncEngine {
             if let hex = normalizeHex(val) { params.arrowColor = hex }
         case "arrowthickness":
             if let v = Double(val) { params.arrowThickness = v }
+        case "sequencemessagealign":
+            switch valLower {
+            case "left": params.sequenceMessageAlign = .left
+            case "center": params.sequenceMessageAlign = .center
+            case "right": params.sequenceMessageAlign = .right
+            case "direction": params.sequenceMessageAlign = .direction
+            default: break
+            }
+        case "responsemessagebelowarrow":
+            if let b = parseBool(val) { params.responseMessageBelowArrow = b }
+        case "lifelinestrategy":
+            switch valLower {
+            case "nosolid": params.lifelineStrategy = .nosolid
+            case "solid": params.lifelineStrategy = .solid
+            default: break
+            }
+        case "boxpadding":
+            if let v = Int(val) { params.boxPadding = v }
+        case "participantpadding":
+            if let v = Int(val) { params.participantPadding = v }
+        case "classattributeiconsize":
+            if let v = Int(val) { params.classAttributeIconSize = v }
+        case "packagestyle":
+            switch valLower {
+            case "rectangle": params.packageStyle = .rectangle
+            case "folder": params.packageStyle = .folder
+            case "frame": params.packageStyle = .frame
+            case "node": params.packageStyle = .node
+            case "cloud": params.packageStyle = .cloud
+            case "database": params.packageStyle = .database
+            default: break
+            }
+        case "componentstyle":
+            switch valLower {
+            case "uml2": params.componentStyle = .uml2
+            case "uml1": params.componentStyle = .uml1
+            case "rectangle": params.componentStyle = .rectangle
+            default: break
+            }
+        case "actorstyle":
+            switch valLower {
+            case "stickman": params.actorStyle = .stickman
+            case "awesome": params.actorStyle = .awesome
+            case "hollow": params.actorStyle = .hollow
+            default: break
+            }
+        case "conditionstyle":
+            switch valLower {
+            case "inside": params.conditionStyle = .inside
+            case "diamond": params.conditionStyle = .diamond
+            case "insidediamond": params.conditionStyle = .insideDiamond
+            default: break
+            }
+        case "wrapwidth":
+            if let v = Int(val) { params.wrapWidth = v }
         default:
             break
         }
@@ -262,7 +349,22 @@ public enum DiagramParamsSyncEngine {
             "linetype", "nodesep", "ranksep", "padding",
             "shadowing", "monochrome", "handwritten",
             "backgroundcolor", "defaultfontname", "defaultfontsize",
-            "defaultfontcolor", "roundcorner", "arrowcolor", "arrowthickness"
+            "defaultfontcolor", "roundcorner", "arrowcolor", "arrowthickness",
+            "sequencemessagealign", "responsemessagebelowarrow", "lifelinestrategy",
+            "boxpadding", "participantpadding",
+            "classattributeiconsize", "packagestyle",
+            "componentstyle", "actorstyle",
+            "conditionstyle", "wrapwidth"
+        ]
+
+        let managedStandaloneDirectives: Set<String> = [
+            "left to right direction",
+            "top to bottom direction",
+            "autonumber",
+            "hide footbox",
+            "hide circle",
+            "hide empty members",
+            "hide empty description"
         ]
 
         var result: [String] = []
@@ -271,14 +373,15 @@ public enum DiagramParamsSyncEngine {
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let lower = trimmed.lowercased()
+            let collapsedLower = collapsedWhitespaceLower(trimmed)
 
-            if lower == "<style>" {
+            if collapsedLower == "<style>" {
                 // Keep user custom <style> blocks untouched if they aren't inside the managed block
                 insideStyle = true
                 result.append(line)
                 continue
             }
-            if lower == "</style>" {
+            if collapsedLower == "</style>" {
                 insideStyle = false
                 result.append(line)
                 continue
@@ -292,13 +395,12 @@ public enum DiagramParamsSyncEngine {
                 || matchInt(trimmed, pattern: #"^scale\s+\d+\s+width\b"#) != nil
                 || matchInt(trimmed, pattern: #"^scale\s+\d+\s+height\b"#) != nil
                 || matchDouble(trimmed, pattern: #"^scale\s+\d+(?:\.\d+)?\s*$"#) != nil
-                || lower == "left to right direction"
-                || lower == "top to bottom direction"
+                || managedStandaloneDirectives.contains(collapsedLower)
                 || matchString(trimmed, pattern: #"^!theme\s+[A-Za-z0-9_-]+"#) != nil {
                 continue
             }
 
-            if lower.hasPrefix("skinparam ") {
+            if lower.hasPrefix("skinparam ") || lower.hasPrefix("skinparam\t") {
                 let parts = lower.split(whereSeparator: { $0 == " " || $0 == "\t" })
                 if parts.count >= 2, managedSkinparamKeys.contains(String(parts[1])) {
                     continue
@@ -310,7 +412,7 @@ public enum DiagramParamsSyncEngine {
         return result
     }
 
-    private static func renderManagedBlock(for params: DiagramParameters) -> [String] {
+    private static func renderManagedBlock(for params: DiagramParameters, isUMLDiagram: Bool) -> [String] {
         var out: [String] = [startMarker]
 
         if let theme = params.theme, !theme.isEmpty {
@@ -327,10 +429,12 @@ public enum DiagramParamsSyncEngine {
             out.append(String(format: "scale %.2f", factor))
         }
 
-        switch params.direction {
-        case .defaultDirection: break
-        case .leftToRight: out.append("left to right direction")
-        case .topToBottom: out.append("top to bottom direction")
+        if isUMLDiagram {
+            switch params.direction {
+            case .defaultDirection: break
+            case .leftToRight: out.append("left to right direction")
+            case .topToBottom: out.append("top to bottom direction")
+            }
         }
 
         switch params.lineType {
@@ -346,6 +450,70 @@ public enum DiagramParamsSyncEngine {
         if let shadowing = params.shadowing { out.append("skinparam shadowing \(shadowing ? "true" : "false")") }
         if let monochrome = params.monochrome { out.append("skinparam monochrome \(monochrome ? "true" : "false")") }
         if let handwritten = params.handwritten { out.append("skinparam handwritten \(handwritten ? "true" : "false")") }
+
+        // Diagram-Specific UML directives & skinparams
+        if isUMLDiagram {
+            if params.autonumber { out.append("autonumber") }
+            if params.hideFootbox { out.append("hide footbox") }
+            if params.hideCircle { out.append("hide circle") }
+            if params.hideEmptyMembers { out.append("hide empty members") }
+            if params.hideEmptyDescription { out.append("hide empty description") }
+        }
+
+        switch params.sequenceMessageAlign {
+        case .defaultAlign: break
+        case .left: out.append("skinparam sequenceMessageAlign left")
+        case .center: out.append("skinparam sequenceMessageAlign center")
+        case .right: out.append("skinparam sequenceMessageAlign right")
+        case .direction: out.append("skinparam sequenceMessageAlign direction")
+        }
+        if let responseBelow = params.responseMessageBelowArrow {
+            out.append("skinparam responseMessageBelowArrow \(responseBelow ? "true" : "false")")
+        }
+        switch params.lifelineStrategy {
+        case .defaultStrategy: break
+        case .nosolid: out.append("skinparam lifelineStrategy nosolid")
+        case .solid: out.append("skinparam lifelineStrategy solid")
+        }
+        if let boxPadding = params.boxPadding { out.append("skinparam BoxPadding \(boxPadding)") }
+        if let participantPadding = params.participantPadding { out.append("skinparam ParticipantPadding \(participantPadding)") }
+
+        if let iconSize = params.classAttributeIconSize {
+            out.append("skinparam classAttributeIconSize \(iconSize)")
+        }
+        switch params.packageStyle {
+        case .defaultStyle: break
+        case .rectangle: out.append("skinparam packageStyle rectangle")
+        case .folder: out.append("skinparam packageStyle folder")
+        case .frame: out.append("skinparam packageStyle frame")
+        case .node: out.append("skinparam packageStyle node")
+        case .cloud: out.append("skinparam packageStyle cloud")
+        case .database: out.append("skinparam packageStyle database")
+        }
+
+        switch params.componentStyle {
+        case .defaultStyle: break
+        case .uml2: out.append("skinparam componentStyle uml2")
+        case .uml1: out.append("skinparam componentStyle uml1")
+        case .rectangle: out.append("skinparam componentStyle rectangle")
+        }
+        switch params.actorStyle {
+        case .defaultStyle: break
+        case .stickman: out.append("skinparam actorStyle stickman")
+        case .awesome: out.append("skinparam actorStyle awesome")
+        case .hollow: out.append("skinparam actorStyle hollow")
+        }
+
+        switch params.conditionStyle {
+        case .defaultStyle: break
+        case .inside: out.append("skinparam ConditionStyle inside")
+        case .diamond: out.append("skinparam ConditionStyle diamond")
+        case .insideDiamond: out.append("skinparam ConditionStyle InsideDiamond")
+        }
+
+        if let wrapWidth = params.wrapWidth {
+            out.append("skinparam wrapWidth \(wrapWidth)")
+        }
 
         var documentStyle: [String] = []
         if let bg = normalizeHex(params.canvasBackgroundColor) {
@@ -383,7 +551,15 @@ public enum DiagramParamsSyncEngine {
             arrowStyle.append(String(format: "    LineThickness %.1f", arrowThickness))
         }
 
-        if !documentStyle.isEmpty || !elementStyle.isEmpty || !arrowStyle.isEmpty {
+        var mindmapNodeStyle: [String] = []
+        if let mmPad = params.mindmapNodePadding {
+            mindmapNodeStyle.append("      Padding \(mmPad)")
+        }
+        if let mmMargin = params.mindmapNodeMargin {
+            mindmapNodeStyle.append("      Margin \(mmMargin)")
+        }
+
+        if !documentStyle.isEmpty || !elementStyle.isEmpty || !arrowStyle.isEmpty || !mindmapNodeStyle.isEmpty {
             out.append("<style>")
             if !documentStyle.isEmpty {
                 out.append("  document {")
@@ -398,6 +574,13 @@ public enum DiagramParamsSyncEngine {
             if !arrowStyle.isEmpty {
                 out.append("  arrow {")
                 out.append(contentsOf: arrowStyle)
+                out.append("  }")
+            }
+            if !mindmapNodeStyle.isEmpty {
+                out.append("  mindmapDiagram {")
+                out.append("    node {")
+                out.append(contentsOf: mindmapNodeStyle)
+                out.append("    }")
                 out.append("  }")
             }
             out.append("</style>")

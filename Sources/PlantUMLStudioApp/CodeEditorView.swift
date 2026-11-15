@@ -32,6 +32,10 @@ struct CodeEditorView: NSViewRepresentable {
         return host
     }
 
+    static func dismantleNSView(_ nsView: EditorHostView, coordinator: Coordinator) {
+        coordinator.dismissAutocomplete()
+    }
+
     func updateNSView(_ host: EditorHostView, context: Context) {
         context.coordinator.parent = self
         let textView = host.textView
@@ -111,6 +115,10 @@ struct CodeEditorView: NSViewRepresentable {
 
         func dismissAutocomplete() {
             autocompletePanel.hide()
+        }
+
+        func dismissAutocompletePopup() {
+            dismissAutocomplete()
         }
 
         func textDidChange(_ notification: Notification) {
@@ -418,6 +426,9 @@ final class EditorHostView: NSView {
     }
 
     @objc private func handleClipViewNotification(_ notification: Notification) {
+        if notification.name == NSView.boundsDidChangeNotification {
+            textView.autocompleteDelegate?.dismissAutocompletePopup()
+        }
         syncTextViewWidthAndGutter()
     }
 
@@ -495,10 +506,23 @@ enum AutocompleteKeyAction {
 protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
     func triggerAutocompleteManually()
     func handleAutocompleteNavigation(_ action: AutocompleteKeyAction) -> Bool
+    func dismissAutocompletePopup()
 }
 
 final class PlantUMLTextView: NSTextView {
     weak var autocompleteDelegate: PlantUMLTextViewAutocompleteDelegate?
+
+    override func resignFirstResponder() -> Bool {
+        autocompleteDelegate?.dismissAutocompletePopup()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            autocompleteDelegate?.dismissAutocompletePopup()
+        }
+    }
 
     override func keyDown(with event: NSEvent) {
         // Control+Space manually opens autocomplete
@@ -678,7 +702,7 @@ final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTabl
     init(onSelect: @escaping (CompletionItem) -> Void) {
         self.onSelect = onSelect
         self.panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 210),
+            contentRect: NSRect(x: 0, y: 0, width: 390, height: 210),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -701,8 +725,9 @@ final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTabl
         visualEffect.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("completion"))
-        col.width = 330
+        col.width = 374
         tableView.addTableColumn(col)
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.headerView = nil
         tableView.rowHeight = 26
         tableView.backgroundColor = .clear
@@ -715,6 +740,8 @@ final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTabl
         let scroll = NSScrollView()
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
@@ -739,7 +766,7 @@ final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTabl
 
         let visibleRows = min(items.count, 8)
         let height = CGFloat(visibleRows) * 26 + 10
-        let width: CGFloat = 350
+        let width: CGFloat = 390
 
         var originX = caretRect.minX
         var originY = caretRect.minY - height - 4
@@ -820,7 +847,7 @@ final class AutocompletePopupController: NSObject, NSTableViewDataSource, NSTabl
             title.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
 
             detail.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 8),
-            detail.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+            detail.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -16),
             detail.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 

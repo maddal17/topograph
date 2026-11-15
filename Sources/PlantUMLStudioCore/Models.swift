@@ -16,24 +16,83 @@ public enum LineRoutingType: String, CaseIterable, Sendable, Equatable, Identifi
     public var id: String { rawValue }
 }
 
+public enum SequenceMessageAlignment: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultAlign = "Auto"
+    case left = "Left"
+    case center = "Center"
+    case right = "Right"
+    case direction = "Direction"
+
+    public var id: String { rawValue }
+}
+
+public enum SequenceLifelineStrategy: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultStrategy = "Auto"
+    case nosolid = "Dashed"
+    case solid = "Solid"
+
+    public var id: String { rawValue }
+}
+
+public enum PackageVisualStyle: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultStyle = "Auto"
+    case rectangle = "Rectangle"
+    case folder = "Folder"
+    case frame = "Frame"
+    case node = "Node"
+    case cloud = "Cloud"
+    case database = "Database"
+
+    public var id: String { rawValue }
+}
+
+public enum ComponentVisualStyle: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultStyle = "Auto"
+    case uml2 = "UML 2"
+    case uml1 = "UML 1"
+    case rectangle = "Rectangle"
+
+    public var id: String { rawValue }
+}
+
+public enum ActorVisualStyle: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultStyle = "Auto"
+    case stickman = "Stickman"
+    case awesome = "Awesome"
+    case hollow = "Hollow"
+
+    public var id: String { rawValue }
+}
+
+public enum ActivityConditionStyle: String, CaseIterable, Sendable, Equatable, Identifiable {
+    case defaultStyle = "Auto"
+    case inside = "Inside"
+    case diamond = "Diamond"
+    case insideDiamond = "Inside + Diamond"
+
+    public var id: String { rawValue }
+}
+
 public struct DiagramParameters: Sendable, Equatable {
-    // Dimensions & Layout
+    // General — Dimensions & Scale
     public var targetWidth: Int?
     public var targetHeight: Int?
     public var scaleFactor: Double?
+
+    // General — Layout & Routing
     public var direction: LayoutDirection = .defaultDirection
     public var lineType: LineRoutingType = .curvedDefault
     public var nodeSpacing: Int?
     public var rankSpacing: Int?
     public var padding: Int?
 
-    // Theme & Effects
+    // General — Theme & Effects
     public var theme: String?
     public var shadowing: Bool?
     public var monochrome: Bool?
     public var handwritten: Bool?
 
-    // Colors & Typography (uppercase #RRGGBB)
+    // General — Colors & Typography (uppercase #RRGGBB)
     public var canvasBackgroundColor: String?
     public var elementBackgroundColor: String?
     public var elementBorderColor: String?
@@ -45,31 +104,146 @@ public struct DiagramParameters: Sendable, Equatable {
     public var arrowColor: String?
     public var arrowThickness: Double?
 
+    // Diagram-Specific — Sequence
+    public var autonumber: Bool = false
+    public var hideFootbox: Bool = false
+    public var sequenceMessageAlign: SequenceMessageAlignment = .defaultAlign
+    public var responseMessageBelowArrow: Bool?
+    public var lifelineStrategy: SequenceLifelineStrategy = .defaultStrategy
+    public var boxPadding: Int?
+    public var participantPadding: Int?
+
+    // Diagram-Specific — ER & Class
+    public var hideCircle: Bool = false
+    public var hideEmptyMembers: Bool = false
+    public var classAttributeIconSize: Int?
+    public var packageStyle: PackageVisualStyle = .defaultStyle
+
+    // Diagram-Specific — Component, Deployment & Use Case
+    public var componentStyle: ComponentVisualStyle = .defaultStyle
+    public var actorStyle: ActorVisualStyle = .defaultStyle
+
+    // Diagram-Specific — Activity & State
+    public var hideEmptyDescription: Bool = false
+    public var conditionStyle: ActivityConditionStyle = .defaultStyle
+
+    // Diagram-Specific — MindMap & WBS
+    public var wrapWidth: Int?
+    public var mindmapNodePadding: Int?
+    public var mindmapNodeMargin: Int?
+
     public init() {}
 
+    public var generalActiveCount: Int {
+        var count = 0
+        if targetWidth != nil { count += 1 }
+        if targetHeight != nil { count += 1 }
+        if scaleFactor != nil { count += 1 }
+        if direction != .defaultDirection { count += 1 }
+        if lineType != .curvedDefault { count += 1 }
+        if nodeSpacing != nil { count += 1 }
+        if rankSpacing != nil { count += 1 }
+        if padding != nil { count += 1 }
+        if let theme, !theme.isEmpty { count += 1 }
+        if shadowing != nil { count += 1 }
+        if monochrome != nil { count += 1 }
+        if handwritten != nil { count += 1 }
+        if canvasBackgroundColor != nil { count += 1 }
+        if elementBackgroundColor != nil { count += 1 }
+        if elementBorderColor != nil { count += 1 }
+        if elementBorderThickness != nil { count += 1 }
+        if roundCorner != nil { count += 1 }
+        if let fontName, !fontName.isEmpty { count += 1 }
+        if fontSize != nil { count += 1 }
+        if fontColor != nil { count += 1 }
+        if arrowColor != nil { count += 1 }
+        if arrowThickness != nil { count += 1 }
+        return count
+    }
+
+    public var sequenceActiveCount: Int {
+        var count = 0
+        if autonumber { count += 1 }
+        if hideFootbox { count += 1 }
+        if sequenceMessageAlign != .defaultAlign { count += 1 }
+        if responseMessageBelowArrow != nil { count += 1 }
+        if lifelineStrategy != .defaultStrategy { count += 1 }
+        if boxPadding != nil { count += 1 }
+        if participantPadding != nil { count += 1 }
+        return count
+    }
+
+    public var erClassActiveCount: Int {
+        var count = 0
+        if hideCircle { count += 1 }
+        if hideEmptyMembers { count += 1 }
+        if classAttributeIconSize != nil { count += 1 }
+        if packageStyle != .defaultStyle { count += 1 }
+        return count
+    }
+
+    public var componentActiveCount: Int {
+        var count = 0
+        if componentStyle != .defaultStyle { count += 1 }
+        if actorStyle != .defaultStyle { count += 1 }
+        return count
+    }
+
+    public var activityStateActiveCount: Int {
+        var count = 0
+        if hideEmptyDescription { count += 1 }
+        if conditionStyle != .defaultStyle { count += 1 }
+        return count
+    }
+
+    public var mindmapActiveCount: Int {
+        var count = 0
+        if wrapWidth != nil { count += 1 }
+        if mindmapNodePadding != nil { count += 1 }
+        if mindmapNodeMargin != nil { count += 1 }
+        return count
+    }
+
+    public mutating func resetSequence() {
+        autonumber = false
+        hideFootbox = false
+        sequenceMessageAlign = .defaultAlign
+        responseMessageBelowArrow = nil
+        lifelineStrategy = .defaultStrategy
+        boxPadding = nil
+        participantPadding = nil
+    }
+
+    public mutating func resetERClass() {
+        hideCircle = false
+        hideEmptyMembers = false
+        classAttributeIconSize = nil
+        packageStyle = .defaultStyle
+    }
+
+    public mutating func resetComponentDeployment() {
+        componentStyle = .defaultStyle
+        actorStyle = .defaultStyle
+    }
+
+    public mutating func resetActivityState() {
+        hideEmptyDescription = false
+        conditionStyle = .defaultStyle
+    }
+
+    public mutating func resetMindmap() {
+        wrapWidth = nil
+        mindmapNodePadding = nil
+        mindmapNodeMargin = nil
+    }
+
     public var hasAnyCustomValue: Bool {
-        targetWidth != nil
-            || targetHeight != nil
-            || scaleFactor != nil
-            || direction != .defaultDirection
-            || lineType != .curvedDefault
-            || nodeSpacing != nil
-            || rankSpacing != nil
-            || padding != nil
-            || (theme != nil && !theme!.isEmpty)
-            || shadowing != nil
-            || monochrome != nil
-            || handwritten != nil
-            || canvasBackgroundColor != nil
-            || elementBackgroundColor != nil
-            || elementBorderColor != nil
-            || elementBorderThickness != nil
-            || roundCorner != nil
-            || (fontName != nil && !fontName!.isEmpty)
-            || fontSize != nil
-            || fontColor != nil
-            || arrowColor != nil
-            || arrowThickness != nil
+        generalActiveCount > 0
+            || sequenceActiveCount > 0
+            || erClassActiveCount > 0
+            || componentActiveCount > 0
+            || activityStateActiveCount > 0
+            || mindmapActiveCount > 0
     }
 }
 
@@ -180,202 +354,7 @@ public struct StarterTemplate: Identifiable, Sendable, Equatable {
         self.code = code
     }
 
-    public static let all: [StarterTemplate] = [
-        StarterTemplate(
-            id: "sequence",
-            name: "Sequence Diagram — Auth & Token Flow",
-            subtitle: "API Gateway, Auth Service, and Redis Session Store",
-            code: """
-@startuml
-title OAuth2 Token Exchange & Session Creation
-
-actor "Client App" as Client
-participant "API Gateway" as GW
-participant "Auth Service" as Auth
-database "Session Store" as Redis
-
-Client -> GW : POST /oauth/token (code, verifier)
-activate GW
-GW -> Auth : Verify PKCE & Authorization Code
-activate Auth
-Auth -> Redis : GET auth_code:{code}
-Redis --> Auth : user_id, scope
-alt Code valid
-    Auth -> Redis : SET session:{id} (TTL 3600s)
-    Auth --> GW : 200 OK (access_token, refresh_token)
-    GW --> Client : 200 OK + Tokens
-else Code expired or invalid
-    Auth --> GW : 401 Unauthorized
-    GW --> Client : 401 Invalid Grant
-end
-deactivate Auth
-deactivate GW
-@enduml
-"""
-        ),
-        StarterTemplate(
-            id: "architecture",
-            name: "Component Architecture — Event Platform",
-            subtitle: "Microservices, Kafka Broker, and Read Projections",
-            code: """
-@startuml
-title Event-Driven Order Processing
-
-package "Edge Layer" {
-  component "Web & Mobile BFF" as BFF
-  component "API Gateway" as Gateway
-}
-
-package "Core Services" {
-  component "Order Service" as Orders
-  component "Payment Service" as Payments
-  component "Notification Worker" as Notifier
-}
-
-queue "Kafka Event Bus" as Kafka
-database "Orders DB" as OrdersDB
-database "Ledger DB" as LedgerDB
-
-BFF --> Gateway
-Gateway --> Orders : REST / gRPC
-Gateway --> Payments : REST / gRPC
-Orders --> OrdersDB : Persist state
-Payments --> LedgerDB : Double-entry write
-Orders ..> Kafka : OrderCreated
-Payments ..> Kafka : PaymentSettled
-Kafka ..> Notifier : Consume events
-@enduml
-"""
-        ),
-        StarterTemplate(
-            id: "class",
-            name: "Class Diagram — Domain Model",
-            subtitle: "Aggregates, Value Objects, and Repositories",
-            code: """
-@startuml
-title Order Aggregate Domain Model
-
-interface OrderRepository {
-  +findById(id: UUID): Order
-  +save(order: Order): void
-}
-
-class Order {
-  +id: UUID
-  +status: OrderStatus
-  +totalAmount: Money
-  +confirm(): void
-  +cancel(reason: String): void
-}
-
-class OrderLine {
-  +sku: String
-  +quantity: Int
-  +unitPrice: Money
-}
-
-class Money <<ValueObject>> {
-  +amount: Decimal
-  +currency: String
-}
-
-enum OrderStatus {
-  DRAFT
-  CONFIRMED
-  SHIPPED
-  CANCELLED
-}
-
-Order *-- "1..*" OrderLine : contains
-Order --> OrderStatus
-Order ..> Money
-OrderRepository ..> Order : manages
-@enduml
-"""
-        ),
-        StarterTemplate(
-            id: "state",
-            name: "State Machine — Payment Lifecycle",
-            subtitle: "Authorization, Capture, Settlement & Refund Transitions",
-            code: """
-@startuml
-title Payment Transaction State Machine
-
-[*] --> Initiated : createPayment()
-Initiated --> Authorized : 3DS verified
-Initiated --> Failed : validation error
-
-Authorized --> Captured : capture()
-Authorized --> Voided : cancelBeforeCapture()
-
-Captured --> Settled : clearingBatchComplete
-Captured --> Refunded : fullRefund()
-
-Settled --> Refunded : chargebackOrRefund()
-Failed --> [*]
-Voided --> [*]
-Refunded --> [*]
-@enduml
-"""
-        ),
-        StarterTemplate(
-            id: "activity",
-            name: "Activity Flow — Deployment Pipeline",
-            subtitle: "CI/CD build, test, approval gate, and canary rollout",
-            code: """
-@startuml
-title Production Release Pipeline
-
-start
-:Checkout & Build Artifacts;
-fork
-  :Run Unit & Contract Tests;
-fork again
-  :Run Security & SAST Scan;
-end fork
-
-if (All Checks Green?) then (yes)
-  :Publish Container Image;
-  :Deploy to Staging;
-  if (Canary Metrics Healthy?) then (yes)
-    :Promote 100% Production Traffic;
-  else (no)
-    :Rollback Canary Deployment;
-    stop
-  endif
-else (no)
-  :Notify Author in Slack;
-  stop
-endif
-stop
-@enduml
-"""
-        ),
-        StarterTemplate(
-            id: "mindmap",
-            name: "MindMap — System Design Checklist",
-            subtitle: "Reliability, observability, security, and scaling pillars",
-            code: """
-@startmindmap
-* System Architecture Review
-** Reliability
-*** Idempotency Keys
-*** Circuit Breakers
-*** Graceful Degradation
-** Data & Storage
-*** Read Replicas
-*** Partitioning Strategy
-*** Backup & Point-in-Time Recovery
-** Observability
-*** Structured Logs
-*** Distributed Tracing
-*** SLO / Error Budget Alerts
-** Security
-*** Mutual TLS
-*** Least-Privilege IAM
-*** Secret Rotation
-@endmindmap
-"""
-        )
-    ]
+    public static let all: [StarterTemplate] = TemplateStore.factoryBuiltIns.map { tpl in
+        StarterTemplate(id: tpl.id, name: tpl.name, subtitle: tpl.kind.rawValue, code: tpl.code)
+    }
 }

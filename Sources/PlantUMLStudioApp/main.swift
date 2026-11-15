@@ -5,11 +5,12 @@ import SwiftUI
 import WebKit
 
 @MainActor
-final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let viewModel = StudioViewModel()
     private var mainWindow: NSWindow?
     private var pendingOpenURLs: [URL] = []
     private var cancellables: Set<AnyCancellable> = []
+    private let templatesSubmenu = NSMenu(title: "New From Template")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -21,7 +22,7 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         let window = NSWindow(contentViewController: hostingController)
         window.title = viewModel.windowTitle
         window.subtitle = viewModel.windowSubtitle
-        window.setContentSize(NSSize(width: 1400, height: 860))
+        window.setContentSize(NSSize(width: 1440, height: 880))
         window.minSize = NSSize(width: 1140, height: 680)
         window.center()
         window.delegate = self
@@ -99,7 +100,14 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
     // MARK: - Menu Actions & Validation
 
     @objc private func menuNewDocument(_ sender: Any?) { viewModel.newDocument() }
+    @objc private func menuNewBlankDiagram(_ sender: Any?) { viewModel.createBlankDiagram() }
     @objc private func menuNewDiagramInFolder(_ sender: Any?) { viewModel.createNewDiagramInFolder() }
+    @objc private func menuManageTemplates(_ sender: Any?) { viewModel.openTemplateManager() }
+    @objc private func menuCreateFromTemplate(_ sender: NSMenuItem) {
+        guard let templateID = sender.representedObject as? String,
+              let template = viewModel.templates.first(where: { $0.id == templateID }) else { return }
+        viewModel.createFromTemplate(template)
+    }
     @objc private func menuOpenDocument(_ sender: Any?) { viewModel.openDocumentPanel() }
     @objc private func menuOpenFolder(_ sender: Any?) { viewModel.openFolderPanel() }
     @objc private func menuCloseFolder(_ sender: Any?) { viewModel.closeWorkspaceFolder() }
@@ -160,8 +168,15 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "New Diagram", action: #selector(menuNewDocument(_:)), keyEquivalent: "n")
+        templatesSubmenu.delegate = self
+        let templatesMenuItem = NSMenuItem(title: "New From Template", action: nil, keyEquivalent: "")
+        templatesMenuItem.submenu = templatesSubmenu
+        fileMenu.addItem(templatesMenuItem)
+        fileMenu.addItem(withTitle: "New Blank Diagram", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
         let newInFolder = fileMenu.addItem(withTitle: "New Diagram in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
         newInFolder.keyEquivalentModifierMask = [.command, .option]
+        let manageTemplates = fileMenu.addItem(withTitle: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "t")
+        manageTemplates.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Open File…", action: #selector(menuOpenDocument(_:)), keyEquivalent: "o")
         let openFolder = fileMenu.addItem(withTitle: "Open Folder…", action: #selector(menuOpenFolder(_:)), keyEquivalent: "o")
@@ -222,6 +237,33 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         windowMenuItem.submenu = windowMenu
 
         NSApp.mainMenu = mainMenu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === templatesSubmenu else { return }
+        menu.removeAllItems()
+
+        for tpl in viewModel.builtInTemplates {
+            let item = NSMenuItem(title: tpl.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = tpl.id
+            menu.addItem(item)
+        }
+
+        if !viewModel.customTemplates.isEmpty {
+            menu.addItem(.separator())
+            for tpl in viewModel.customTemplates {
+                let item = NSMenuItem(title: tpl.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = tpl.id
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        let manageItem = NSMenuItem(title: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "")
+        manageItem.target = self
+        menu.addItem(manageItem)
     }
 
     // MARK: - Live GUI Self-Test (`--self-test-ui`)
@@ -450,6 +492,70 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         guard viewModel.isSidebarVisible else {
             await failSelfTest("toggleSidebarPane did not restore sidebar")
         }
+
+        // 6. Verify Autocomplete popup dismisses cleanly when Text pane is hidden
+        guard let popupTextView = findFirstSubview(of: PlantUMLTextView.self, in: contentView) else {
+            await failSelfTest("PlantUMLTextView missing before autocomplete test")
+        }
+        popupTextView.window?.makeFirstResponder(popupTextView)
+        popupTextView.autocompleteDelegate?.triggerAutocompleteManually()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let visibleChildCountBeforeHide = mainWindow?.childWindows?.filter({ $0.isVisible }).count ?? 0
+        guard visibleChildCountBeforeHide >= 1 else {
+            await failSelfTest("Manual autocomplete trigger did not present popup child window")
+        }
+
+        viewModel.toggleTextPane()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard !viewModel.isTextVisible else {
+            await failSelfTest("toggleTextPane did not hide Text pane during autocomplete test")
+        }
+        let visibleChildCountAfterHide = mainWindow?.childWindows?.filter({ $0.isVisible }).count ?? 0
+        guard visibleChildCountAfterHide == 0 else {
+            await failSelfTest("Autocomplete popup remained visible (\(visibleChildCountAfterHide) child window) after hiding Text pane")
+        }
+        viewModel.toggleTextPane()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        // 7. Verify ER Diagram template loads & renders clean SVG + custom template edit propagates
+        guard let erTemplate = viewModel.templates.first(where: { $0.id == "er" && $0.name == "ER Diagram" }) else {
+            await failSelfTest("Built-in ER Diagram template missing or misnamed")
+        }
+        viewModel.isDirty = false
+        viewModel.createFromTemplate(erTemplate)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        guard viewModel.lastValidSVG.contains("order_items") else {
+            await failSelfTest("ER Diagram template failed to render expected SVG containing order_items")
+        }
+
+        // 8. Verify Workspace Folder persistence across ViewModel instances
+        let persistenceSuiteName = "com.plantuml.studio.selftest.persist.\(UUID().uuidString)"
+        let persistDefaults = UserDefaults(suiteName: persistenceSuiteName)!
+        let persistStore = TemplateStore(
+            storageURL: tempWorkspace.appendingPathComponent("templates.json")
+        )
+        let vm1 = StudioViewModel(
+            templateStore: persistStore,
+            userDefaults: persistDefaults,
+            shouldRestoreWorkspaceOnLaunch: false
+        )
+        vm1.openFolder(at: tempWorkspace, autoSelectFirstDiagramIfCleanUntitled: false)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        await vm1.shutdownAsync()
+
+        let vm2 = StudioViewModel(
+            templateStore: persistStore,
+            userDefaults: persistDefaults,
+            shouldRestoreWorkspaceOnLaunch: true
+        )
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard vm2.workspaceFolderURL == tempWorkspace.standardizedFileURL else {
+            await vm2.shutdownAsync()
+            persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
+            await failSelfTest("Workspace folder failed to restore on launch: got \(String(describing: vm2.workspaceFolderURL))")
+        }
+        await vm2.shutdownAsync()
+        persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
 
         print("UI_SELF_TEST_PASSED")
         await viewModel.shutdownAsync()

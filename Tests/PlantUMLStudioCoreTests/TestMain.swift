@@ -29,6 +29,7 @@ struct TestRunner {
     static func main() async {
         do {
             try testTranscoder()
+            try testTemplateStore()
             try testBidirectionalParamsSync()
             try testSyntaxHighlighter()
             try testAutocompleteEngine()
@@ -63,6 +64,50 @@ struct TestRunner {
         print("  PASS testTranscoder")
     }
 
+    static func testTemplateStore() throws {
+        print("Running testTemplateStore...")
+        let builtIns = TemplateStore.factoryBuiltIns
+        try assertTrue(builtIns.contains(where: { $0.id == "er" && $0.name == "ER Diagram" }), "Factory templates must include ER Diagram")
+        for tpl in builtIns {
+            try assertTrue(!tpl.name.contains("—"), "Built-in template name should be concise diagram type only, got: \(tpl.name)")
+            try assertTrue(!tpl.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Built-in template \(tpl.name) must include sample code")
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlantUMLTemplateStoreTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let jsonURL = dir.appendingPathComponent("templates.json")
+
+        let store = TemplateStore(storageURL: jsonURL)
+        let custom = store.createCustomTemplate(
+            name: "Microservice Saga",
+            kind: .sequence,
+            code: "@startuml\nSaga -> Billing : reserve()\n@enduml"
+        )
+        try assertTrue(!custom.isBuiltIn, "Created custom template must not be marked built-in")
+
+        if var erTpl = store.loadTemplates().first(where: { $0.id == "er" }) {
+            erTpl.code += "\n' Custom ER footer\n"
+            store.saveTemplate(erTpl)
+        }
+
+        // Reload with a fresh TemplateStore instance pointing to same JSON file
+        let reloadedStore = TemplateStore(storageURL: jsonURL)
+        let reloadedList = reloadedStore.loadTemplates()
+        try assertTrue(reloadedStore.isBuiltInCustomized(id: "er"), "Edited ER built-in should report customized")
+        try assertTrue(reloadedList.contains(where: { $0.id == custom.id && $0.name == "Microservice Saga" }), "Custom template must persist across store reload")
+        let editedER = reloadedList.first(where: { $0.id == "er" })!
+        try assertTrue(editedER.code.contains("Custom ER footer"), "Edited built-in code must persist")
+
+        let restoredER = reloadedStore.resetBuiltInTemplate(id: "er")
+        try assertEqual(restoredER?.name, "ER Diagram", "Reset built-in should restore default name")
+        try assertTrue(!reloadedStore.isBuiltInCustomized(id: "er"), "Reset built-in must clear customized state")
+
+        reloadedStore.deleteCustomTemplate(id: custom.id)
+        try assertTrue(!reloadedStore.loadTemplates().contains(where: { $0.id == custom.id }), "Deleted custom template should be removed")
+        print("  PASS testTemplateStore")
+    }
+
     static func testBidirectionalParamsSync() throws {
         print("Running testBidirectionalParamsSync...")
         var params = DiagramParameters()
@@ -86,6 +131,24 @@ struct TestRunner {
         params.fontColor = "#0F172A"
         params.arrowColor = "#1D4ED8"
         params.arrowThickness = 1.5
+        params.autonumber = true
+        params.hideFootbox = true
+        params.sequenceMessageAlign = .center
+        params.responseMessageBelowArrow = true
+        params.lifelineStrategy = .nosolid
+        params.boxPadding = 12
+        params.participantPadding = 24
+        params.hideCircle = true
+        params.hideEmptyMembers = true
+        params.classAttributeIconSize = 0
+        params.packageStyle = .folder
+        params.componentStyle = .uml2
+        params.actorStyle = .awesome
+        params.hideEmptyDescription = true
+        params.conditionStyle = .insideDiamond
+        params.wrapWidth = 250
+        params.mindmapNodePadding = 12
+        params.mindmapNodeMargin = 10
 
         let baseCode = """
         @startuml
@@ -101,10 +164,22 @@ struct TestRunner {
         try assertTrue(applied.contains("scale 1200 width"), "Width directive missing")
         try assertTrue(applied.contains("left to right direction"), "Direction directive missing")
         try assertTrue(applied.contains("!theme cerulean"), "Theme directive missing")
+        try assertTrue(applied.contains("autonumber"), "autonumber directive missing")
+        try assertTrue(applied.contains("hide circle"), "hide circle directive missing")
+        try assertTrue(applied.contains("skinparam packageStyle folder"), "packageStyle skinparam missing")
         try assertTrue(applied.contains("GW -> Auth : Authenticate"), "Diagram content must remain intact")
 
         let reparsed = DiagramParamsSyncEngine.parse(from: applied)
         try assertEqual(reparsed, params, "Reparsed parameters must match applied parameters exactly")
+
+        // ER Diagram built-in standalone parsing + unsetting
+        let erCode = TemplateStore.factoryBuiltIns.first(where: { $0.id == "er" })!.code
+        var erParsed = DiagramParamsSyncEngine.parse(from: erCode)
+        try assertTrue(erParsed.hideCircle, "ER Diagram template should parse hideCircle == true")
+        try assertEqual(erParsed.lineType, .orthogonal, "ER Diagram template should parse lineType == .orthogonal")
+        erParsed.hideCircle = false
+        let erUpdated = DiagramParamsSyncEngine.apply(erParsed, to: erCode)
+        try assertTrue(!erUpdated.lowercased().contains("hide circle"), "Disabling hideCircle must strip standalone hide circle")
 
         // Parsing external standalone directives
         let externalPUML = """
@@ -266,26 +341,42 @@ struct TestRunner {
             Task { await service.shutdown() }
         }
 
-        // Warm-up + Sequence diagram
-        let seq = StarterTemplate.all[0].code
+        // Warm-up + Render all built-in templates (including Sequence, ER Diagram, Class, Component, Use Case, Deployment, MindMap, WBS)
+        let seq = TemplateStore.factoryBuiltIns.first(where: { $0.id == "sequence" })!.code
         let seqRes = try await service.renderSVG(source: seq)
         try assertTrue(seqRes.syntaxError == nil, "Sequence template should have no syntax error")
         try assertTrue(seqRes.svgString.contains("<svg"), "Sequence output must contain <svg")
         try assertTrue(seqRes.diagramWidth > 50 && seqRes.diagramHeight > 50, "Sequence dimensions must be > 50")
 
-        // Class diagram (requires Graphviz dot)
-        let cls = StarterTemplate.all[2].code
-        let clsRes = try await service.renderSVG(source: cls)
-        try assertTrue(clsRes.syntaxError == nil, "Class template should render cleanly")
-        try assertTrue(clsRes.svgString.contains("<svg"), "Class output must contain <svg")
-        try assertTrue(clsRes.diagramWidth > 50, "Class diagram width must be > 50")
+        for tpl in TemplateStore.factoryBuiltIns where tpl.id != "sequence" {
+            let res = try await service.renderSVG(source: tpl.code)
+            try assertTrue(res.syntaxError == nil, "Built-in template '\(tpl.name)' failed syntax check: \(String(describing: res.syntaxError))")
+            try assertTrue(res.svgString.contains("<svg"), "Built-in template '\(tpl.name)' missing <svg output")
+            try assertTrue(res.diagramWidth > 40 && res.diagramHeight > 40, "Built-in template '\(tpl.name)' rendered invalid dimensions \(res.diagramWidth)x\(res.diagramHeight)")
+            if tpl.id == "component" {
+                print("  Warm component diagram render took \(res.renderDurationMs) ms (size \(res.diagramWidth)x\(res.diagramHeight))")
+                try assertTrue(res.renderDurationMs < 500, "Warm render should be fast (< 500ms)")
+            }
+        }
 
-        // Component diagram (warm latency check)
-        let comp = StarterTemplate.all[1].code
-        let compRes = try await service.renderSVG(source: comp)
-        try assertTrue(compRes.syntaxError == nil, "Component template should render cleanly")
-        print("  Warm component diagram render took \(compRes.renderDurationMs) ms (size \(compRes.diagramWidth)x\(compRes.diagramHeight))")
-        try assertTrue(compRes.renderDurationMs < 500, "Warm render should be fast (< 500ms)")
+        // Verify diagram-specific parameters render cleanly on Sequence and MindMap diagrams
+        var seqParams = DiagramParameters()
+        seqParams.autonumber = true
+        seqParams.hideFootbox = true
+        seqParams.sequenceMessageAlign = .center
+        seqParams.lifelineStrategy = .nosolid
+        let styledSeq = DiagramParamsSyncEngine.apply(seqParams, to: seq)
+        let styledSeqRes = try await service.renderSVG(source: styledSeq)
+        try assertTrue(styledSeqRes.syntaxError == nil, "Sequence with diagram-specific params had syntax error: \(String(describing: styledSeqRes.syntaxError))")
+
+        let mmCode = TemplateStore.factoryBuiltIns.first(where: { $0.id == "mindmap" })!.code
+        var mmParams = DiagramParameters()
+        mmParams.mindmapNodePadding = 12
+        mmParams.mindmapNodeMargin = 10
+        mmParams.wrapWidth = 220
+        let styledMM = DiagramParamsSyncEngine.apply(mmParams, to: mmCode)
+        let styledMMRes = try await service.renderSVG(source: styledMM)
+        try assertTrue(styledMMRes.syntaxError == nil, "MindMap with params had syntax error: \(String(describing: styledMMRes.syntaxError))")
 
         // Syntax error detection with leading comment offset check
         let broken = """

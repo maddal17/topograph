@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 struct StudioMainWindowView: View {
     @ObservedObject var viewModel: StudioViewModel
 
-    @State private var sidebarWidth: CGFloat = 225
-    @State private var textSplitRatio: CGFloat = 0.42
-    @State private var inspectorWidth: CGFloat = 300
+    @State private var sidebarWidth: CGFloat = 264
+    @State private var textSplitRatio: CGFloat = 0.44
+    @State private var inspectorWidth: CGFloat = 290
     @State private var dragStartSidebarWidth: CGFloat?
     @State private var dragStartRatio: CGFloat?
     @State private var dragStartInspectorWidth: CGFloat?
@@ -29,6 +29,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isExportSheetPresented) {
             ExportJPEGSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isTemplateManagerPresented) {
+            TemplateManagerSheetView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Dynamic 4-Pane Split Layout
@@ -37,8 +40,8 @@ struct StudioMainWindowView: View {
     private func splitContent(totalWidth: CGFloat) -> some View {
         let dividerWidth: CGFloat = 7
         if viewModel.isSidebarVisible {
-            let maxSidebar = max(175, min(360, totalWidth * 0.30))
-            let clampedSidebar = min(max(175, sidebarWidth), maxSidebar)
+            let maxSidebar = max(252, min(380, totalWidth * 0.32))
+            let clampedSidebar = min(max(252, sidebarWidth), maxSidebar)
             let contentWidth = max(320, totalWidth - clampedSidebar - dividerWidth)
 
             HStack(spacing: 0) {
@@ -51,7 +54,7 @@ struct StudioMainWindowView: View {
                             dragStartSidebarWidth = clampedSidebar
                         }
                         let base = dragStartSidebarWidth ?? clampedSidebar
-                        sidebarWidth = min(max(base + delta, 175), maxSidebar)
+                        sidebarWidth = min(max(base + delta, 252), maxSidebar)
                     },
                     onEnded: {
                         dragStartSidebarWidth = nil
@@ -217,54 +220,45 @@ struct StudioMainWindowView: View {
     // MARK: - Top Toolbar
 
     private var topToolbar: some View {
-        HStack(spacing: 8) {
-            // File Group
-            HStack(spacing: 5) {
-                Button {
-                    viewModel.newDocument()
-                } label: {
-                    Label("New", systemImage: "doc.badge.plus")
-                }
-                .help("New PlantUML Diagram (⌘N)")
+        HStack(spacing: 10) {
+            // Active Document Indicator (+ compact quick save if Explorer is hidden)
+            HStack(spacing: 6) {
+                Image(systemName: "doc.plaintext")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                Button {
-                    viewModel.openDocumentPanel()
-                } label: {
-                    Label("Open", systemImage: "doc.text")
-                }
-                .help("Open PlantUML file (⌘O)")
+                Text(viewModel.currentFileURL?.lastPathComponent ?? "Untitled.puml")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
-                Button {
-                    viewModel.openFolderPanel()
-                } label: {
-                    Label("Folder", systemImage: "folder")
+                if viewModel.isDirty {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 7, height: 7)
+                        .help("Unsaved changes (⌘S)")
                 }
-                .help("Open workspace folder (⇧⌘O)")
 
-                Button {
-                    viewModel.saveDocument()
-                } label: {
-                    Label("Save", systemImage: "square.and.arrow.down")
-                }
-                .help("Save file (⌘S)")
-
-                Menu {
-                    ForEach(StarterTemplate.all) { template in
-                        Button(template.name) {
-                            viewModel.loadTemplate(template)
+                if !viewModel.isSidebarVisible && viewModel.hasAnyUnsavedChanges {
+                    Button {
+                        if viewModel.unsavedBuffers.count > 1 {
+                            viewModel.saveAllDocuments()
+                        } else {
+                            viewModel.saveDocument()
                         }
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
                     }
-                } label: {
-                    Label("Templates", systemImage: "rectangle.3.group")
+                    .buttonStyle(.borderless)
+                    .help("Save changes (⌘S)")
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Load a starter PlantUML template")
             }
             .fixedSize()
 
             Divider()
-                .frame(height: 18)
+                .frame(height: 16)
 
             // Live Render Status Pill
             renderStatusBadge
@@ -272,59 +266,9 @@ struct StudioMainWindowView: View {
                 .truncationMode(.tail)
                 .layoutPriority(-1)
 
-            Spacer(minLength: 4)
-
-            // Window Pane Visibility Toggles
-            HStack(spacing: 3) {
-                PaneToggleButton(
-                    title: "Files",
-                    systemImage: "sidebar.left",
-                    isOn: viewModel.isSidebarVisible,
-                    shortcutHint: "⌘B"
-                ) {
-                    viewModel.toggleSidebarPane()
-                }
-
-                PaneToggleButton(
-                    title: "Text",
-                    systemImage: "doc.plaintext",
-                    isOn: viewModel.isTextVisible,
-                    shortcutHint: "⌘1"
-                ) {
-                    viewModel.toggleTextPane()
-                }
-
-                PaneToggleButton(
-                    title: "Diagram",
-                    systemImage: "rectangle.connected.to.line.below",
-                    isOn: viewModel.isDiagramVisible,
-                    shortcutHint: "⌘2"
-                ) {
-                    viewModel.toggleDiagramPane()
-                }
-
-                PaneToggleButton(
-                    title: "Params",
-                    systemImage: "slider.horizontal.3",
-                    isOn: viewModel.isInspectorVisible,
-                    shortcutHint: "⌘3"
-                ) {
-                    viewModel.toggleParamsPane()
-                }
-            }
-            .padding(3)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(Color.primary.opacity(0.09), lineWidth: 1)
-            )
-            .fixedSize()
+            Spacer(minLength: 10)
 
             if viewModel.isDiagramVisible {
-                Divider()
-                    .frame(height: 18)
-
                 // Preview Zoom & Backdrop Controls
                 HStack(spacing: 4) {
                     Button {
@@ -365,10 +309,10 @@ struct StudioMainWindowView: View {
                     .frame(width: 128)
                 }
                 .fixedSize()
-            }
 
-            Divider()
-                .frame(height: 18)
+                Divider()
+                    .frame(height: 16)
+            }
 
             // Compact Export Action + Format Menu
             HStack(spacing: 2) {
@@ -401,6 +345,56 @@ struct StudioMainWindowView: View {
                 .fixedSize()
                 .help("More export formats (PNG / SVG)")
             }
+            .fixedSize()
+
+            Divider()
+                .frame(height: 16)
+
+            // Modern Top-Right Window Layout Controls (Explorer | Editor | Diagram | Inspector)
+            HStack(spacing: 2) {
+                ModernPaneIconToggle(
+                    title: "Explorer Sidebar",
+                    systemImage: "sidebar.left",
+                    isOn: viewModel.isSidebarVisible,
+                    shortcutHint: "⌘B"
+                ) {
+                    viewModel.toggleSidebarPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Code Editor",
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    isOn: viewModel.isTextVisible,
+                    shortcutHint: "⌘1"
+                ) {
+                    viewModel.toggleTextPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Diagram Preview",
+                    systemImage: "rectangle.connected.to.line.below",
+                    isOn: viewModel.isDiagramVisible,
+                    shortcutHint: "⌘2"
+                ) {
+                    viewModel.toggleDiagramPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Parameters Inspector",
+                    systemImage: "sidebar.right",
+                    isOn: viewModel.isInspectorVisible,
+                    shortcutHint: "⌘3"
+                ) {
+                    viewModel.toggleParamsPane()
+                }
+            }
+            .padding(2)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.primary.opacity(0.09), lineWidth: 1)
+            )
             .fixedSize()
         }
         .padding(.horizontal, 12)
@@ -567,31 +561,37 @@ struct StudioMainWindowView: View {
     }
 }
 
-// MARK: - Pane Toggle Pill & Interactive Split Divider
+// MARK: - Modern Pane Icon Toggle & Interactive Split Divider
 
-private struct PaneToggleButton: View {
+private struct ModernPaneIconToggle: View {
     let title: String
     let systemImage: String
     let isOn: Bool
     let shortcutHint: String
     let action: () -> Void
 
+    @State private var isHovering = false
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.caption)
-                Text(title)
-                    .font(.caption.weight(isOn ? .semibold : .regular))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(isOn ? Color.accentColor.opacity(0.22) : Color.clear)
-            .foregroundColor(isOn ? .accentColor : .secondary)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: isOn ? .semibold : .regular))
+                .frame(width: 28, height: 22)
+                .background(
+                    isOn
+                        ? Color.accentColor.opacity(0.20)
+                        : (isHovering ? Color.primary.opacity(0.06) : Color.clear)
+                )
+                .foregroundColor(isOn ? .accentColor : .secondary)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Show or hide \(title) pane (\(shortcutHint))")
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .accessibilityLabel(title)
+        .help("Toggle \(title) (\(shortcutHint))")
     }
 }
 

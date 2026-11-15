@@ -2,8 +2,29 @@ import AppKit
 import PlantUMLStudioCore
 import SwiftUI
 
+private enum DiagramParamGroup: String, CaseIterable, Identifiable {
+    case sequence = "Sequence"
+    case erClass = "ER & Class"
+    case componentDeployment = "Component & Deployment"
+    case activityState = "Activity & State"
+    case mindmapWBS = "MindMap & WBS"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .sequence: return "arrow.left.and.right"
+        case .erClass: return "tablecells"
+        case .componentDeployment: return "shippingbox"
+        case .activityState: return "arrow.triangle.branch"
+        case .mindmapWBS: return "list.bullet.indent"
+        }
+    }
+}
+
 struct InspectorPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @State private var expandedDiagramGroups: Set<DiagramParamGroup> = []
 
     private func paramsBinding<Value>(
         get: @escaping (DiagramParameters) -> Value,
@@ -26,7 +47,7 @@ struct InspectorPanelView: View {
                     .font(.headline)
                 Spacer()
                 if viewModel.params.hasAnyCustomValue {
-                    Button("Reset") {
+                    Button("Reset All") {
                         viewModel.resetAllParameters()
                     }
                     .buttonStyle(.borderless)
@@ -41,30 +62,121 @@ struct InspectorPanelView: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    dimensionsSection
+                VStack(alignment: .leading, spacing: 14) {
+                    // MARK: General Parameters (Always Visible, Sub-Grouped)
+                    generalGroupHeader
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        GeneralSubgroupCard(title: "Dimensions & Scale") {
+                            dimensionsSectionContent
+                        }
+
+                        GeneralSubgroupCard(title: "Layout & Routing") {
+                            layoutSectionContent
+                        }
+
+                        GeneralSubgroupCard(title: "Theme & Effects") {
+                            themeSectionContent
+                        }
+
+                        GeneralSubgroupCard(title: "Colors") {
+                            colorsSectionContent
+                        }
+
+                        GeneralSubgroupCard(title: "Typography & Strokes") {
+                            typographySectionContent
+                        }
+                    }
+
                     Divider()
-                    layoutSection
-                    Divider()
-                    themeSection
-                    Divider()
-                    colorsSection
-                    Divider()
-                    typographySection
+                        .padding(.vertical, 2)
+
+                    // MARK: Diagram-Specific Parameters (Expand on Click)
+                    diagramTypesHeader
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(DiagramParamGroup.allCases) { group in
+                            DiagramGroupAccordionRow(
+                                group: group,
+                                isExpanded: expandedDiagramGroups.contains(group),
+                                activeCount: activeCount(for: group),
+                                onToggle: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        if expandedDiagramGroups.contains(group) {
+                                            expandedDiagramGroups.remove(group)
+                                        } else {
+                                            expandedDiagramGroups.insert(group)
+                                        }
+                                    }
+                                },
+                                onReset: {
+                                    resetGroup(group)
+                                }
+                            ) {
+                                diagramGroupContent(for: group)
+                            }
+                        }
+                    }
                 }
-                .padding(14)
+                .padding(12)
             }
         }
         .frame(minWidth: 260, maxWidth: .infinity)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    // MARK: - Sections
+    // MARK: - Top-Level Category Headers
 
-    private var dimensionsSection: some View {
+    private var generalGroupHeader: some View {
+        HStack {
+            Text("GENERAL")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.primary)
+            Spacer()
+            if viewModel.params.generalActiveCount > 0 {
+                Text("\(viewModel.params.generalActiveCount) active")
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.16))
+                    .foregroundColor(.accentColor)
+                    .clipShape(Capsule())
+            }
+        }
+    }
+
+    private var diagramTypesHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("DIAGRAM TYPES")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                let specificTotal = viewModel.params.sequenceActiveCount
+                    + viewModel.params.erClassActiveCount
+                    + viewModel.params.componentActiveCount
+                    + viewModel.params.activityStateActiveCount
+                    + viewModel.params.mindmapActiveCount
+                if specificTotal > 0 {
+                    Text("\(specificTotal) active")
+                        .font(.caption2.monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.16))
+                        .foregroundColor(.accentColor)
+                        .clipShape(Capsule())
+                }
+            }
+            Text("Click a diagram type to configure specific options")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    // MARK: - General Sub-Groups
+
+    private var dimensionsSectionContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Dimensions & Scale")
-
             OptionalIntSliderRow(
                 title: "Target Width",
                 unit: "px",
@@ -100,10 +212,8 @@ struct InspectorPanelView: View {
         }
     }
 
-    private var layoutSection: some View {
+    private var layoutSectionContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Layout & Routing")
-
             VStack(alignment: .leading, spacing: 4) {
                 Text("Flow Direction")
                     .font(.caption)
@@ -159,10 +269,8 @@ struct InspectorPanelView: View {
         }
     }
 
-    private var themeSection: some View {
+    private var themeSectionContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Theme & Effects")
-
             HStack {
                 Text("Theme")
                     .font(.subheadline)
@@ -178,7 +286,7 @@ struct InspectorPanelView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 170)
+                .frame(width: 155)
             }
 
             TriStateBoolRow(
@@ -198,10 +306,8 @@ struct InspectorPanelView: View {
         }
     }
 
-    private var colorsSection: some View {
+    private var colorsSectionContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Colors")
-
             OptionalColorRow(
                 title: "Canvas Background",
                 defaultHex: "#FFFFFF",
@@ -234,10 +340,8 @@ struct InspectorPanelView: View {
         }
     }
 
-    private var typographySection: some View {
+    private var typographySectionContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Typography & Strokes")
-
             HStack {
                 Text("Font Family")
                     .font(.subheadline)
@@ -253,7 +357,7 @@ struct InspectorPanelView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 170)
+                .frame(width: 155)
             }
 
             OptionalIntSliderRow(
@@ -294,10 +398,372 @@ struct InspectorPanelView: View {
         }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+    // MARK: - Diagram-Specific Group Content
+
+    private func activeCount(for group: DiagramParamGroup) -> Int {
+        switch group {
+        case .sequence: return viewModel.params.sequenceActiveCount
+        case .erClass: return viewModel.params.erClassActiveCount
+        case .componentDeployment: return viewModel.params.componentActiveCount
+        case .activityState: return viewModel.params.activityStateActiveCount
+        case .mindmapWBS: return viewModel.params.mindmapActiveCount
+        }
+    }
+
+    private func resetGroup(_ group: DiagramParamGroup) {
+        var copy = viewModel.params
+        switch group {
+        case .sequence: copy.resetSequence()
+        case .erClass: copy.resetERClass()
+        case .componentDeployment: copy.resetComponentDeployment()
+        case .activityState: copy.resetActivityState()
+        case .mindmapWBS: copy.resetMindmap()
+        }
+        viewModel.updateParamsFromInspector(copy)
+    }
+
+    @ViewBuilder
+    private func diagramGroupContent(for group: DiagramParamGroup) -> some View {
+        switch group {
+        case .sequence:
+            sequenceSpecificSection
+        case .erClass:
+            erClassSpecificSection
+        case .componentDeployment:
+            componentSpecificSection
+        case .activityState:
+            activityStateSpecificSection
+        case .mindmapWBS:
+            mindmapSpecificSection
+        }
+    }
+
+    private var sequenceSpecificSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(
+                "Auto-Number Messages",
+                isOn: paramsBinding(get: { $0.autonumber }, set: { $0.autonumber = $1 })
+            )
+            .toggleStyle(.checkbox)
+            .font(.subheadline)
+
+            Toggle(
+                "Hide Footbox Participants",
+                isOn: paramsBinding(get: { $0.hideFootbox }, set: { $0.hideFootbox = $1 })
+            )
+            .toggleStyle(.checkbox)
+            .font(.subheadline)
+
+            HStack {
+                Text("Message Align")
+                    .font(.subheadline)
+                Spacer()
+                Picker("Message Align", selection: paramsBinding(
+                    get: { $0.sequenceMessageAlign },
+                    set: { $0.sequenceMessageAlign = $1 }
+                )) {
+                    ForEach(SequenceMessageAlignment.allCases) { align in
+                        Text(align.rawValue).tag(align)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+            }
+
+            TriStateBoolRow(
+                title: "Response Below Arrow",
+                value: paramsBinding(get: { $0.responseMessageBelowArrow }, set: { $0.responseMessageBelowArrow = $1 })
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Lifeline Strategy")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Lifeline", selection: paramsBinding(
+                    get: { $0.lifelineStrategy },
+                    set: { $0.lifelineStrategy = $1 }
+                )) {
+                    ForEach(SequenceLifelineStrategy.allCases) { st in
+                        Text(st.rawValue).tag(st)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            OptionalIntSliderRow(
+                title: "Box Padding",
+                unit: "px",
+                value: paramsBinding(get: { $0.boxPadding }, set: { $0.boxPadding = $1 }),
+                defaultValue: 10,
+                range: 0...40,
+                step: 2
+            )
+
+            OptionalIntSliderRow(
+                title: "Participant Padding",
+                unit: "px",
+                value: paramsBinding(get: { $0.participantPadding }, set: { $0.participantPadding = $1 }),
+                defaultValue: 20,
+                range: 0...60,
+                step: 5
+            )
+        }
+    }
+
+    private var erClassSpecificSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(
+                "Hide Entity / Class Circle",
+                isOn: paramsBinding(get: { $0.hideCircle }, set: { $0.hideCircle = $1 })
+            )
+            .toggleStyle(.checkbox)
+            .font(.subheadline)
+
+            Toggle(
+                "Hide Empty Members",
+                isOn: paramsBinding(get: { $0.hideEmptyMembers }, set: { $0.hideEmptyMembers = $1 })
+            )
+            .toggleStyle(.checkbox)
+            .font(.subheadline)
+
+            OptionalIntSliderRow(
+                title: "Visibility Icon Size",
+                unit: "px",
+                value: paramsBinding(get: { $0.classAttributeIconSize }, set: { $0.classAttributeIconSize = $1 }),
+                defaultValue: 0,
+                range: 0...16,
+                step: 2
+            )
+
+            HStack {
+                Text("Package Style")
+                    .font(.subheadline)
+                Spacer()
+                Picker("Package Style", selection: paramsBinding(
+                    get: { $0.packageStyle },
+                    set: { $0.packageStyle = $1 }
+                )) {
+                    ForEach(PackageVisualStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+            }
+        }
+    }
+
+    private var componentSpecificSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Component Style")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Component Style", selection: paramsBinding(
+                    get: { $0.componentStyle },
+                    set: { $0.componentStyle = $1 }
+                )) {
+                    ForEach(ComponentVisualStyle.allCases) { st in
+                        Text(st.rawValue).tag(st)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            HStack {
+                Text("Actor Style")
+                    .font(.subheadline)
+                Spacer()
+                Picker("Actor Style", selection: paramsBinding(
+                    get: { $0.actorStyle },
+                    set: { $0.actorStyle = $1 }
+                )) {
+                    ForEach(ActorVisualStyle.allCases) { st in
+                        Text(st.rawValue).tag(st)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+            }
+        }
+    }
+
+    private var activityStateSpecificSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(
+                "Hide Empty State Description",
+                isOn: paramsBinding(get: { $0.hideEmptyDescription }, set: { $0.hideEmptyDescription = $1 })
+            )
+            .toggleStyle(.checkbox)
+            .font(.subheadline)
+
+            HStack {
+                Text("Condition Style")
+                    .font(.subheadline)
+                Spacer()
+                Picker("Condition Style", selection: paramsBinding(
+                    get: { $0.conditionStyle },
+                    set: { $0.conditionStyle = $1 }
+                )) {
+                    ForEach(ActivityConditionStyle.allCases) { st in
+                        Text(st.rawValue).tag(st)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 130)
+            }
+        }
+    }
+
+    private var mindmapSpecificSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            OptionalIntSliderRow(
+                title: "Wrap Width",
+                unit: "px",
+                value: paramsBinding(get: { $0.wrapWidth }, set: { $0.wrapWidth = $1 }),
+                defaultValue: 220,
+                range: 100...500,
+                step: 25
+            )
+
+            OptionalIntSliderRow(
+                title: "Node Padding",
+                unit: "px",
+                value: paramsBinding(get: { $0.mindmapNodePadding }, set: { $0.mindmapNodePadding = $1 }),
+                defaultValue: 10,
+                range: 4...28,
+                step: 2
+            )
+
+            OptionalIntSliderRow(
+                title: "Node Margin",
+                unit: "px",
+                value: paramsBinding(get: { $0.mindmapNodeMargin }, set: { $0.mindmapNodeMargin = $1 }),
+                defaultValue: 8,
+                range: 2...24,
+                step: 2
+            )
+        }
+    }
+}
+
+// MARK: - Section & Accordion Containers
+
+private struct GeneralSubgroupCard<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            content
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+private struct DiagramGroupAccordionRow<Content: View>: View {
+    let group: DiagramParamGroup
+    let isExpanded: Bool
+    let activeCount: Int
+    let onToggle: () -> Void
+    let onReset: () -> Void
+    @ViewBuilder let content: Content
+
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onToggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+
+                    Image(systemName: group.systemImage)
+                        .font(.system(size: 12))
+                        .foregroundColor(activeCount > 0 ? .accentColor : .secondary)
+                        .frame(width: 16)
+
+                    Text(group.rawValue)
+                        .font(.subheadline.weight(isExpanded ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 4)
+
+                    if activeCount > 0 {
+                        Text("\(activeCount)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.accentColor.opacity(0.20))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(headerBackground)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    content
+
+                    if activeCount > 0 {
+                        HStack {
+                            Spacer()
+                            Button("Reset \(group.rawValue)") {
+                                onReset()
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.45))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(
+                    isExpanded ? Color.accentColor.opacity(0.30) : Color.primary.opacity(0.08),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private var headerBackground: Color {
+        if isExpanded {
+            return Color(nsColor: .windowBackgroundColor).opacity(0.85)
+        }
+        if isHovering {
+            return Color.primary.opacity(0.05)
+        }
+        return Color(nsColor: .windowBackgroundColor).opacity(0.55)
     }
 }
 
@@ -427,7 +893,7 @@ private struct TriStateBoolRow: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 128)
+            .frame(width: 122)
         }
     }
 }

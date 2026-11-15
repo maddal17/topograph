@@ -51,8 +51,18 @@ public final class StudioViewModel: ObservableObject {
     @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
     @Published public var zoomFitNonce: UUID = UUID()
 
-    public let renderService = PlantUMLRenderService()
+    @Published public private(set) var templates: [DiagramTemplate] = []
+    @Published public var isTemplateManagerPresented: Bool = false
+    @Published public var templateManagerInitialSelectionID: String?
+    @Published public var suggestedUntitledStem: String = "sequence"
 
+    public let renderService = PlantUMLRenderService()
+    public let templateStore: TemplateStore
+
+    private static let lastWorkspaceFolderDefaultsKey = "PlantUMLStudio.lastOpenedWorkspaceFolderPath"
+    private static let lastExpandedFoldersDefaultsKey = "PlantUMLStudio.lastExpandedFolderPaths"
+
+    private let userDefaults: UserDefaults
     private var isSyncingFromEditor = false
     private var isSyncingFromInspector = false
     private var currentSavedBaseline: String?
@@ -65,11 +75,45 @@ public final class StudioViewModel: ObservableObject {
     private var folderWatchRefreshTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
 
-    public init() {
-        let initialTemplate = StarterTemplate.all[0].code
-        self.sourceCode = initialTemplate
-        self.currentSavedBaseline = initialTemplate
-        self.params = DiagramParamsSyncEngine.parse(from: initialTemplate)
+    public init(
+        templateStore: TemplateStore? = nil,
+        userDefaults: UserDefaults? = nil,
+        shouldRestoreWorkspaceOnLaunch: Bool? = nil
+    ) {
+        let isSelfTest = CommandLine.arguments.contains("--self-test-ui")
+        let resolvedStore: TemplateStore
+        if let templateStore {
+            resolvedStore = templateStore
+        } else if isSelfTest {
+            let tempStoreURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PlantUMLStudioSelfTest-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("templates.json", isDirectory: false)
+            resolvedStore = TemplateStore(storageURL: tempStoreURL)
+        } else {
+            resolvedStore = TemplateStore()
+        }
+
+        let resolvedDefaults: UserDefaults
+        if let userDefaults {
+            resolvedDefaults = userDefaults
+        } else if isSelfTest {
+            resolvedDefaults = UserDefaults(suiteName: "com.plantuml.studio.selftest.\(UUID().uuidString)") ?? .standard
+        } else {
+            resolvedDefaults = .standard
+        }
+
+        let restoreWorkspace = shouldRestoreWorkspaceOnLaunch ?? !isSelfTest
+
+        self.templateStore = resolvedStore
+        self.userDefaults = resolvedDefaults
+
+        let loadedTemplates = resolvedStore.loadTemplates()
+        let firstTemplate = loadedTemplates.first ?? TemplateStore.factoryBuiltIns[0]
+        self.templates = loadedTemplates
+        self.suggestedUntitledStem = firstTemplate.kind.suggestedFileStem
+        self.sourceCode = firstTemplate.code
+        self.currentSavedBaseline = firstTemplate.code
+        self.params = DiagramParamsSyncEngine.parse(from: firstTemplate.code)
 
         self.appActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -82,7 +126,22 @@ public final class StudioViewModel: ObservableObject {
             }
         }
 
+        if restoreWorkspace {
+            restoreLastWorkspaceIfAvailable()
+        }
         scheduleRender(debounceNs: 10_000_000)
+    }
+
+    public var builtInTemplates: [DiagramTemplate] {
+        templates.filter(\.isBuiltIn)
+    }
+
+    public var customTemplates: [DiagramTemplate] {
+        templates.filter { !$0.isBuiltIn }
+    }
+
+    public func isTemplateCustomized(_ template: DiagramTemplate) -> Bool {
+        template.isBuiltIn && templateStore.isBuiltInCustomized(id: template.id)
     }
 
     public var displayedSVG: String {
@@ -105,7 +164,7 @@ public final class StudioViewModel: ObservableObject {
         if let url = currentFileURL {
             return url.deletingPathExtension().lastPathComponent
         }
-        return "diagram"
+        return suggestedUntitledStem
     }
 
     public var visibleWorkspaceEntries: [FlatTreeEntry] {
@@ -252,21 +311,83 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    // MARK: - File Operations
+    // MARK: - File & Template Operations
+
+    public func reloadTemplates() {
+        templates = templateStore.loadTemplates()
+    }
 
     public func newDocument() {
+        let defaultTemplate = templates.first ?? TemplateStore.factoryBuiltIns[0]
+        createFromTemplate(defaultTemplate)
+    }
+
+    public func createFromTemplate(_ template: DiagramTemplate) {
         guard confirmDiscardUntitledIfDirty() else { return }
         syncActiveBufferDirtyState()
-        let template = StarterTemplate.all[0].code
-        loadFreshContent(template, url: nil, savedBaseline: template, dirty: false)
-        showTransientStatus("New diagram created")
+        suggestedUntitledStem = template.kind.suggestedFileStem
+        loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            isTextVisible = true
+        }
+        showTransientStatus("New \(template.name) diagram")
+    }
+
+    public func createBlankDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        let code = TemplateStore.blankTemplateCode
+        suggestedUntitledStem = "diagram"
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            isTextVisible = true
+        }
+        showTransientStatus("New blank diagram")
     }
 
     public func loadTemplate(_ template: StarterTemplate) {
-        guard confirmDiscardUntitledIfDirty() else { return }
-        syncActiveBufferDirtyState()
-        loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
-        showTransientStatus("Loaded template: \(template.name)")
+        let converted = DiagramTemplate(
+            id: template.id,
+            name: template.name,
+            kind: DiagramKind(rawValue: template.subtitle) ?? .custom,
+            code: template.code,
+            isBuiltIn: true
+        )
+        createFromTemplate(converted)
+    }
+
+    public func openTemplateManager(selecting id: String? = nil) {
+        reloadTemplates()
+        templateManagerInitialSelectionID = id ?? templates.first?.id
+        isTemplateManagerPresented = true
+    }
+
+    public func createNewTemplateInManager(fromCurrentEditor: Bool = false) {
+        let name = fromCurrentEditor ? "\(documentBaseName) Template" : "Custom Template"
+        let code = fromCurrentEditor ? sourceCode : TemplateStore.blankTemplateCode
+        let created = templateStore.createCustomTemplate(name: name, kind: .custom, code: code)
+        reloadTemplates()
+        openTemplateManager(selecting: created.id)
+    }
+
+    public func updateTemplate(_ template: DiagramTemplate) {
+        templateStore.saveTemplate(template)
+        reloadTemplates()
+    }
+
+    @discardableResult
+    public func resetBuiltInTemplate(id: String) -> DiagramTemplate? {
+        let restored = templateStore.resetBuiltInTemplate(id: id)
+        reloadTemplates()
+        if let restored {
+            showTransientStatus("Reset \"\(restored.name)\" template to default")
+        }
+        return restored
+    }
+
+    public func deleteCustomTemplate(id: String) {
+        templateStore.deleteCustomTemplate(id: id)
+        reloadTemplates()
     }
 
     public func openDocumentPanel() {
@@ -443,6 +564,23 @@ public final class StudioViewModel: ObservableObject {
 
     // MARK: - Workspace Folder Explorer
 
+    @discardableResult
+    public func restoreLastWorkspaceIfAvailable() -> Bool {
+        guard let savedPath = userDefaults.string(forKey: Self.lastWorkspaceFolderDefaultsKey),
+              !savedPath.isEmpty else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: savedPath, isDirectory: &isDir), isDir.boolValue else {
+            userDefaults.removeObject(forKey: Self.lastWorkspaceFolderDefaultsKey)
+            userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
+            return false
+        }
+        let folderURL = URL(fileURLWithPath: savedPath, isDirectory: true)
+        openFolder(at: folderURL, autoSelectFirstDiagramIfCleanUntitled: true, restoreSavedExpansion: true)
+        return true
+    }
+
     public func openFolderPanel() {
         let panel = NSOpenPanel()
         panel.title = "Open Workspace Folder"
@@ -458,12 +596,30 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    public func openFolder(at url: URL, autoSelectFirstDiagramIfCleanUntitled: Bool = true) {
+    public func openFolder(
+        at url: URL,
+        autoSelectFirstDiagramIfCleanUntitled: Bool = true,
+        restoreSavedExpansion: Bool = false
+    ) {
         let standardizedURL = url.standardizedFileURL
         workspaceFolderURL = standardizedURL
         isSidebarVisible = true
-        expandedFolderPaths.removeAll()
         sidebarSearchQuery = ""
+
+        userDefaults.set(standardizedURL.path, forKey: Self.lastWorkspaceFolderDefaultsKey)
+
+        let savedExpandedArray = restoreSavedExpansion
+            ? (userDefaults.object(forKey: Self.lastExpandedFoldersDefaultsKey) as? [String])
+            : nil
+        if !restoreSavedExpansion {
+            expandedFolderPaths.removeAll()
+            userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
+        } else if let savedExpandedArray {
+            expandedFolderPaths = Set(savedExpandedArray)
+        } else {
+            expandedFolderPaths.removeAll()
+        }
+
         NSDocumentController.shared.noteNewRecentDocumentURL(standardizedURL)
         startWatchingFolder(standardizedURL)
 
@@ -479,11 +635,13 @@ public final class StudioViewModel: ObservableObject {
             self.workspaceScanResult = scan
             self.isScanningWorkspace = false
 
-            // Expand top-level directories for compact folders so nested diagrams appear immediately.
-            let topLevelDirs = scan.rootNode.children.filter { $0.isDirectory }
-            if topLevelDirs.count <= 8 {
-                for dir in topLevelDirs {
-                    self.expandedFolderPaths.insert(dir.id)
+            if savedExpandedArray == nil {
+                // Expand top-level directories for compact folders so nested diagrams appear immediately.
+                let topLevelDirs = scan.rootNode.children.filter { $0.isDirectory }
+                if topLevelDirs.count <= 8 {
+                    for dir in topLevelDirs {
+                        self.expandedFolderPaths.insert(dir.id)
+                    }
                 }
             }
 
@@ -495,6 +653,7 @@ public final class StudioViewModel: ObservableObject {
                 self.openFile(at: firstPUML.url)
             }
 
+            self.persistExpandedFolders()
             self.showTransientStatus("Opened folder \(standardizedURL.lastPathComponent) (\(scan.plantUMLFiles) PlantUML files)")
         }
     }
@@ -527,6 +686,8 @@ public final class StudioViewModel: ObservableObject {
         expandedFolderPaths.removeAll()
         sidebarSearchQuery = ""
         isScanningWorkspace = false
+        userDefaults.removeObject(forKey: Self.lastWorkspaceFolderDefaultsKey)
+        userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
         showTransientStatus("Closed workspace folder")
     }
 
@@ -537,10 +698,12 @@ public final class StudioViewModel: ObservableObject {
         } else {
             expandedFolderPaths.insert(node.id)
         }
+        persistExpandedFolders()
     }
 
     public func collapseAllFolders() {
         expandedFolderPaths.removeAll()
+        persistExpandedFolders()
     }
 
     public func selectTreeNode(_ node: FileTreeNode) {
@@ -585,26 +748,29 @@ public final class StudioViewModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    public func createNewDiagramInFolder(targetDirectory: URL? = nil) {
+    public func createNewDiagramInFolder(targetDirectory: URL? = nil, template: DiagramTemplate? = nil) {
         guard confirmDiscardUntitledIfDirty() else { return }
 
+        let chosenTemplate = template ?? templates.first ?? TemplateStore.factoryBuiltIns[0]
         let baseDir = targetDirectory ?? workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
         let panel = NSSavePanel()
-        panel.title = "New PlantUML Diagram"
+        panel.title = "New \(chosenTemplate.name) File"
         panel.canCreateDirectories = true
         panel.allowedContentTypes = allowedPlantUMLTypes()
         panel.directoryURL = baseDir
-        panel.nameFieldStringValue = "diagram.puml"
+        panel.nameFieldStringValue = uniqueDefaultFileName(
+            stem: chosenTemplate.kind.suggestedFileStem,
+            in: baseDir
+        )
 
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
 
         syncActiveBufferDirtyState()
-        let template = StarterTemplate.all[0].code
         let standardized = destURL.standardizedFileURL
         do {
-            try template.write(to: standardized, atomically: true, encoding: .utf8)
+            try chosenTemplate.code.write(to: standardized, atomically: true, encoding: .utf8)
             NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
-            loadFreshContent(template, url: standardized, savedBaseline: template, dirty: false)
+            loadFreshContent(chosenTemplate.code, url: standardized, savedBaseline: chosenTemplate.code, dirty: false)
             isTextVisible = true
             expandAncestorsIfInsideWorkspace(for: standardized)
             if workspaceFolderURL != nil {
@@ -614,6 +780,24 @@ public final class StudioViewModel: ObservableObject {
         } catch {
             presentErrorAlert(title: "Could Not Create File", message: error.localizedDescription)
         }
+    }
+
+    private func uniqueDefaultFileName(stem: String, in directory: URL?) -> String {
+        guard let directory else { return "\(stem).puml" }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.appendingPathComponent("\(stem).puml").path) {
+            return "\(stem).puml"
+        }
+        var idx = 2
+        while fm.fileExists(atPath: directory.appendingPathComponent("\(stem)-\(idx).puml").path) {
+            idx += 1
+        }
+        return "\(stem)-\(idx).puml"
+    }
+
+    private func persistExpandedFolders() {
+        guard workspaceFolderURL != nil else { return }
+        userDefaults.set(Array(expandedFolderPaths), forKey: Self.lastExpandedFoldersDefaultsKey)
     }
 
     public func relativeWorkspacePath(for url: URL) -> String {
@@ -634,18 +818,24 @@ public final class StudioViewModel: ObservableObject {
         let rootCanonical = WorkspaceScanner.canonicalPath(for: rootURL)
         let rootPrefix = rootCanonical.hasSuffix("/") ? rootCanonical : rootCanonical + "/"
 
+        var changed = false
         var dir = fileURL.deletingLastPathComponent()
         while true {
             let dirCanonical = WorkspaceScanner.canonicalPath(for: dir)
             if dirCanonical == rootCanonical || !dirCanonical.hasPrefix(rootPrefix) {
                 break
             }
-            expandedFolderPaths.insert(dirCanonical)
+            if expandedFolderPaths.insert(dirCanonical).inserted {
+                changed = true
+            }
             let parent = dir.deletingLastPathComponent()
             if parent.path == dir.path {
                 break
             }
             dir = parent
+        }
+        if changed {
+            persistExpandedFolders()
         }
     }
 
