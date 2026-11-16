@@ -325,6 +325,10 @@ struct StudioMainWindowView: View {
                 .help("Export crisp high-resolution JPEG (⇧⌘E)")
 
                 Menu {
+                    Button("Copy High-Res JPEG to Clipboard") {
+                        viewModel.copyJPEGToClipboard()
+                    }
+                    Divider()
                     Button("Export High-Res JPEG…") {
                         viewModel.openExportJPEGSheet()
                     }
@@ -524,6 +528,28 @@ struct StudioMainWindowView: View {
             zoomPercent: viewModel.zoomPercent,
             backdrop: viewModel.canvasBackdrop,
             zoomFitNonce: viewModel.zoomFitNonce,
+            reloadNonce: viewModel.previewReloadNonce,
+            resolveHit: { hit in
+                viewModel.resolveDiagramHit(hit)
+            },
+            onNavigateToLocation: { location in
+                viewModel.navigateToDiagramSource(location)
+            },
+            onReloadRequested: {
+                viewModel.reloadDiagramPreview()
+            },
+            onZoomToFitRequested: {
+                viewModel.zoomToFit()
+            },
+            onResetZoomRequested: {
+                viewModel.resetZoom()
+            },
+            onCopyJPEGRequested: {
+                viewModel.copyJPEGToClipboard()
+            },
+            onExportJPEGRequested: {
+                viewModel.openExportJPEGSheet()
+            },
             onZoomChangedFromViewport: { newZoom in
                 viewModel.zoomPercent = newZoom
             }

@@ -73,7 +73,8 @@ public actor PlantUMLRenderService {
                 diagramHeight: dims.height,
                 diagramDescription: nil,
                 syntaxError: nil,
-                renderDurationMs: elapsedMs
+                renderDurationMs: elapsedMs,
+                sourceLineOffset: 0
             )
         }
 
@@ -107,7 +108,8 @@ public actor PlantUMLRenderService {
             diagramHeight: headerHeight ?? fallbackDims.height,
             diagramDescription: description,
             syntaxError: syntaxError,
-            renderDurationMs: elapsedMs
+            renderDurationMs: elapsedMs,
+            sourceLineOffset: payload.leadingTrimmedLines
         )
     }
 

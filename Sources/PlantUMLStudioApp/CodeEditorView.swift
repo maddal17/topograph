@@ -29,6 +29,15 @@ struct CodeEditorView: NSViewRepresentable {
         host.gutterView.errorLine = errorLine
         host.syncTextViewWidthAndGutter()
 
+        if let trigger = jumpToLineTrigger {
+            context.coordinator.lastJumpNonce = trigger.nonce
+            let targetLine = trigger.line
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.scrollToLine(targetLine)
+            }
+        }
+
         return host
     }
 
@@ -226,6 +235,8 @@ struct CodeEditorView: NSViewRepresentable {
         func scrollToLine(_ oneBasedLine: Int) {
             guard let textView else { return }
             let nsText = textView.string as NSString
+            guard nsText.length > 0 else { return }
+
             var currentLine = 1
             var offset = 0
             while offset < nsText.length && currentLine < oneBasedLine {
@@ -233,10 +244,27 @@ struct CodeEditorView: NSViewRepresentable {
                 offset = NSMaxRange(lineRange)
                 currentLine += 1
             }
-            let targetRange = nsText.lineRange(for: NSRange(location: min(offset, max(0, nsText.length - 1)), length: 0))
-            textView.scrollRangeToVisible(targetRange)
-            textView.setSelectedRange(NSRange(location: targetRange.location, length: 0))
+
+            let safeLoc = min(offset, max(0, nsText.length - 1))
+            let fullLineRange = nsText.lineRange(for: NSRange(location: safeLoc, length: 0))
+            var contentRange = NSRange(location: fullLineRange.location, length: 0)
+            var end = NSMaxRange(fullLineRange)
+            while end > fullLineRange.location {
+                let ch = nsText.character(at: end - 1)
+                if ch == 10 || ch == 13 {
+                    end -= 1
+                } else {
+                    break
+                }
+            }
+            contentRange = NSRange(location: fullLineRange.location, length: max(0, end - fullLineRange.location))
+
+            textView.scrollRangeToVisible(fullLineRange)
+            textView.setSelectedRange(contentRange)
             textView.window?.makeFirstResponder(textView)
+            if contentRange.length > 0 {
+                textView.showFindIndicator(for: contentRange)
+            }
         }
 
         func applyHighlighting(errorLine: Int?) {

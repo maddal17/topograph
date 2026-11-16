@@ -1,38 +1,82 @@
 import AppKit
+import PlantUMLStudioCore
 import SwiftUI
 import WebKit
+
+final class StudioDiagramContextMenu: NSMenu {}
+
+final class DiagramCanvasWebView: WKWebView {
+    var onSafeReload: (() -> Void)?
+    var lastOpenedMenuTitles: [String] = []
+    var autoDismissMenuForSelfTest: Bool = false
+
+    override func reload(_ sender: Any?) {
+        onSafeReload?()
+    }
+
+    override func reloadFromOrigin(_ sender: Any?) {
+        onSafeReload?()
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        if !(menu is StudioDiagramContextMenu) {
+            menu.removeAllItems()
+        }
+        lastOpenedMenuTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        if autoDismissMenuForSelfTest && menu is StudioDiagramContextMenu {
+            Task { @MainActor [weak menu] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                menu?.cancelTracking()
+            }
+        }
+        super.willOpenMenu(menu, with: event)
+    }
+}
 
 struct DiagramPreviewWebView: NSViewRepresentable {
     var svgString: String
     var zoomPercent: Int
     var backdrop: CanvasBackdrop
     var zoomFitNonce: UUID
+    var reloadNonce: UUID
+    var resolveHit: (DiagramHitContext) -> DiagramSourceLocation?
+    var onNavigateToLocation: (DiagramSourceLocation) -> Void
+    var onReloadRequested: () -> Void
+    var onZoomToFitRequested: () -> Void
+    var onResetZoomRequested: () -> Void
+    var onCopyJPEGRequested: () -> Void
+    var onExportJPEGRequested: () -> Void
     var onZoomChangedFromViewport: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> DiagramCanvasWebView {
         let config = WKWebViewConfiguration()
         let userContentController = WKUserContentController()
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
         userContentController.add(proxy, name: "zoomChanged")
+        userContentController.add(proxy, name: "contextMenuRequested")
         config.userContentController = userContentController
 
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 640), configuration: config)
+        let webView = DiagramCanvasWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 640), configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
+        webView.onSafeReload = { [weak coordinator = context.coordinator] in
+            coordinator?.handleSafeReloadFromWebView()
+        }
         webView.loadHTMLString(Self.viewportHTML, baseURL: nil)
 
         context.coordinator.webView = webView
         context.coordinator.pendingSVG = svgString
         context.coordinator.pendingZoom = zoomPercent
         context.coordinator.pendingBackdrop = backdrop
+        context.coordinator.lastReloadNonce = reloadNonce
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ webView: DiagramCanvasWebView, context: Context) {
         context.coordinator.parent = self
 
         if context.coordinator.lastSVG != svgString {
@@ -48,26 +92,35 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             context.coordinator.lastZoomFitNonce = zoomFitNonce
             context.coordinator.triggerZoomToFit()
         }
+        if context.coordinator.lastReloadNonce != reloadNonce {
+            context.coordinator.lastReloadNonce = reloadNonce
+            context.coordinator.reloadViewportHTML()
+        }
     }
 
-    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: DiagramCanvasWebView, coordinator: Coordinator) {
+        nsView.onSafeReload = nil
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "zoomChanged")
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "contextMenuRequested")
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: DiagramPreviewWebView
-        weak var webView: WKWebView?
+        weak var webView: DiagramCanvasWebView?
         var isLoaded = false
 
         var lastSVG: String = ""
         var lastZoom: Int = 100
         var lastBackdrop: CanvasBackdrop = .light
         var lastZoomFitNonce: UUID?
+        var lastReloadNonce: UUID?
 
         var pendingSVG: String = ""
         var pendingZoom: Int = 100
         var pendingBackdrop: CanvasBackdrop = .light
+
+        private var pendingMenuLocation: DiagramSourceLocation?
 
         init(parent: DiagramPreviewWebView) {
             self.parent = parent
@@ -79,6 +132,19 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             if !pendingSVG.isEmpty {
                 applySVG(pendingSVG)
             }
+            if pendingZoom != 100 {
+                applyZoom(pendingZoom)
+            }
+        }
+
+        func reloadViewportHTML() {
+            guard let webView else { return }
+            isLoaded = false
+            webView.loadHTMLString(DiagramPreviewWebView.viewportHTML, baseURL: nil)
+        }
+
+        func handleSafeReloadFromWebView() {
+            parent.onReloadRequested()
         }
 
         func applySVG(_ svg: String) {
@@ -112,7 +178,124 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             if message.name == "zoomChanged", let value = message.body as? Int {
                 lastZoom = value
                 parent.onZoomChangedFromViewport(value)
+                return
             }
+
+            if message.name == "contextMenuRequested", let payload = message.body as? [String: Any] {
+                handleContextMenuRequest(payload: payload)
+            }
+        }
+
+        private func handleContextMenuRequest(payload: [String: Any]) {
+            guard let webView else { return }
+
+            let hitDict = payload["hit"] as? [String: Any] ?? [:]
+            let hit = DiagramHitContext(
+                rawSourceLine: hitDict["rawSourceLine"] as? Int,
+                qualifiedName: hitDict["qualifiedName"] as? String,
+                clickedText: hitDict["clickedText"] as? String,
+                groupTexts: hitDict["groupTexts"] as? [String] ?? [],
+                elementClass: hitDict["elementClass"] as? String
+            )
+
+            let resolvedLocation = parent.resolveHit(hit)
+            pendingMenuLocation = resolvedLocation
+
+            let menu = StudioDiagramContextMenu(title: "Diagram Context Menu")
+            menu.autoenablesItems = false
+
+            if let location = resolvedLocation {
+                let goToItem = NSMenuItem(
+                    title: "Go to “\(location.displayLabel)” (Line \(location.line))",
+                    action: #selector(handleGoToAction(_:)),
+                    keyEquivalent: ""
+                )
+                goToItem.target = self
+                goToItem.isEnabled = true
+                menu.addItem(goToItem)
+            } else {
+                let disabledItem = NSMenuItem(
+                    title: "Go to Code (Right-click an item)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                disabledItem.isEnabled = false
+                menu.addItem(disabledItem)
+            }
+
+            menu.addItem(.separator())
+
+            let reloadItem = NSMenuItem(title: "Reload Diagram", action: #selector(handleReloadAction(_:)), keyEquivalent: "")
+            reloadItem.target = self
+            menu.addItem(reloadItem)
+
+            let fitItem = NSMenuItem(title: "Zoom to Fit", action: #selector(handleZoomFitAction(_:)), keyEquivalent: "")
+            fitItem.target = self
+            menu.addItem(fitItem)
+
+            let resetZoomItem = NSMenuItem(title: "Actual Size (100%)", action: #selector(handleResetZoomAction(_:)), keyEquivalent: "")
+            resetZoomItem.target = self
+            menu.addItem(resetZoomItem)
+
+            menu.addItem(.separator())
+
+            let copyJPEGItem = NSMenuItem(title: "Copy JPEG to Clipboard", action: #selector(handleCopyJPEGAction(_:)), keyEquivalent: "")
+            copyJPEGItem.target = self
+            menu.addItem(copyJPEGItem)
+
+            let exportItem = NSMenuItem(title: "Export High-Res JPEG…", action: #selector(handleExportJPEGAction(_:)), keyEquivalent: "")
+            exportItem.target = self
+            menu.addItem(exportItem)
+
+            let clientX = (payload["clientX"] as? NSNumber)?.doubleValue ?? Double(webView.bounds.midX)
+            let clientY = (payload["clientY"] as? NSNumber)?.doubleValue ?? Double(webView.bounds.midY)
+
+            let popupPoint: NSPoint
+            if let window = webView.window {
+                let winPt = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+                let viewPt = webView.convert(winPt, from: nil)
+                if webView.bounds.contains(viewPt) {
+                    popupPoint = viewPt
+                } else {
+                    popupPoint = NSPoint(
+                        x: clientX,
+                        y: webView.isFlipped ? clientY : (webView.bounds.height - clientY)
+                    )
+                }
+            } else {
+                popupPoint = NSPoint(
+                    x: clientX,
+                    y: webView.isFlipped ? clientY : (webView.bounds.height - clientY)
+                )
+            }
+
+            menu.popUp(positioning: nil, at: popupPoint, in: webView)
+        }
+
+        @objc private func handleGoToAction(_ sender: NSMenuItem) {
+            guard let location = pendingMenuLocation else { return }
+            pendingMenuLocation = nil
+            parent.onNavigateToLocation(location)
+        }
+
+        @objc private func handleReloadAction(_ sender: Any?) {
+            parent.onReloadRequested()
+        }
+
+        @objc private func handleZoomFitAction(_ sender: Any?) {
+            parent.onZoomToFitRequested()
+        }
+
+        @objc private func handleResetZoomAction(_ sender: Any?) {
+            parent.onResetZoomRequested()
+        }
+
+        @objc private func handleCopyJPEGAction(_ sender: Any?) {
+            parent.onCopyJPEGRequested()
+        }
+
+        @objc private func handleExportJPEGAction(_ sender: Any?) {
+            parent.onExportJPEGRequested()
         }
     }
 
@@ -210,7 +393,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     <div id="canvas">
       <div id="svg-host"><div id="empty-state">Rendering diagram preview…</div></div>
     </div>
-    <div id="hint">Drag or scroll to pan • Pinch / ⌘+Scroll to zoom • Double-click to fit</div>
+    <div id="hint">Right-click item for Go to Code • Drag or scroll to pan • ⌘+Scroll to zoom</div>
   </div>
 <script>
   const viewport = document.getElementById('viewport');
@@ -321,13 +504,154 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     fitAndCenter(true);
   };
 
-  // Drag-to-pan via Pointer Events
+  // SVG Hit-Testing for Right-Click "Go to Code"
+  function cleanText(raw) {
+    return (raw || '').replace(/\\s+/g, ' ').trim();
+  }
+
+  function findClosestCandidateAtPoint(svg, clientX, clientY) {
+    const svgRect = svg.getBoundingClientRect();
+    if (!svgRect || svgRect.width < 1 || svgRect.height < 1) return null;
+    const vb = (svg.viewBox && svg.viewBox.baseVal && svg.viewBox.baseVal.width > 0)
+      ? svg.viewBox.baseVal
+      : { x: 0, y: 0, width: naturalWidth || svgRect.width, height: naturalHeight || svgRect.height };
+
+    const svgX = vb.x + ((clientX - svgRect.left) / svgRect.width) * vb.width;
+    const svgY = vb.y + ((clientY - svgRect.top) / svgRect.height) * vb.height;
+    const totalArea = Math.max(1, vb.width * vb.height);
+
+    let bestEl = null;
+    let bestArea = Infinity;
+    const candidates = svg.querySelectorAll('text, g[data-source-line], g[codeLine], g.message, g.link, g.entity, g.participant, g.cluster, g.note');
+    for (const el of candidates) {
+      if (typeof el.getBBox !== 'function') continue;
+      let box;
+      try { box = el.getBBox(); } catch (_) { continue; }
+      if (!box || box.width <= 0 || box.height <= 0) continue;
+      const area = box.width * box.height;
+      if (area > totalArea * 0.78) continue;
+
+      const pad = 6;
+      if (svgX >= box.x - pad && svgX <= box.x + box.width + pad &&
+          svgY >= box.y - pad && svgY <= box.y + box.height + pad) {
+        // Prefer direct <text> over outer container at identical spot, otherwise smallest bounding box
+        const weightedArea = (el.tagName && el.tagName.toLowerCase() === 'text') ? area * 0.5 : area;
+        if (weightedArea < bestArea) {
+          bestArea = weightedArea;
+          bestEl = el;
+        }
+      }
+    }
+    return bestEl;
+  }
+
+  function collectSpatialTextsInShape(svg, shapeEl) {
+    if (!shapeEl || typeof shapeEl.getBBox !== 'function') return [];
+    let box;
+    try { box = shapeEl.getBBox(); } catch (_) { return []; }
+    if (!box || box.width <= 0 || box.height <= 0) return [];
+    const svgW = naturalWidth || 1000;
+    const svgH = naturalHeight || 1000;
+    if (box.width * box.height > svgW * svgH * 0.75) return [];
+
+    const results = [];
+    const textEls = svg.querySelectorAll('text');
+    for (const t of textEls) {
+      let tb;
+      try { tb = t.getBBox(); } catch (_) { continue; }
+      const cx = tb.x + tb.width / 2;
+      const cy = tb.y + tb.height / 2;
+      if (cx >= box.x - 2 && cx <= box.x + box.width + 2 &&
+          cy >= box.y - 2 && cy <= box.y + box.height + 2) {
+        const txt = cleanText(t.textContent);
+        if (txt && !results.includes(txt)) results.push(txt);
+      }
+    }
+    return results;
+  }
+
+  window.inspectDiagramElementAt = function(target, clientX, clientY) {
+    const svg = host.querySelector('svg');
+    if (!svg) return {};
+
+    let node = target instanceof Element ? target : null;
+    if (!node || node === viewport || node === canvas || node === host || node === svg || !svg.contains(node)) {
+      const near = findClosestCandidateAtPoint(svg, clientX, clientY);
+      if (near) {
+        node = near;
+      } else {
+        return {};
+      }
+    }
+
+    const textEl = node.closest ? node.closest('text') : null;
+    const clickedText = textEl ? cleanText(textEl.textContent) : null;
+
+    const semanticSelector = '[data-source-line], [codeLine], g.entity, g.participant, g.participant-lifeline, g.message, g.link, g.cluster, g.note, g.title, g.start_entity, g.end_entity';
+    const matchedGroup = node.closest ? node.closest(semanticSelector) : null;
+
+    let rawSourceLine = null;
+    let qualifiedName = null;
+    let elementClass = null;
+
+    if (matchedGroup) {
+      const lineStr = matchedGroup.getAttribute('data-source-line') || matchedGroup.getAttribute('codeLine');
+      if (lineStr !== null && lineStr !== undefined && lineStr !== '') {
+        const parsed = parseInt(lineStr, 10);
+        if (!Number.isNaN(parsed)) rawSourceLine = parsed;
+      }
+      qualifiedName = matchedGroup.getAttribute('data-qualified-name') || null;
+      elementClass = matchedGroup.getAttribute('class') || null;
+    }
+
+    const groupTexts = [];
+    if (matchedGroup && matchedGroup.querySelectorAll) {
+      const texts = matchedGroup.querySelectorAll('text');
+      for (const t of texts) {
+        const txt = cleanText(t.textContent);
+        if (txt && !groupTexts.includes(txt)) groupTexts.push(txt);
+      }
+    } else if (node !== svg) {
+      const spatial = collectSpatialTextsInShape(svg, node);
+      for (const s of spatial) groupTexts.push(s);
+    }
+
+    const out = { groupTexts };
+    if (rawSourceLine !== null) out.rawSourceLine = rawSourceLine;
+    if (qualifiedName) out.qualifiedName = qualifiedName;
+    if (clickedText) out.clickedText = clickedText;
+    if (elementClass) out.elementClass = elementClass;
+    return out;
+  };
+
+  window.inspectSelectorForTest = function(selector) {
+    const el = document.querySelector(selector);
+    if (!el) return JSON.stringify({});
+    const rect = el.getBoundingClientRect();
+    const res = window.inspectDiagramElementAt(el, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return JSON.stringify(res);
+  };
+
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const hit = window.inspectDiagramElementAt(e.target, e.clientX, e.clientY);
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.contextMenuRequested) {
+      window.webkit.messageHandlers.contextMenuRequested.postMessage({
+        hit,
+        clientX: e.clientX,
+        clientY: e.clientY
+      });
+    }
+  });
+
+  // Drag-to-pan via Pointer Events (left mouse button without Control-click)
   let isPanning = false;
   let lastX = 0;
   let lastY = 0;
 
   viewport.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.ctrlKey) return;
     isPanning = true;
     lastX = e.clientX;
     lastY = e.clientY;

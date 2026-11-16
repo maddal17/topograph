@@ -21,6 +21,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isDirty: Bool = false
 
     @Published public var lastValidSVG: String = ""
+    @Published public private(set) var lastValidSourceLineOffset: Int = 0
     @Published public var rawErrorSVG: String?
     @Published public var showRawErrorDiagram: Bool = false
     @Published public var syntaxError: DiagramSyntaxError?
@@ -50,6 +51,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var statusMessage: String?
     @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
     @Published public var zoomFitNonce: UUID = UUID()
+    @Published public var previewReloadNonce: UUID = UUID()
 
     @Published public private(set) var templates: [DiagramTemplate] = []
     @Published public var isTemplateManagerPresented: Bool = false
@@ -297,6 +299,7 @@ public final class StudioViewModel: ObservableObject {
                 showRawErrorDiagram = false
                 if !result.svgString.isEmpty {
                     lastValidSVG = result.svgString
+                    lastValidSourceLineOffset = result.sourceLineOffset
                 }
                 if result.diagramWidth > 0 && result.diagramHeight > 0 {
                     diagramPixelSize = CGSize(width: result.diagramWidth, height: result.diagramHeight)
@@ -1001,6 +1004,51 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
+    public func copyJPEGToClipboard() {
+        Task { @MainActor in
+            await copyJPEGToClipboardAsync()
+        }
+    }
+
+    @discardableResult
+    public func copyJPEGToClipboardAsync(into pasteboard: NSPasteboard = .general) async -> Bool {
+        let codeSnapshot = sourceCode
+        let baseW = max(1, Int(diagramPixelSize.width))
+        var opts = exportOptions
+        if let bg = params.canvasBackgroundColor {
+            opts.backgroundColorHex = bg
+        }
+        let docURL = effectiveRenderDocumentURL
+
+        isExporting = true
+        defer { isExporting = false }
+
+        do {
+            let result = try await renderService.exportHighResJPEG(
+                source: codeSnapshot,
+                baseWidth: baseW,
+                options: opts,
+                documentURL: docURL
+            )
+            let item = NSPasteboardItem()
+            item.setData(result.jpegData, forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier))
+            if let image = NSImage(data: result.jpegData), let tiff = image.tiffRepresentation {
+                item.setData(tiff, forType: .tiff)
+            }
+            pasteboard.clearContents()
+            let ok = pasteboard.writeObjects([item])
+            if ok {
+                showTransientStatus("Copied JPEG to clipboard (\(result.pixelWidth)×\(result.pixelHeight) px)")
+                return true
+            }
+            presentErrorAlert(title: "Clipboard Copy Failed", message: "macOS pasteboard rejected the rendered JPEG image.")
+            return false
+        } catch {
+            presentErrorAlert(title: "Copy JPEG Failed", message: error.localizedDescription)
+            return false
+        }
+    }
+
     public func exportPNGPanel() {
         let panel = NSSavePanel()
         panel.title = "Export PNG Image"
@@ -1108,6 +1156,28 @@ public final class StudioViewModel: ObservableObject {
     public func jumpToSyntaxErrorLine() {
         guard let line = syntaxError?.line else { return }
         jumpToLineTrigger = (line, UUID())
+    }
+
+    public func resolveDiagramHit(_ hit: DiagramHitContext) -> DiagramSourceLocation? {
+        DiagramSourceNavigator.resolve(
+            hit: hit,
+            in: sourceCode,
+            sourceLineOffset: lastValidSourceLineOffset
+        )
+    }
+
+    public func navigateToDiagramSource(_ location: DiagramSourceLocation) {
+        if !isTextVisible {
+            isTextVisible = true
+        }
+        jumpToLineTrigger = (location.line, UUID())
+        showTransientStatus("Line \(location.line): \(location.displayLabel)")
+    }
+
+    public func reloadDiagramPreview() {
+        previewReloadNonce = UUID()
+        scheduleRender(debounceNs: 0)
+        showTransientStatus("Diagram reloaded")
     }
 
     public func shutdown() {

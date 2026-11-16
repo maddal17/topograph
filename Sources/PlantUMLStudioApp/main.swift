@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import PlantUMLStudioCore
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
@@ -114,6 +115,7 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
     @objc private func menuSaveDocument(_ sender: Any?) { viewModel.saveDocument() }
     @objc private func menuSaveDocumentAs(_ sender: Any?) { viewModel.saveDocumentAs() }
     @objc private func menuSaveAllDocuments(_ sender: Any?) { viewModel.saveAllDocuments() }
+    @objc private func menuCopyJPEG(_ sender: Any?) { viewModel.copyJPEGToClipboard() }
     @objc private func menuExportJPEG(_ sender: Any?) { viewModel.openExportJPEGSheet() }
     @objc private func menuExportPNG(_ sender: Any?) { viewModel.exportPNGPanel() }
     @objc private func menuExportSVG(_ sender: Any?) { viewModel.exportSVGPanel() }
@@ -189,6 +191,8 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         let saveAll = fileMenu.addItem(withTitle: "Save All", action: #selector(menuSaveAllDocuments(_:)), keyEquivalent: "s")
         saveAll.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(.separator())
+        let copyJPEG = fileMenu.addItem(withTitle: "Copy Diagram as JPEG", action: #selector(menuCopyJPEG(_:)), keyEquivalent: "c")
+        copyJPEG.keyEquivalentModifierMask = [.command, .shift]
         let exportJPEG = fileMenu.addItem(withTitle: "Export High-Res JPEG…", action: #selector(menuExportJPEG(_:)), keyEquivalent: "e")
         exportJPEG.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Export PNG (2×)…", action: #selector(menuExportPNG(_:)), keyEquivalent: "")
@@ -626,6 +630,151 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
                     }
                 }
             }
+        }
+
+        // 10. Verify safe diagram reload never blanks out the WebView
+        guard let canvasWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+            await failSelfTest("DiagramCanvasWebView not found before reload regression check")
+        }
+        canvasWebView.reload(nil)
+        viewModel.reloadDiagramPreview()
+        try? await Task.sleep(nanoseconds: 700_000_000)
+
+        do {
+            let reloadJS = "JSON.stringify({ hasSVG: !!document.querySelector('#svg-host svg'), nw: typeof naturalWidth === 'number' ? naturalWidth : 0 })"
+            let raw = try await canvasWebView.evaluateJavaScript(reloadJS)
+            guard let jsonStr = raw as? String,
+                  let data = jsonStr.data(using: .utf8),
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let hasSVG = obj["hasSVG"] as? Bool, hasSVG,
+                  let nw = obj["nw"] as? Double, nw > 50 else {
+                await failSelfTest("Reload caused blank diagram canvas: \(String(describing: raw))")
+            }
+        } catch {
+            await failSelfTest("WebView evaluation after reload threw: \(error.localizedDescription)")
+        }
+
+        // 11. Verify Diagram Right-Click "Go to Code" opens hidden editor and highlights target source line
+        guard let goToER = viewModel.templates.first(where: { $0.id == "er" }) else {
+            await failSelfTest("ER Diagram template missing during Go-To self-test")
+        }
+        viewModel.isDirty = false
+        viewModel.isDiagramVisible = true
+        viewModel.createFromTemplate(goToER)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+
+        do {
+            let hitRaw = try await canvasWebView.evaluateJavaScript(
+                "window.inspectSelectorForTest('#svg-host svg g.entity[data-qualified-name=\"orders\"]')"
+            )
+            guard let hitJSON = hitRaw as? String,
+                  let hitData = hitJSON.data(using: .utf8),
+                  let hitContext = try? JSONDecoder().decode(DiagramHitContext.self, from: hitData),
+                  let resolvedLoc = viewModel.resolveDiagramHit(hitContext) else {
+                await failSelfTest("Failed resolving SVG hit context for entity 'orders': \(String(describing: hitRaw))")
+            }
+
+            viewModel.isTextVisible = false
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            viewModel.navigateToDiagramSource(resolvedLoc)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+
+            guard viewModel.isTextVisible,
+                  let jumpedTextView = findFirstSubview(of: PlantUMLTextView.self, in: contentView) else {
+                await failSelfTest("navigateToDiagramSource did not reveal CodeEditorView")
+            }
+            let selRange = jumpedTextView.selectedRange()
+            let selectedLine = (jumpedTextView.string as NSString).substring(with: selRange)
+            guard selectedLine.contains("entity \"orders\"") else {
+                await failSelfTest("Expected selection to highlight 'entity \"orders\"', got '\(selectedLine)' (line \(resolvedLoc.line))")
+            }
+        } catch {
+            await failSelfTest("SVG Go-To evaluation threw: \(error.localizedDescription)")
+        }
+
+        // 11b. Verify real rightMouseDown event pops up populated StudioDiagramContextMenu
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        guard let liveCanvasWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+            await failSelfTest("Live DiagramCanvasWebView missing after Text pane reveal")
+        }
+
+        do {
+            let rectRaw = try await liveCanvasWebView.evaluateJavaScript(
+                """
+                (() => {
+                    const el = document.querySelector('#svg-host svg g.entity[data-qualified-name="orders"]');
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                })()
+                """
+            )
+            guard let rectStr = rectRaw as? String,
+                  let rectData = rectStr.data(using: .utf8),
+                  let rectObj = try JSONSerialization.jsonObject(with: rectData) as? [String: Double],
+                  let cx = rectObj["x"], let cy = rectObj["y"],
+                  let win = mainWindow else {
+                await failSelfTest("Failed locating rendered 'orders' entity rect for right-click test: \(String(describing: rectRaw))")
+            }
+
+            let viewPt = NSPoint(x: cx, y: liveCanvasWebView.isFlipped ? cy : (liveCanvasWebView.bounds.height - cy))
+            let winPt = liveCanvasWebView.convert(viewPt, to: nil)
+
+            liveCanvasWebView.lastOpenedMenuTitles = []
+            liveCanvasWebView.autoDismissMenuForSelfTest = true
+            defer { liveCanvasWebView.autoDismissMenuForSelfTest = false }
+
+            if let downEv = NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: win.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            ) {
+                NSApp.sendEvent(downEv)
+            }
+            if let upEv = NSEvent.mouseEvent(
+                with: .rightMouseUp,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+                windowNumber: win.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 0
+            ) {
+                NSApp.sendEvent(upEv)
+            }
+
+            try? await Task.sleep(nanoseconds: 500_000_000)
+
+            let openedTitles = liveCanvasWebView.lastOpenedMenuTitles
+            guard openedTitles.contains(where: { $0.hasPrefix("Go to") && $0.contains("orders") }),
+                  openedTitles.contains("Copy JPEG to Clipboard"),
+                  openedTitles.contains("Reload Diagram") else {
+                await failSelfTest("Right-click StudioDiagramContextMenu items missing or stripped: \(openedTitles)")
+            }
+        } catch {
+            await failSelfTest("Right-click popup self-test threw: \(error.localizedDescription)")
+        }
+
+        // 12. Verify Copy JPEG to Clipboard populates isolated NSPasteboard with high-res JPEG & NSImage
+        let testPasteboard = NSPasteboard.withUniqueName()
+        defer { testPasteboard.releaseGlobally() }
+        let copiedOK = await viewModel.copyJPEGToClipboardAsync(into: testPasteboard)
+        guard copiedOK else {
+            await failSelfTest("copyJPEGToClipboardAsync returned false")
+        }
+        guard let jpegBytes = testPasteboard.data(forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier)),
+              jpegBytes.count > 10_000,
+              jpegBytes[0] == 0xFF, jpegBytes[1] == 0xD8, jpegBytes[2] == 0xFF,
+              NSImage(pasteboard: testPasteboard) != nil else {
+            await failSelfTest("Pasteboard missing valid JPEG image bytes or NSImage representation")
         }
 
         print("UI_SELF_TEST_PASSED")

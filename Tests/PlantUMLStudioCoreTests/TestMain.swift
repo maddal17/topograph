@@ -34,6 +34,7 @@ struct TestRunner {
             try testSyntaxHighlighter()
             try testAutocompleteEngine()
             try testWorkspaceScanner()
+            try testDiagramSourceNavigator()
             try await testLiveRenderAndJPEGExport()
             print("ALL TESTS PASSED")
             exit(0)
@@ -332,6 +333,85 @@ struct TestRunner {
             "01_common should not report dirty descendant for order.puml"
         )
         print("  PASS testWorkspaceScanner")
+    }
+
+    static func testDiagramSourceNavigator() throws {
+        print("Running testDiagramSourceNavigator...")
+
+        // 1. Sequence diagram with 2 leading comment lines -> sourceLineOffset = 2
+        let seqSrc = """
+        ' Leading comment 1
+
+        @startuml
+        participant "API Gateway" as GW
+        participant "Auth Service" as Auth
+        GW -> Auth : POST /oauth/token
+        @enduml
+        """
+        let seqHit = DiagramHitContext(
+            rawSourceLine: 3, // 0-based index from `@startuml`: line 6 (`GW -> Auth : POST /oauth/token`)
+            qualifiedName: nil,
+            clickedText: "POST /oauth/token",
+            groupTexts: ["POST /oauth/token"],
+            elementClass: "message"
+        )
+        let seqLoc = DiagramSourceNavigator.resolve(hit: seqHit, in: seqSrc, sourceLineOffset: 2)
+        try assertEqual(seqLoc?.line, 6, "Sequence message with leading comment offset must resolve to line 6")
+
+        // 2. ER Diagram entity header AND specific field click inside `{ ... }`
+        let erSrc = TemplateStore.factoryBuiltIns.first(where: { $0.id == "er" })!.code
+        let erHeaderHit = DiagramHitContext(
+            rawSourceLine: 5, // line 6: entity "users" as users {
+            qualifiedName: "users",
+            clickedText: "users",
+            groupTexts: ["users", "id : uuid «PK»", "email : varchar(255) «UK»"],
+            elementClass: "entity"
+        )
+        let erHeaderLoc = DiagramSourceNavigator.resolve(hit: erHeaderHit, in: erSrc, sourceLineOffset: 0)
+        try assertEqual(erHeaderLoc?.line, 6, "Clicking ER entity header must resolve to entity declaration line 6")
+
+        let erFieldHit = DiagramHitContext(
+            rawSourceLine: 5,
+            qualifiedName: "users",
+            clickedText: "email : varchar(255) «UK»",
+            groupTexts: ["users", "id : uuid «PK»", "email : varchar(255) «UK»"],
+            elementClass: "entity"
+        )
+        let erFieldLoc = DiagramSourceNavigator.resolve(hit: erFieldHit, in: erSrc, sourceLineOffset: 0)
+        try assertEqual(erFieldLoc?.line, 9, "Clicking ER entity member field must refine to exact line 9 (* email)")
+
+        // 3. Activity step (rawSourceLine == nil fallback)
+        let actSrc = """
+        @startuml
+        start
+        :Checkout & Build Artifacts;
+        if (All Checks Green?) then (yes)
+          :Deploy to Staging;
+        endif
+        stop
+        @enduml
+        """
+        let actHit = DiagramHitContext(
+            rawSourceLine: nil,
+            qualifiedName: nil,
+            clickedText: nil,
+            groupTexts: ["Checkout & Build Artifacts"]
+        )
+        let actLoc = DiagramSourceNavigator.resolve(hit: actHit, in: actSrc, sourceLineOffset: 0)
+        try assertEqual(actLoc?.line, 3, "Activity step fallback must resolve to line 3")
+
+        // 4. MindMap node (rawSourceLine == nil fallback)
+        let mmSrc = TemplateStore.factoryBuiltIns.first(where: { $0.id == "mindmap" })!.code
+        let mmHit = DiagramHitContext(
+            rawSourceLine: nil,
+            qualifiedName: nil,
+            clickedText: "Idempotency Keys",
+            groupTexts: ["Idempotency Keys"]
+        )
+        let mmLoc = DiagramSourceNavigator.resolve(hit: mmHit, in: mmSrc, sourceLineOffset: 0)
+        try assertEqual(mmLoc?.line, 4, "MindMap node fallback must resolve to line 4 (*** Idempotency Keys)")
+
+        print("  PASS testDiagramSourceNavigator")
     }
 
     static func testLiveRenderAndJPEGExport() async throws {

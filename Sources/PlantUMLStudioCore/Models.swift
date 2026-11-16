@@ -265,6 +265,7 @@ public struct RenderResult: Sendable, Equatable {
     public let diagramDescription: String?
     public let syntaxError: DiagramSyntaxError?
     public let renderDurationMs: Int
+    public let sourceLineOffset: Int
 
     public init(
         svgData: Data,
@@ -273,7 +274,8 @@ public struct RenderResult: Sendable, Equatable {
         diagramHeight: Int,
         diagramDescription: String?,
         syntaxError: DiagramSyntaxError?,
-        renderDurationMs: Int
+        renderDurationMs: Int,
+        sourceLineOffset: Int = 0
     ) {
         self.svgData = svgData
         self.svgString = svgString
@@ -282,6 +284,7 @@ public struct RenderResult: Sendable, Equatable {
         self.diagramDescription = diagramDescription
         self.syntaxError = syntaxError
         self.renderDurationMs = renderDurationMs
+        self.sourceLineOffset = sourceLineOffset
     }
 }
 
