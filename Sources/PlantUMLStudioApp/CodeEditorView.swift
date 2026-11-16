@@ -275,6 +275,12 @@ struct CodeEditorView: NSViewRepresentable {
 
             storage.endEditing()
             textView.selectedRanges = savedSelection
+            if let layoutManager = textView.layoutManager, let container = textView.textContainer {
+                layoutManager.ensureLayout(for: container)
+            }
+            hostView?.syncTextViewWidthAndGutter()
+            textView.setNeedsDisplay(textView.bounds)
+            textView.needsDisplay = true
             gutterView?.needsDisplay = true
         }
 
@@ -366,6 +372,7 @@ final class EditorHostView: NSView {
         tv.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         tv.textColor = EditorPalette.foreground
         tv.backgroundColor = EditorPalette.background
+        tv.drawsBackground = true
         tv.insertionPointColor = NSColor.systemBlue
         tv.selectedTextAttributes = [
             .backgroundColor: NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35)
@@ -459,18 +466,31 @@ final class EditorHostView: NSView {
         let targetWidth = max(100, contentSize.width)
         let minHeight = max(100, contentSize.height)
 
-        if abs(textView.frame.width - targetWidth) > 0.5 || textView.frame.height < minHeight {
-            textView.frame = NSRect(
-                x: 0,
-                y: 0,
-                width: targetWidth,
-                height: max(minHeight, textView.frame.height)
-            )
-        }
         let containerWidth = max(60, targetWidth - textView.textContainerInset.width * 2)
         if let container = textView.textContainer, abs(container.containerSize.width - containerWidth) > 0.5 {
             container.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
         }
+
+        var usedHeight = minHeight
+        if let layoutManager = textView.layoutManager, let container = textView.textContainer {
+            layoutManager.ensureLayout(for: container)
+            let usedRect = layoutManager.usedRect(for: container)
+            let extraRect = layoutManager.extraLineFragmentRect
+            let contentBottom = max(usedRect.maxY, extraRect.maxY)
+            usedHeight = ceil(contentBottom + textView.textContainerInset.height * 2)
+        }
+
+        let targetHeight = max(minHeight, usedHeight)
+        if abs(textView.frame.width - targetWidth) > 0.5 || abs(textView.frame.height - targetHeight) > 0.5 {
+            textView.frame = NSRect(
+                x: 0,
+                y: 0,
+                width: targetWidth,
+                height: targetHeight
+            )
+        }
+
+        textView.setNeedsDisplay(textView.visibleRect)
         gutterView.needsDisplay = true
     }
 }
@@ -511,6 +531,17 @@ protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
 
 final class PlantUMLTextView: NSTextView {
     weak var autocompleteDelegate: PlantUMLTextViewAutocompleteDelegate?
+
+    override func draw(_ dirtyRect: NSRect) {
+        EditorPalette.background.setFill()
+        dirtyRect.fill()
+        super.draw(dirtyRect)
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        setNeedsDisplay(bounds)
+    }
 
     override func resignFirstResponder() -> Bool {
         autocompleteDelegate?.dismissAutocompletePopup()
@@ -608,8 +639,14 @@ final class LineNumberGutterView: NSView {
               let layoutManager = textView.layoutManager,
               let container = textView.textContainer else { return }
 
+        layoutManager.ensureLayout(for: container)
+
         let visibleRect = scrollView.contentView.bounds
-        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: container)
+        let containerRect = visibleRect.offsetBy(
+            dx: -textView.textContainerInset.width,
+            dy: -textView.textContainerInset.height
+        )
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: container)
         let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
 
         let nsText = textView.string as NSString
@@ -678,6 +715,24 @@ final class LineNumberGutterView: NSView {
             if nextIndex <= index { break }
             index = nextIndex
             if index == nsText.length { break }
+        }
+
+        if nsText.length > 0 && nsText.character(at: nsText.length - 1) == 10 {
+            let extraRect = layoutManager.extraLineFragmentRect
+            if extraRect.height > 0 {
+                let y = extraRect.minY + textView.textContainerInset.height - visibleRect.origin.y
+                if errorLine == lineNumber {
+                    NSColor.systemRed.withAlphaComponent(0.22).setFill()
+                    NSRect(x: 0, y: y, width: bounds.width - 1, height: extraRect.height).fill()
+                }
+                let label = "\(lineNumber)" as NSString
+                let attrs = (errorLine == lineNumber) ? errorAttrs : normalAttrs
+                let size = label.size(withAttributes: attrs)
+                label.draw(
+                    at: NSPoint(x: bounds.width - size.width - 10, y: y + (extraRect.height - size.height) * 0.5),
+                    withAttributes: attrs
+                )
+            }
         }
     }
 }

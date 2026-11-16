@@ -326,6 +326,7 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
         tv.isRichText = false
         tv.importsGraphics = false
         tv.allowsUndo = true
+        tv.drawsBackground = true
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
@@ -361,6 +362,7 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
             context.coordinator.isApplyingExternalUpdate = true
             tv.string = text
             context.coordinator.isApplyingExternalUpdate = false
+            tv.setNeedsDisplay(tv.bounds)
         }
     }
 
@@ -377,6 +379,7 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternalUpdate, let tv = textView else { return }
+            tv.setNeedsDisplay(tv.bounds)
             parent.onTextEdited(tv.string)
         }
     }

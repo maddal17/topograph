@@ -557,6 +557,77 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
         await vm2.shutdownAsync()
         persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
 
+        // 9. Verify deleting rows in the middle leaves no ghost glyph pixels below the final line
+        viewModel.isTextVisible = true
+        viewModel.isDirty = false
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        guard let deletionTextView = findFirstSubview(of: PlantUMLTextView.self, in: contentView) else {
+            await failSelfTest("PlantUMLTextView not found for middle-row deletion regression test")
+        }
+
+        var testLines = ["@startuml", "title Ghost Line Regression Check"]
+        for stepIdx in 1...22 {
+            testLines.append("Alice -> Bob : Step \(stepIdx)")
+        }
+        testLines.append("@enduml")
+        let initial25 = testLines.joined(separator: "\n")
+
+        let initRange = NSRange(location: 0, length: (deletionTextView.string as NSString).length)
+        guard deletionTextView.shouldChangeText(in: initRange, replacementString: initial25) else {
+            await failSelfTest("shouldChangeText refused 25-line diagram setup")
+        }
+        deletionTextView.textStorage?.replaceCharacters(in: initRange, with: initial25)
+        deletionTextView.didChangeText()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        mainWindow?.displayIfNeeded()
+
+        let middleBlock = "Alice -> Bob : Step 10\nAlice -> Bob : Step 11\nAlice -> Bob : Step 12\n"
+        let midRange = (deletionTextView.string as NSString).range(of: middleBlock)
+        guard midRange.location != NSNotFound,
+              deletionTextView.shouldChangeText(in: midRange, replacementString: "") else {
+            await failSelfTest("Failed locating/deleting middle lines during ghost-glyph check")
+        }
+        deletionTextView.textStorage?.replaceCharacters(in: midRange, with: "")
+        deletionTextView.didChangeText()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        mainWindow?.displayIfNeeded()
+
+        guard let lm = deletionTextView.layoutManager,
+              let tc = deletionTextView.textContainer else {
+            await failSelfTest("Missing layoutManager/textContainer in ghost-glyph check")
+        }
+        lm.ensureLayout(for: tc)
+        let usedRect = lm.usedRect(for: tc)
+        let vacatedY = ceil(usedRect.maxY + deletionTextView.textContainerInset.height + 6)
+        let checkHeight = min(36.0, max(0.0, deletionTextView.bounds.height - vacatedY))
+        guard checkHeight >= 20, deletionTextView.bounds.width > 120 else {
+            await failSelfTest("Invalid vacated band geometry: y=\(vacatedY), bounds=\(deletionTextView.bounds)")
+        }
+
+        let checkRect = NSRect(x: 0, y: vacatedY, width: deletionTextView.bounds.width, height: checkHeight)
+        guard let bitmapRep = deletionTextView.bitmapImageRepForCachingDisplay(in: checkRect) else {
+            await failSelfTest("Failed creating bitmapImageRep for vacated rect \(checkRect)")
+        }
+        deletionTextView.cacheDisplay(in: checkRect, to: bitmapRep)
+
+        guard let bgSample = bitmapRep.colorAt(x: max(0, bitmapRep.pixelsWide - 6), y: max(0, bitmapRep.pixelsHigh - 2))?.usingColorSpace(.sRGB) else {
+            await failSelfTest("Unable to sample background color from bitmapRep")
+        }
+        let maxScanX = min(bitmapRep.pixelsWide, 240)
+        for py in stride(from: 0, to: bitmapRep.pixelsHigh, by: 2) {
+            for px in stride(from: 4, to: maxScanX, by: 2) {
+                if let sample = bitmapRep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) {
+                    let dr = abs(sample.redComponent - bgSample.redComponent)
+                    let dg = abs(sample.greenComponent - bgSample.greenComponent)
+                    let db = abs(sample.blueComponent - bgSample.blueComponent)
+                    if dr > 0.04 || dg > 0.04 || db > 0.04 {
+                        await failSelfTest("Detected leftover ghost glyph pixel at (\(px), \(py)) in vacated rect: sample=\(sample) vs bg=\(bgSample)")
+                    }
+                }
+            }
+        }
+
         print("UI_SELF_TEST_PASSED")
         await viewModel.shutdownAsync()
         exit(0)
