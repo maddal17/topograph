@@ -323,6 +323,20 @@ public struct JPEGExportResult: Sendable, Equatable {
     }
 }
 
+public struct PNGExportResult: Sendable, Equatable {
+    public let pngData: Data
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let effectiveDPI: Int
+
+    public init(pngData: Data, pixelWidth: Int, pixelHeight: Int, effectiveDPI: Int) {
+        self.pngData = pngData
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.effectiveDPI = effectiveDPI
+    }
+}
+
 public enum PlantUMLCatalog {
     public static let availableThemes: [String] = [
         "plain", "cerulean", "cerulean-outline", "blueprint", "carbon-gray",

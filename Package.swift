@@ -8,7 +8,8 @@ let package = Package(
     ],
     products: [
         .library(name: "PlantUMLStudioCore", targets: ["PlantUMLStudioCore"]),
-        .executable(name: "PlantUMLStudioApp", targets: ["PlantUMLStudioApp"])
+        .executable(name: "PlantUMLStudioApp", targets: ["PlantUMLStudioApp"]),
+        .executable(name: "plantuml-studio", targets: ["PlantUMLStudioCLI"])
     ],
     targets: [
         .target(
@@ -19,6 +20,11 @@ let package = Package(
             name: "PlantUMLStudioApp",
             dependencies: ["PlantUMLStudioCore"],
             path: "Sources/PlantUMLStudioApp"
+        ),
+        .executableTarget(
+            name: "PlantUMLStudioCLI",
+            dependencies: ["PlantUMLStudioCore"],
+            path: "Sources/PlantUMLStudioCLI"
         ),
         .testTarget(
             name: "PlantUMLStudioCoreTests",

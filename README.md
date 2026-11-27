@@ -10,6 +10,28 @@ A native macOS real-time PlantUML IDE featuring live vector preview, syntax high
 - **IDE Workspace Explorer**: Resizable file tree sidebar supporting folder browsing, filename filtering, a **PUML**-only filter, external filesystem monitoring, multi-file in-memory unsaved buffers with persistent orange indicators and **Save All**, context-menu actions (`New Diagram Here…`, `Copy !include Directive`, `Reveal in Finder`), and folder drag-and-drop.
 - **Toggleable 4-Pane Layout**: Show or hide **Files** (`⌘B`), **Text** (`⌘1`), **Diagram** (`⌘2`), and **Params** (`⌘3`) independently, with pan/zoom gestures and Light / Grid / Dark canvas backdrops.
 - **High-Resolution Export**: Exports crisp opaque RGB JPEG images at `1x`–`4x` presets or custom pixel widths with embedded DPI metadata, alongside `2×` PNG and vector SVG export.
+- **Headless CLI (`plantuml-studio`)**: Render PNG/JPEG/SVG diagrams, validate syntax, encode payloads, and list templates directly from scripts or AI agents without opening the GUI.
+
+## Headless CLI (`plantuml-studio`)
+
+After `make install`, `plantuml-studio` is symlinked on your `PATH` (for example `/opt/homebrew/bin/plantuml-studio`):
+
+```bash
+# Render a .puml file to high-DPI PNG with structured JSON output
+plantuml-studio render diagram.puml -o diagram.png --scale 2 --json
+
+# Render custom-width JPEG from stdin
+cat diagram.puml | plantuml-studio render -i - -o diagram.jpg --width 1600 --json
+
+# Render vector SVG
+plantuml-studio render diagram.puml -o diagram.svg
+
+# Validate PlantUML syntax (exit 0 = valid, exit 2 = syntax error with line info)
+plantuml-studio validate diagram.puml --json
+
+# Encode diagram text for PlantUML server URLs
+plantuml-studio encode diagram.puml
+```
 
 ## Requirements
 

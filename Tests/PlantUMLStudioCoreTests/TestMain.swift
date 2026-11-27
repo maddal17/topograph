@@ -35,7 +35,9 @@ struct TestRunner {
             try testAutocompleteEngine()
             try testWorkspaceScanner()
             try testDiagramSourceNavigator()
+            try testCLIArgumentParsing()
             try await testLiveRenderAndJPEGExport()
+            try await testHeadlessCLIRenderAndValidate()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -532,5 +534,142 @@ struct TestRunner {
         }
         ctx.draw(img, in: CGRect(x: 0, y: -(img.height - 1), width: img.width, height: img.height))
         try assertTrue(pixel[0] >= 248 && pixel[1] >= 248 && pixel[2] >= 248, "Top-left background pixel must be white, got RGB(\(pixel[0]), \(pixel[1]), \(pixel[2]))")
+    }
+
+    static func testCLIArgumentParsing() throws {
+        print("Running testCLIArgumentParsing...")
+        try assertTrue(PlantUMLStudioCLI.shouldHandle(arguments: ["plantuml-studio", "render", "a.puml"]), "shouldHandle render")
+        try assertTrue(PlantUMLStudioCLI.shouldHandle(arguments: ["plantuml-studio", "validate", "a.puml"]), "shouldHandle validate")
+        try assertTrue(PlantUMLStudioCLI.shouldHandle(arguments: ["plantuml-studio", "--version"]), "shouldHandle --version")
+        try assertTrue(!PlantUMLStudioCLI.shouldHandle(arguments: ["PlantUMLStudioApp", "-psn_0_123"]), "GUI PSN arg must not trigger CLI")
+        try assertTrue(!PlantUMLStudioCLI.shouldHandle(arguments: ["PlantUMLStudioApp", "--self-test-ui"]), "GUI self-test arg must not trigger CLI")
+
+        guard case .render(let inferred) = try PlantUMLStudioCLI.parse(arguments: [
+            "plantuml-studio", "render", "/tmp/flow.puml", "-o", "/tmp/out/flow.jpg", "--theme", "cerulean", "--json"
+        ]) else {
+            throw TestFailure.assertion("Expected .render command")
+        }
+        try assertEqual(inferred.format, .jpeg, "Should infer JPEG format from .jpg extension")
+        try assertEqual(inferred.theme, "cerulean", "Should parse --theme")
+        try assertTrue(inferred.jsonOutput, "Should parse --json")
+
+        guard case .render(let defaultOut) = try PlantUMLStudioCLI.parse(arguments: [
+            "plantuml-studio", "render", "/tmp/state.puml"
+        ]) else {
+            throw TestFailure.assertion("Expected .render command with default output")
+        }
+        try assertEqual(defaultOut.format, .png, "Default format should be PNG")
+        try assertEqual(defaultOut.outputPath, "/tmp/state.png", "Default output should sit next to input file")
+
+        var mutualExclFailed = false
+        do {
+            _ = try PlantUMLStudioCLI.parse(arguments: ["plantuml-studio", "render", "a.puml", "--scale", "2", "--width", "1200"])
+        } catch {
+            mutualExclFailed = true
+        }
+        try assertTrue(mutualExclFailed, "Combining --scale and --width must fail")
+
+        var stdoutJSONFailed = false
+        do {
+            _ = try PlantUMLStudioCLI.parse(arguments: ["plantuml-studio", "render", "a.puml", "-o", "-", "--json"])
+        } catch {
+            stdoutJSONFailed = true
+        }
+        try assertTrue(stdoutJSONFailed, "Combining -o - and --json must fail")
+
+        guard case .validate(let valOpts) = try PlantUMLStudioCLI.parse(arguments: [
+            "plantuml-studio", "validate", "--code", "@startuml\nA -> B\n@enduml", "--json"
+        ]) else {
+            throw TestFailure.assertion("Expected .validate command")
+        }
+        try assertTrue(valOpts.inlineCode != nil && valOpts.jsonOutput, "Validate inline code + --json must parse")
+
+        guard case .encode(let encOpts) = try PlantUMLStudioCLI.parse(arguments: [
+            "plantuml-studio", "encode", "--code", "@startuml\nA -> B\n@enduml"
+        ]) else {
+            throw TestFailure.assertion("Expected .encode command")
+        }
+        try assertTrue(encOpts.inlineCode != nil, "Encode inline code must parse")
+
+        guard case .templates(let tplOpts) = try PlantUMLStudioCLI.parse(arguments: [
+            "plantuml-studio", "templates", "--json"
+        ]) else {
+            throw TestFailure.assertion("Expected .templates command")
+        }
+        try assertTrue(tplOpts.jsonOutput, "Templates --json must parse")
+        print("  PASS testCLIArgumentParsing")
+    }
+
+    static func testHeadlessCLIRenderAndValidate() async throws {
+        print("Running testHeadlessCLIRenderAndValidate...")
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlantUMLStudioCLITest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let pumlURL = tempDir.appendingPathComponent("state_ru.puml")
+        let pumlCode = """
+        @startuml
+        hide empty description
+        state "Ожидает кода" as pending
+        state "Завершён" as done
+        [*] --> pending : старт
+        pending --> done : успех
+        @enduml
+        """
+        try pumlCode.write(to: pumlURL, atomically: true, encoding: .utf8)
+
+        // 1. PNG render
+        let pngURL = tempDir.appendingPathComponent("nested/state_ru.png")
+        let pngExit = await PlantUMLStudioCLI.run(arguments: [
+            "plantuml-studio", "render", "-i", pumlURL.path, "-o", pngURL.path, "--scale", "2", "--json"
+        ])
+        try assertEqual(pngExit, 0, "CLI PNG render must exit 0")
+        let pngData = try Data(contentsOf: pngURL)
+        try assertTrue(pngData.count > 2_000, "Rendered PNG must be non-trivial")
+        try assertEqual(pngData[0], 0x89, "PNG magic byte 0")
+        try assertEqual(pngData[1], 0x50, "PNG magic byte 1 (P)")
+        try assertEqual(pngData[2], 0x4E, "PNG magic byte 2 (N)")
+        try assertEqual(pngData[3], 0x47, "PNG magic byte 3 (G)")
+
+        // 2. Custom-width JPEG render
+        let jpgURL = tempDir.appendingPathComponent("state_ru.jpg")
+        let jpgExit = await PlantUMLStudioCLI.run(arguments: [
+            "plantuml-studio", "render", pumlURL.path, "-o", jpgURL.path, "--width", "1400"
+        ])
+        try assertEqual(jpgExit, 0, "CLI JPEG render must exit 0")
+        let jpgData = try Data(contentsOf: jpgURL)
+        try assertTrue(jpgData.count > 2_000, "Rendered JPEG must be non-trivial")
+        try assertEqual(jpgData[0], 0xFF, "JPEG magic byte 0")
+        try assertEqual(jpgData[1], 0xD8, "JPEG magic byte 1")
+        try assertEqual(jpgData[2], 0xFF, "JPEG magic byte 2")
+        if let src = CGImageSourceCreateWithData(jpgData as CFData, nil),
+           let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            try assertTrue(img.width >= 1300 && img.width <= 1500, "JPEG custom width should be ~1400px, got \(img.width)")
+        } else {
+            throw TestFailure.assertion("Unable to decode CLI JPEG image")
+        }
+
+        // 3. SVG render
+        let svgURL = tempDir.appendingPathComponent("state_ru.svg")
+        let svgExit = await PlantUMLStudioCLI.run(arguments: [
+            "plantuml-studio", "render", pumlURL.path, "-o", svgURL.path, "--format", "svg"
+        ])
+        try assertEqual(svgExit, 0, "CLI SVG render must exit 0")
+        let svgText = try String(contentsOf: svgURL, encoding: .utf8)
+        try assertTrue(svgText.contains("<svg"), "Rendered SVG must contain <svg")
+
+        // 4. Validate valid & invalid diagrams
+        let validExit = await PlantUMLStudioCLI.run(arguments: [
+            "plantuml-studio", "validate", pumlURL.path, "--json"
+        ])
+        try assertEqual(validExit, 0, "CLI validate on valid diagram must exit 0")
+
+        let badCode = "@startuml\nAlice -> Bob : ok\ninvalid_unknown_token_xyz ???\n@enduml"
+        let invalidExit = await PlantUMLStudioCLI.run(arguments: [
+            "plantuml-studio", "validate", "--code", badCode, "--json"
+        ])
+        try assertEqual(invalidExit, 2, "CLI validate on broken syntax must exit 2")
+        print("  PASS testHeadlessCLIRenderAndValidate")
     }
 }

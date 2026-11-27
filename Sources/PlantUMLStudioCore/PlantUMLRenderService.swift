@@ -8,6 +8,7 @@ public enum PlantUMLServiceError: LocalizedError, Sendable {
     case missingJavaRuntime
     case missingPlantUMLJar
     case serverStartupFailed(String)
+    case syntaxError(DiagramSyntaxError)
     case renderFailed(String)
     case exportFailed(String)
 
@@ -19,6 +20,8 @@ public enum PlantUMLServiceError: LocalizedError, Sendable {
             return "plantuml.jar was not found inside the application bundle or Homebrew installation."
         case .serverStartupFailed(let detail):
             return "Failed to start local PlantUML rendering engine: \(detail)"
+        case .syntaxError(let err):
+            return "PlantUML syntax error at line \(err.line): \(err.message)"
         case .renderFailed(let detail):
             return "Diagram render failed: \(detail)"
         case .exportFailed(let detail):
@@ -46,12 +49,33 @@ public actor PlantUMLRenderService {
         }
     }
 
-    public func shutdown() {
+    private func terminateServerImmediately() {
         if let proc = serverProcess, proc.isRunning {
             proc.terminate()
         }
         serverProcess = nil
         serverPort = nil
+    }
+
+    public func shutdown() async {
+        guard let proc = serverProcess else {
+            serverPort = nil
+            return
+        }
+        serverProcess = nil
+        serverPort = nil
+
+        if proc.isRunning {
+            proc.terminate()
+            let deadline = Date().addingTimeInterval(0.5)
+            while proc.isRunning && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if proc.isRunning {
+                Darwin.kill(proc.processIdentifier, SIGKILL)
+                proc.waitUntilExit()
+            }
+        }
     }
 
     public func renderSVG(source: String, documentURL: URL? = nil) async throws -> RenderResult {
@@ -119,10 +143,99 @@ public actor PlantUMLRenderService {
         options: JPEGExportOptions,
         documentURL: URL? = nil
     ) async throws -> JPEGExportResult {
+        let rendered = try await renderPNGBytesAndDPI(
+            source: source,
+            baseWidth: baseWidth,
+            sizingMode: options.sizingMode,
+            documentURL: documentURL
+        )
+
+        let jpegInfo = try compositePNGToJPEG(
+            pngData: rendered.pngData,
+            quality: options.quality,
+            backgroundColorHex: options.backgroundColorHex,
+            dpi: rendered.effectiveDPI
+        )
+
+        return JPEGExportResult(
+            jpegData: jpegInfo.data,
+            pixelWidth: jpegInfo.width,
+            pixelHeight: jpegInfo.height,
+            effectiveDPI: rendered.effectiveDPI
+        )
+    }
+
+    public func exportHighResPNG(
+        source: String,
+        baseWidth: Int = 0,
+        sizingMode: JPEGSizingMode = .scaleMultiplier(2.0),
+        documentURL: URL? = nil
+    ) async throws -> PNGExportResult {
+        let rendered = try await renderPNGBytesAndDPI(
+            source: source,
+            baseWidth: baseWidth,
+            sizingMode: sizingMode,
+            documentURL: documentURL
+        )
+
+        guard let imgSource = CGImageSourceCreateWithData(rendered.pngData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(imgSource, 0, nil),
+              cgImage.width > 0 && cgImage.height > 0 else {
+            throw PlantUMLServiceError.exportFailed("Unable to decode rendered PNG raster.")
+        }
+
+        return PNGExportResult(
+            pngData: rendered.pngData,
+            pixelWidth: cgImage.width,
+            pixelHeight: cgImage.height,
+            effectiveDPI: rendered.effectiveDPI
+        )
+    }
+
+    public func exportPNG(
+        source: String,
+        baseWidth: Int,
+        scaleMultiplier: Double = 2.0,
+        documentURL: URL? = nil
+    ) async throws -> Data {
+        let result = try await exportHighResPNG(
+            source: source,
+            baseWidth: baseWidth,
+            sizingMode: .scaleMultiplier(scaleMultiplier),
+            documentURL: documentURL
+        )
+        return result.pngData
+    }
+
+    public func exportSVG(source: String, documentURL: URL? = nil) async throws -> Data {
+        let result = try await renderSVG(source: source, documentURL: documentURL)
+        if let err = result.syntaxError {
+            throw PlantUMLServiceError.syntaxError(err)
+        }
+        return result.svgData
+    }
+
+    private func renderPNGBytesAndDPI(
+        source: String,
+        baseWidth: Int,
+        sizingMode: JPEGSizingMode,
+        documentURL: URL?
+    ) async throws -> (pngData: Data, effectiveDPI: Int) {
+        let resolvedBaseWidth: Int
+        if baseWidth <= 0 {
+            let svgRes = try await renderSVG(source: source, documentURL: documentURL)
+            if let err = svgRes.syntaxError {
+                throw PlantUMLServiceError.syntaxError(err)
+            }
+            resolvedBaseWidth = max(1, svgRes.diagramWidth)
+        } else {
+            resolvedBaseWidth = baseWidth
+        }
+
         let prepared = prepareSourceForHighResExport(
             source: source,
-            baseWidth: max(1, baseWidth),
-            sizingMode: options.sizingMode
+            baseWidth: resolvedBaseWidth,
+            sizingMode: sizingMode
         )
 
         let pngData: Data
@@ -136,59 +249,19 @@ public actor PlantUMLRenderService {
             let payload = PlantUMLTranscoder.prepareAndEncode(prepared.source)
             let (data, response) = try await fetchFromPicoWeb(pathPrefix: "/plantuml/png/", encodedPayload: payload.encoded)
             if let errorMsg = response.value(forHTTPHeaderField: "X-PlantUML-Diagram-Error"), !errorMsg.isEmpty {
-                let errLine = (response.value(forHTTPHeaderField: "X-PlantUML-Diagram-Error-Line").flatMap(Int.init) ?? 1) + payload.leadingTrimmedLines
-                throw PlantUMLServiceError.exportFailed("Fix diagram syntax error at line \(errLine): \(errorMsg)")
+                let rawLine = response.value(forHTTPHeaderField: "X-PlantUML-Diagram-Error-Line").flatMap(Int.init) ?? 1
+                let adjustedLine = max(1, rawLine + payload.leadingTrimmedLines - 1)
+                throw PlantUMLServiceError.syntaxError(DiagramSyntaxError(line: adjustedLine, message: errorMsg))
+            }
+            if response.statusCode >= 400 {
+                throw PlantUMLServiceError.syntaxError(
+                    DiagramSyntaxError(line: 1, message: "PlantUML syntax error (HTTP \(response.statusCode))")
+                )
             }
             pngData = data
         }
 
-        let jpegInfo = try compositePNGToJPEG(
-            pngData: pngData,
-            quality: options.quality,
-            backgroundColorHex: options.backgroundColorHex,
-            dpi: prepared.effectiveDPI
-        )
-
-        return JPEGExportResult(
-            jpegData: jpegInfo.data,
-            pixelWidth: jpegInfo.width,
-            pixelHeight: jpegInfo.height,
-            effectiveDPI: prepared.effectiveDPI
-        )
-    }
-
-    public func exportPNG(
-        source: String,
-        baseWidth: Int,
-        scaleMultiplier: Double = 2.0,
-        documentURL: URL? = nil
-    ) async throws -> Data {
-        let prepared = prepareSourceForHighResExport(
-            source: source,
-            baseWidth: max(1, baseWidth),
-            sizingMode: .scaleMultiplier(scaleMultiplier)
-        )
-        if needsLocalFileIncludePipe(source: prepared.source, documentURL: documentURL), let docURL = documentURL {
-            return try await renderViaPipe(
-                source: prepared.source,
-                formatFlag: "-tpng",
-                workingDirectory: docURL.deletingLastPathComponent()
-            )
-        }
-        let payload = PlantUMLTranscoder.prepareAndEncode(prepared.source)
-        let (data, response) = try await fetchFromPicoWeb(pathPrefix: "/plantuml/png/", encodedPayload: payload.encoded)
-        if let errorMsg = response.value(forHTTPHeaderField: "X-PlantUML-Diagram-Error"), !errorMsg.isEmpty {
-            throw PlantUMLServiceError.exportFailed(errorMsg)
-        }
-        return data
-    }
-
-    public func exportSVG(source: String, documentURL: URL? = nil) async throws -> Data {
-        let result = try await renderSVG(source: source, documentURL: documentURL)
-        if let err = result.syntaxError {
-            throw PlantUMLServiceError.exportFailed("Line \(err.line): \(err.message)")
-        }
-        return result.svgData
+        return (pngData, prepared.effectiveDPI)
     }
 
     // MARK: - High-Res Source Scaling & JPEG Compositing
@@ -338,7 +411,7 @@ public actor PlantUMLRenderService {
             } catch {
                 lastError = error
                 if attempt == 0 {
-                    shutdown()
+                    terminateServerImmediately()
                     continue
                 }
             }
@@ -351,7 +424,7 @@ public actor PlantUMLRenderService {
             return port
         }
 
-        shutdown()
+        terminateServerImmediately()
         let paths = try resolveRuntimePaths()
         let port = try allocateEphemeralPort()
 
@@ -366,7 +439,7 @@ public actor PlantUMLRenderService {
             return port
         } catch {
             // Fallback for older PlantUML builds that only accept `-picoweb:<port>`
-            shutdown()
+            terminateServerImmediately()
             let fallbackPort = try allocateEphemeralPort()
             try await launchPicoWeb(paths: paths, arguments: [
                 "-Djava.awt.headless=true",
@@ -443,8 +516,17 @@ public actor PlantUMLRenderService {
                     let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
 
+                    let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if process.terminationStatus == 200 && !errText.isEmpty {
+                        let line = self.matchFirstInt(errText, pattern: #"line\s+(\d+)"#) ?? 1
+                        continuation.resume(throwing: PlantUMLServiceError.syntaxError(
+                            DiagramSyntaxError(line: max(1, line), message: errText)
+                        ))
+                        return
+                    }
+
                     if outData.isEmpty && process.terminationStatus != 0 {
-                        let msg = String(data: errData, encoding: .utf8) ?? "Pipe render failed."
+                        let msg = errText.isEmpty ? "Pipe render failed." : errText
                         continuation.resume(throwing: PlantUMLServiceError.renderFailed(msg))
                         return
                     }
@@ -491,10 +573,24 @@ public actor PlantUMLRenderService {
         }
 
         var jarCandidates: [String] = []
+        if let envJar = ProcessInfo.processInfo.environment["PLANTUML_JAR"], !envJar.isEmpty {
+            jarCandidates.append(envJar)
+        }
         if let bundled = Bundle.main.url(forResource: "plantuml", withExtension: "jar")?.path {
             jarCandidates.append(bundled)
         }
+        if let exeArg = CommandLine.arguments.first, !exeArg.isEmpty {
+            let siblingResourceJar = URL(fileURLWithPath: exeArg)
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources/plantuml.jar")
+                .path
+            jarCandidates.append(siblingResourceJar)
+        }
         jarCandidates.append(contentsOf: [
+            "/Applications/PlantUML Studio.app/Contents/Resources/plantuml.jar",
+            NSHomeDirectory() + "/Applications/PlantUML Studio.app/Contents/Resources/plantuml.jar",
             "/opt/homebrew/opt/plantuml/libexec/plantuml.jar",
             "/usr/local/opt/plantuml/libexec/plantuml.jar",
             NSHomeDirectory() + "/.antigravity/extensions/jebbs.plantuml-2.18.1-universal/plantuml.jar"
@@ -627,7 +723,7 @@ public actor PlantUMLRenderService {
         return false
     }
 
-    private func matchFirstInt(_ text: String, pattern: String) -> Int? {
+    nonisolated private func matchFirstInt(_ text: String, pattern: String) -> Int? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges >= 2,

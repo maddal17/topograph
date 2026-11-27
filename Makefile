@@ -7,15 +7,24 @@ test: build
 
 install: build
 	@if [ -w "/Applications" ]; then \
-		rm -rf "/Applications/PlantUML Studio.app"; \
-		cp -R dist/PlantUMLStudio.app "/Applications/PlantUML Studio.app"; \
-		echo "Installed to /Applications/PlantUML Studio.app"; \
+		APP_DST="/Applications/PlantUML Studio.app"; \
 	else \
 		mkdir -p "$(HOME)/Applications"; \
-		rm -rf "$(HOME)/Applications/PlantUML Studio.app"; \
-		cp -R dist/PlantUMLStudio.app "$(HOME)/Applications/PlantUML Studio.app"; \
-		echo "Installed to $(HOME)/Applications/PlantUML Studio.app"; \
-	fi
+		APP_DST="$(HOME)/Applications/PlantUML Studio.app"; \
+	fi; \
+	rm -rf "$$APP_DST"; \
+	cp -R dist/PlantUMLStudio.app "$$APP_DST"; \
+	echo "Installed to $$APP_DST"; \
+	if [ -w "/opt/homebrew/bin" ]; then \
+		CLI_DST="/opt/homebrew/bin/plantuml-studio"; \
+	elif [ -w "/usr/local/bin" ]; then \
+		CLI_DST="/usr/local/bin/plantuml-studio"; \
+	else \
+		mkdir -p "$(HOME)/.local/bin"; \
+		CLI_DST="$(HOME)/.local/bin/plantuml-studio"; \
+	fi; \
+	ln -sf "$$APP_DST/Contents/MacOS/plantuml-studio" "$$CLI_DST"; \
+	echo "Installed CLI symlink to $$CLI_DST"
 
 run: build
 	@open dist/PlantUMLStudio.app

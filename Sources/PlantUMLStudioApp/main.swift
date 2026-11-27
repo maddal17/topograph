@@ -783,6 +783,21 @@ final class PlantUMLStudioAppDelegate: NSObject, NSApplicationDelegate, NSWindow
     }
 }
 
+if PlantUMLStudioCLI.shouldHandle(arguments: CommandLine.arguments) {
+    final class ExitCodeBox: @unchecked Sendable {
+        var value: Int32 = 1
+    }
+    let exitCodeBox = ExitCodeBox()
+    let semaphore = DispatchSemaphore(value: 0)
+    let args = CommandLine.arguments
+    Task.detached {
+        exitCodeBox.value = await PlantUMLStudioCLI.run(arguments: args)
+        semaphore.signal()
+    }
+    semaphore.wait()
+    exit(exitCodeBox.value)
+}
+
 let appDelegate = PlantUMLStudioAppDelegate()
 
 let app = NSApplication.shared
