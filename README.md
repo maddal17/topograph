@@ -1,84 +1,80 @@
-# PlantUML Studio
+# Topograph
 
-A native macOS real-time PlantUML IDE featuring live vector preview, syntax highlighting, context-aware autocomplete, bidirectional visual parameter editing, an IDE workspace folder explorer, and high-resolution JPEG/PNG/SVG export.
+Native **macOS** and **Windows** systems & process drafting studio for **PlantUML** and **BPMN 2.0**, featuring real-time vector preview, interactive BPMN token simulation, a Blueprint CAD theme, bidirectional visual parameter editing, a workspace explorer with Quick Open, high-resolution JPEG/PNG/SVG export, and a headless CLI (`topograph`).
+
+## Repository Layout
+
+- `macos/` — Native macOS app (`Swift` + `AppKit` + `SwiftUI` + `WKWebView`), `TopographCore`, `topograph` CLI, and `TopographCoreTests`.
+- `windows/` — Native Windows app (`.NET 10 WPF` + `WebView2` + `AvalonEdit` + `SixLabors.ImageSharp`), portable `Topograph.Core`, `topograph.exe` CLI, `Topograph.Core.Tests` (xUnit), packaging script (`scripts/build.ps1`), and Inno Setup installer (`scripts/installer.iss`).
+- `shared/` — Cross-platform webview assets shared by macOS and Windows:
+  - `shared/bpmn/` — Offline `bpmn-js` modeler + `bpmn-js-token-simulation` bundle.
+  - `shared/plantuml/` — Interactive SVG pan/zoom/hit-test viewport (`viewport.html`).
 
 ## Features
 
-- **Real-Time Live Rendering**: Uses a persistent local PlantUML PicoWeb rendering daemon over loopback HTTP for low-latency SVG updates while keeping the last valid diagram visible during incomplete edits. Local `!include` directives resolve via process piping against the active file or workspace folder.
-- **Native Code Editor**: Custom syntax highlighting for PlantUML directives, preprocessor commands, comments, strings, hex colors, arrows, and keywords, plus context-aware autocomplete (`⌃Space` / `Tab`) and error-line jumping.
-- **Visual Parameters Inspector**: Bidirectional synchronization between diagram UI controls (target dimensions, layout direction, routing style, spacing, themes, colors, fonts, shadows, monochrome, handwritten mode) and `.puml` directives.
-- **IDE Workspace Explorer**: Resizable file tree sidebar supporting folder browsing, filename filtering, a **PUML**-only filter, external filesystem monitoring, multi-file in-memory unsaved buffers with persistent orange indicators and **Save All**, context-menu actions (`New Diagram Here…`, `Copy !include Directive`, `Reveal in Finder`), and folder drag-and-drop.
-- **Toggleable 4-Pane Layout**: Show or hide **Files** (`⌘B`), **Text** (`⌘1`), **Diagram** (`⌘2`), and **Params** (`⌘3`) independently, with pan/zoom gestures and Light / Grid / Dark canvas backdrops.
-- **High-Resolution Export**: Exports crisp opaque RGB JPEG images at `1x`–`4x` presets or custom pixel widths with embedded DPI metadata, alongside `2×` PNG and vector SVG export.
-- **Headless CLI (`plantuml-studio`)**: Render PNG/JPEG/SVG diagrams, validate syntax, encode payloads, and list templates directly from scripts or AI agents without opening the GUI.
+- **Dual Modeling Modes**:
+  - **PlantUML** (`.puml`, `.plantuml`, `.iuml`, `.wsd`, `.pu`): Real-time local PicoWeb SVG rendering, local `!include` resolution, syntax highlighting, context-aware autocomplete (`⌃Space` on macOS / `Ctrl+Space` on Windows), right-click **Go to Code**, and bidirectional Visual Parameters Inspector.
+  - **BPMN 2.0** (`.bpmn`, `.bpmn2`): Two-way XML & visual canvas modeling, XML validation with line numbers, and interactive **Token Simulation** ("run marbles").
+- **Blueprint CAD & Native Themes**: Toggle between the dark engineering **Blueprint CAD** theme and OS-native styling (`⌥⌘T` on macOS / `Ctrl+Alt+T` on Windows).
+- **IDE Workspace Explorer & Quick Open**: Resizable 4-pane layout (**Files**, **Code**, **Diagram**, **Params**), multi-file unsaved buffers, filesystem watcher, breadcrumbs, and fuzzy **Quick Open** (`⌘P` / `Ctrl+P`).
+- **High-DPI Export**: Opaque RGB JPEG (`1×`–`4×` or custom pixel width with embedded DPI metadata), `2×` PNG, vector SVG, and clipboard JPEG copy.
+- **Headless CLI (`topograph`)**: Render PNG/JPEG/SVG, validate PlantUML & BPMN 2.0 XML, encode payloads, and list templates with optional `--json` output.
 
-## Headless CLI (`plantuml-studio`)
+## macOS Build & Install
 
-After `make install`, `plantuml-studio` is symlinked on your `PATH` (for example `/opt/homebrew/bin/plantuml-studio`):
-
-```bash
-# Render a .puml file to high-DPI PNG with structured JSON output
-plantuml-studio render diagram.puml -o diagram.png --scale 2 --json
-
-# Render custom-width JPEG from stdin
-cat diagram.puml | plantuml-studio render -i - -o diagram.jpg --width 1600 --json
-
-# Render vector SVG
-plantuml-studio render diagram.puml -o diagram.svg
-
-# Validate PlantUML syntax (exit 0 = valid, exit 2 = syntax error with line info)
-plantuml-studio validate diagram.puml --json
-
-# Encode diagram text for PlantUML server URLs
-plantuml-studio encode diagram.puml
-```
-
-## Requirements
-
-- macOS 14.0 or later
-- Apple Xcode Command Line Tools (`swiftc`)
-- Homebrew runtime dependencies:
+### Requirements
+- macOS 14.0+ and Apple Command Line Tools (`swiftc`)
+- Runtime dependencies:
 
 ```bash
 brew install openjdk plantuml graphviz
 ```
 
-## Build, Test & Install
+### Commands
 
 ```bash
-# Build core library, macOS app bundle, automated tests, and run verification suite
-make build
+# Build, test, and install /Applications/Topograph.app + /opt/homebrew/bin/topograph
+make macos-install
 
-# Build and install to /Applications/PlantUML Studio.app (or ~/Applications)
-make install
+# Run macOS core & CLI tests only
+make macos-test
 
-# Build and launch the app bundle
-make run
-
-# Remove build artifacts
-make clean
+# Launch GUI self-test
+"/Applications/Topograph.app/Contents/MacOS/TopographApp" --self-test-ui
 ```
 
-## Keyboard Shortcuts
+## Windows Build & Package
 
-| Shortcut | Action |
-| --- | --- |
-| `⌘N` | New Diagram |
-| `⌥⌘N` | New Diagram in Folder… |
-| `⌘O` | Open File… |
-| `⇧⌘O` | Open Folder… |
-| `⌘S` / `⇧⌘S` / `⌥⌘S` | Save / Save As… / Save All |
-| `⇧⌘E` | Export High-Res JPEG… |
-| `⌘B` | Toggle Files Sidebar |
-| `⌘1` | Toggle Text Pane |
-| `⌘2` | Toggle Diagram Pane |
-| `⌘3` | Toggle Params Pane |
-| `⌃Space` | Trigger Autocomplete |
+### Requirements
+- Windows 10/11 (x64) with [.NET 10 SDK](https://dotnet.microsoft.com/) (or cross-build on macOS/Linux via .NET SDK with `EnableWindowsTargeting=true`)
+- Runtime dependencies on Windows:
+  - Java 17+ (`Temurin` / `OpenJDK`)
+  - [Graphviz](https://graphviz.org/download/)
+  - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (preinstalled on Windows 11)
 
-## Project Layout
+### Commands
 
-- `Sources/PlantUMLStudioCore` — Transcoding, syntax highlighting, autocomplete, bidirectional parameter sync, workspace tree scanning, rendering service, and high-DPI export pipeline.
-- `Sources/PlantUMLStudioApp` — Native macOS UI (`AppKit` + `SwiftUI` + `WKWebView`), application lifecycle, menus, and interactive workspace views.
-- `Tests/PlantUMLStudioCoreTests` — Automated verification suite covering encoding, parameter sync, tokenization, autocomplete, workspace scanning, live rendering, and JPEG output validation.
-- `Resources/Info.plist` — macOS bundle metadata and document/folder associations.
-- `Scripts/` — Build/packaging script and programmatic app icon generator.
+```powershell
+# Run core & CLI xUnit tests
+dotnet test windows/Topograph.sln
+
+# Build Release solution
+dotnet build windows/Topograph.sln -c Release
+
+# On Windows: test, publish self-contained win-x64, bundle plantuml.jar, and zip
+./windows/scripts/build.ps1
+```
+
+From macOS/Linux, you can also run `make windows-test`, `make windows-build`, or `make windows-publish` (produces `windows/dist/Topograph-win-x64.zip`).
+
+## Headless CLI (`topograph`)
+
+```bash
+topograph render diagram.puml -o diagram.png --scale 2 --json
+topograph render diagram.puml -o diagram.jpg --width 1600 --json
+topograph render diagram.puml -o diagram.svg
+topograph validate diagram.puml --json
+topograph validate process.bpmn --json
+topograph encode diagram.puml
+topograph templates --json
+```

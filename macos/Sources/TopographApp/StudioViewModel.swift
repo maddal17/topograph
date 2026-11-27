@@ -1,0 +1,2091 @@
+import AppKit
+import Darwin
+import Foundation
+import TopographCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+public struct PathBreadcrumbSegment: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let url: URL
+    public let isDirectory: Bool
+    public let isActiveFile: Bool
+
+    public init(id: String, name: String, url: URL, isDirectory: Bool, isActiveFile: Bool) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.isDirectory = isDirectory
+        self.isActiveFile = isActiveFile
+    }
+}
+
+public enum CanvasBackdrop: String, CaseIterable, Identifiable, Sendable {
+    case light = "Light"
+    case grid = "Grid"
+    case dark = "Dark"
+
+    public var id: String { rawValue }
+}
+
+@MainActor
+public final class StudioViewModel: ObservableObject {
+    @Published public var sourceCode: String
+    @Published public var params: DiagramParameters
+    @Published public var currentFileURL: URL?
+    @Published public var isDirty: Bool = false
+    @Published public private(set) var documentMode: DiagramDocumentMode = .plantUML
+    @Published public private(set) var bpmnCanvasXML: String = ""
+    @Published public private(set) var bpmnImportRevision: UInt64 = 0
+    @Published public var isBPMNSimulationActive: Bool = false
+    @Published public var bpmnSimulationToggleNonce: UUID = UUID()
+    @Published public var bpmnSimulationResetNonce: UUID = UUID()
+
+    @Published public var lastValidSVG: String = ""
+    @Published public private(set) var lastValidSourceLineOffset: Int = 0
+    @Published public var rawErrorSVG: String?
+    @Published public var showRawErrorDiagram: Bool = false
+    @Published public var syntaxError: DiagramSyntaxError?
+    @Published public var diagramPixelSize: CGSize = .zero
+    @Published public var renderDurationMs: Int = 0
+    @Published public var isRendering: Bool = false
+    @Published public var engineErrorMessage: String?
+
+    @Published public var zoomPercent: Int = 100
+    @Published public var canvasBackdrop: CanvasBackdrop = .light
+    @Published public var appearanceTheme: StudioAppearanceTheme = .blueprint
+    @Published public var cursorLine: Int = 1
+    @Published public var cursorColumn: Int = 1
+    @Published public var bpmnElementCount: Int = 0
+    @Published public var isSidebarVisible: Bool = true
+    @Published public var isTextVisible: Bool = true
+    @Published public var isDiagramVisible: Bool = true
+    @Published public var isInspectorVisible: Bool = true
+
+    @Published public var workspaceFolderURL: URL?
+    @Published public var workspaceScanResult: WorkspaceScanResult?
+    @Published public var expandedFolderPaths: Set<String> = []
+    @Published public var sidebarSearchQuery: String = ""
+    @Published public var filterPlantUMLOnly: Bool = false
+    @Published public var isScanningWorkspace: Bool = false
+    @Published public private(set) var unsavedBuffers: [String: UnsavedFileBuffer] = [:]
+
+    @Published public var isExportSheetPresented: Bool = false
+    @Published public var exportOptions: JPEGExportOptions = JPEGExportOptions()
+    @Published public var isExporting: Bool = false
+    @Published public var statusMessage: String?
+    @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
+    @Published public var zoomFitNonce: UUID = UUID()
+    @Published public var previewReloadNonce: UUID = UUID()
+
+    @Published public private(set) var templates: [DiagramTemplate] = []
+    @Published public var isTemplateManagerPresented: Bool = false
+    @Published public var templateManagerInitialSelectionID: String?
+    @Published public var isQuickOpenPresented: Bool = false
+    @Published public var focusedTreeEntryID: String?
+    @Published public var sidebarScrollToEntryRequest: (id: String, nonce: UUID)?
+    @Published public var suggestedUntitledStem: String = "sequence"
+
+    public let renderService = PlantUMLRenderService()
+    public let templateStore: TemplateStore
+
+    private static let lastWorkspaceFolderDefaultsKey = "Topograph.lastOpenedWorkspaceFolderPath"
+    private static let lastExpandedFoldersDefaultsKey = "Topograph.lastExpandedFolderPaths"
+    private static let appearanceThemeDefaultsKey = "Topograph.appearanceTheme"
+    private static let legacyLastWorkspaceFolderDefaultsKey = "PlantUMLStudio.lastOpenedWorkspaceFolderPath"
+    private static let legacyLastExpandedFoldersDefaultsKey = "PlantUMLStudio.lastExpandedFolderPaths"
+    private static let legacyAppearanceThemeDefaultsKey = "PlantUMLStudio.appearanceTheme"
+    private static let legacyBundleIdentifier = "com.plantumlstudio.app"
+
+    private let userDefaults: UserDefaults
+    private var isSyncingFromEditor = false
+    private var isSyncingFromInspector = false
+    private var isSyncingFromBPMNCanvas = false
+    private var bpmnSessionTextVisible: Bool = false
+    private var bpmnSessionInspectorVisible: Bool = false
+    private var plantUMLSessionTextVisible: Bool = true
+    private var plantUMLSessionInspectorVisible: Bool = true
+    private var currentSavedBaseline: String?
+    private var untitledSessionID = UUID()
+    private var renderTask: Task<Void, Never>?
+    private var bpmnImportTask: Task<Void, Never>?
+    private var renderRevision: UInt64 = 0
+    private weak var bpmnBridge: BPMNCanvasBridge?
+    private var statusClearTask: Task<Void, Never>?
+    private var workspaceScanTask: Task<Void, Never>?
+    private var folderWatchSource: DispatchSourceFileSystemObject?
+    private var folderWatchRefreshTask: Task<Void, Never>?
+    private var appActiveObserver: NSObjectProtocol?
+
+    public init(
+        templateStore: TemplateStore? = nil,
+        userDefaults: UserDefaults? = nil,
+        shouldRestoreWorkspaceOnLaunch: Bool? = nil
+    ) {
+        let isSelfTest = CommandLine.arguments.contains("--self-test-ui")
+        let resolvedStore: TemplateStore
+        if let templateStore {
+            resolvedStore = templateStore
+        } else if isSelfTest {
+            let tempStoreURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TopographSelfTest-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("templates.json", isDirectory: false)
+            resolvedStore = TemplateStore(storageURL: tempStoreURL)
+        } else {
+            resolvedStore = TemplateStore()
+        }
+
+        let resolvedDefaults: UserDefaults
+        if let userDefaults {
+            resolvedDefaults = userDefaults
+        } else if isSelfTest {
+            resolvedDefaults = UserDefaults(suiteName: "com.topograph.selftest.\(UUID().uuidString)") ?? .standard
+        } else {
+            resolvedDefaults = .standard
+        }
+
+        let restoreWorkspace = shouldRestoreWorkspaceOnLaunch ?? !isSelfTest
+
+        self.templateStore = resolvedStore
+        self.userDefaults = resolvedDefaults
+        if userDefaults == nil && !isSelfTest {
+            Self.migrateLegacyDefaultsIfNeeded(into: resolvedDefaults)
+        }
+        if let savedThemeRaw = resolvedDefaults.string(forKey: Self.appearanceThemeDefaultsKey),
+           let savedTheme = StudioAppearanceTheme(rawValue: savedThemeRaw) {
+            self.appearanceTheme = savedTheme
+        } else {
+            self.appearanceTheme = .blueprint
+        }
+
+        let loadedTemplates = resolvedStore.loadTemplates()
+        let firstTemplate = loadedTemplates.first ?? TemplateStore.factoryBuiltIns[0]
+        self.templates = loadedTemplates
+        self.suggestedUntitledStem = firstTemplate.kind.suggestedFileStem
+        self.sourceCode = firstTemplate.code
+        self.currentSavedBaseline = firstTemplate.code
+        self.params = DiagramParamsSyncEngine.parse(from: firstTemplate.code)
+
+        self.appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.workspaceFolderURL != nil else { return }
+                self.refreshWorkspaceTree(silent: true)
+            }
+        }
+
+        if restoreWorkspace {
+            restoreLastWorkspaceIfAvailable()
+        }
+        scheduleRender(debounceNs: 10_000_000)
+    }
+
+    public var builtInTemplates: [DiagramTemplate] {
+        templates.filter(\.isBuiltIn)
+    }
+
+    public var customTemplates: [DiagramTemplate] {
+        templates.filter { !$0.isBuiltIn }
+    }
+
+    public func isTemplateCustomized(_ template: DiagramTemplate) -> Bool {
+        template.isBuiltIn && templateStore.isBuiltInCustomized(id: template.id)
+    }
+
+    public var displayedSVG: String {
+        if syntaxError != nil && showRawErrorDiagram, let rawErrorSVG, !rawErrorSVG.isEmpty {
+            return rawErrorSVG
+        }
+        return lastValidSVG
+    }
+
+    public var defaultUntitledFilename: String {
+        documentMode == .bpmn ? "Untitled.bpmn" : "Untitled.puml"
+    }
+
+    public var windowTitle: String {
+        let filename = currentFileURL?.lastPathComponent ?? defaultUntitledFilename
+        return isDirty ? "\(filename) — Edited" : filename
+    }
+
+    public var windowSubtitle: String {
+        workspaceFolderURL?.lastPathComponent ?? ""
+    }
+
+    public var documentBaseName: String {
+        if let url = currentFileURL {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return suggestedUntitledStem
+    }
+
+    public var visibleWorkspaceEntries: [FlatTreeEntry] {
+        guard let scan = workspaceScanResult else { return [] }
+        return WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: expandedFolderPaths,
+            searchQuery: sidebarSearchQuery,
+            plantUMLOnly: filterPlantUMLOnly
+        )
+    }
+
+    public var activeCanonicalFilePath: String? {
+        currentFileURL.map(WorkspaceScanner.canonicalPath(for:))
+    }
+
+    public var activeDocumentIdentity: String {
+        activeCanonicalFilePath ?? "untitled-\(untitledSessionID.uuidString)"
+    }
+
+    public var activeFileBreadcrumbs: [PathBreadcrumbSegment] {
+        guard let rootURL = workspaceFolderURL else {
+            let fileURL = currentFileURL ?? URL(fileURLWithPath: "/\(defaultUntitledFilename)")
+            let name = currentFileURL?.lastPathComponent ?? defaultUntitledFilename
+            return [
+                PathBreadcrumbSegment(
+                    id: currentFileURL.map(WorkspaceScanner.canonicalPath(for:)) ?? activeDocumentIdentity,
+                    name: name,
+                    url: fileURL,
+                    isDirectory: false,
+                    isActiveFile: true
+                )
+            ]
+        }
+
+        let rootCanonical = WorkspaceScanner.canonicalPath(for: rootURL)
+        var segments: [PathBreadcrumbSegment] = [
+            PathBreadcrumbSegment(
+                id: rootCanonical,
+                name: rootURL.lastPathComponent.isEmpty ? rootURL.path : rootURL.lastPathComponent,
+                url: rootURL,
+                isDirectory: true,
+                isActiveFile: false
+            )
+        ]
+
+        guard let fileURL = currentFileURL else {
+            segments.append(
+                PathBreadcrumbSegment(
+                    id: activeDocumentIdentity,
+                    name: defaultUntitledFilename,
+                    url: rootURL.appendingPathComponent(defaultUntitledFilename),
+                    isDirectory: false,
+                    isActiveFile: true
+                )
+            )
+            return segments
+        }
+
+        let fileCanonical = WorkspaceScanner.canonicalPath(for: fileURL)
+        let rootPrefix = rootCanonical.hasSuffix("/") ? rootCanonical : rootCanonical + "/"
+        if fileCanonical.hasPrefix(rootPrefix) {
+            let relative = String(fileCanonical.dropFirst(rootPrefix.count))
+            let parts = relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            var rollingURL = rootURL
+            for (idx, part) in parts.enumerated() {
+                let isLast = idx == parts.count - 1
+                rollingURL = rollingURL.appendingPathComponent(part, isDirectory: !isLast)
+                segments.append(
+                    PathBreadcrumbSegment(
+                        id: WorkspaceScanner.canonicalPath(for: rollingURL),
+                        name: part,
+                        url: rollingURL,
+                        isDirectory: !isLast,
+                        isActiveFile: isLast
+                    )
+                )
+            }
+            return segments
+        }
+
+        return [
+            PathBreadcrumbSegment(
+                id: fileCanonical,
+                name: fileURL.lastPathComponent,
+                url: fileURL,
+                isDirectory: false,
+                isActiveFile: true
+            )
+        ]
+    }
+
+    public var hasAnyUnsavedChanges: Bool {
+        isDirty || !unsavedBuffers.isEmpty
+    }
+
+    public var dirtyCanonicalPaths: Set<String> {
+        Set(unsavedBuffers.keys)
+    }
+
+    public func hasUnsavedChanges(forCanonicalPath path: String) -> Bool {
+        unsavedBuffers[path] != nil
+    }
+
+    public func directoryHasUnsavedChanges(_ node: FileTreeNode) -> Bool {
+        WorkspaceScanner.containsDescendant(in: node, matchingCanonicalPaths: dirtyCanonicalPaths)
+    }
+
+    private var effectiveRenderDocumentURL: URL? {
+        currentFileURL ?? workspaceFolderURL?.appendingPathComponent("Untitled.puml")
+    }
+
+    public func updateCodeFromEditor(_ newCode: String) {
+        guard !isSyncingFromInspector && !isSyncingFromBPMNCanvas else { return }
+        guard newCode != sourceCode else { return }
+
+        isSyncingFromEditor = true
+        sourceCode = newCode
+        if documentMode == .plantUML {
+            params = DiagramParamsSyncEngine.parse(from: newCode)
+        }
+        syncActiveBufferDirtyState()
+        isSyncingFromEditor = false
+
+        if documentMode == .bpmn {
+            scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
+        } else {
+            scheduleRender(debounceNs: 120_000_000)
+        }
+    }
+
+    public func updateParamsFromInspector(_ newParams: DiagramParameters) {
+        guard documentMode == .plantUML else { return }
+        guard !isSyncingFromEditor else { return }
+        guard newParams != params else { return }
+
+        isSyncingFromInspector = true
+        params = newParams
+        let updatedCode = DiagramParamsSyncEngine.apply(newParams, to: sourceCode)
+        if updatedCode != sourceCode {
+            sourceCode = updatedCode
+            syncActiveBufferDirtyState()
+        }
+        isSyncingFromInspector = false
+
+        scheduleRender(debounceNs: 80_000_000)
+    }
+
+    public func attachBPMNBridge(_ bridge: BPMNCanvasBridge?) {
+        self.bpmnBridge = bridge
+    }
+
+    public func updateCodeFromBPMNCanvas(_ newXML: String, diagramSize: CGSize, elementCount: Int = 0) {
+        guard documentMode == .bpmn else { return }
+        if diagramSize.width > 0 && diagramSize.height > 0 {
+            diagramPixelSize = diagramSize
+        }
+        if elementCount > 0 {
+            bpmnElementCount = elementCount
+        }
+        guard newXML != sourceCode else { return }
+
+        isSyncingFromBPMNCanvas = true
+        sourceCode = newXML
+        syntaxError = nil
+        syncActiveBufferDirtyState()
+        isSyncingFromBPMNCanvas = false
+    }
+
+    public func handleBPMNRendered(size: CGSize, durationMs: Int, zoomPercent: Int, elementCount: Int = 0) {
+        guard documentMode == .bpmn else { return }
+        isRendering = false
+        syntaxError = nil
+        engineErrorMessage = nil
+        renderDurationMs = durationMs
+        if size.width > 0 && size.height > 0 {
+            diagramPixelSize = size
+        }
+        if zoomPercent > 0 {
+            self.zoomPercent = zoomPercent
+        }
+        if elementCount > 0 {
+            bpmnElementCount = elementCount
+        }
+    }
+
+    public func handleBPMNImportError(_ error: DiagramSyntaxError) {
+        guard documentMode == .bpmn else { return }
+        isRendering = false
+        syntaxError = error
+    }
+
+    private func scheduleBPMNImportFromEditor(debounceNs: UInt64 = 220_000_000) {
+        let codeSnapshot = sourceCode
+        bpmnImportTask?.cancel()
+        bpmnImportTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.documentMode == .bpmn else { return }
+            if let err = BPMNXMLValidator.validate(codeSnapshot) {
+                self.isRendering = false
+                self.syntaxError = err
+            } else {
+                self.syntaxError = nil
+                self.engineErrorMessage = nil
+                self.isRendering = true
+                self.bpmnCanvasXML = codeSnapshot
+                self.bpmnImportRevision &+= 1
+            }
+        }
+    }
+
+    private func syncActiveBufferDirtyState() {
+        if let url = currentFileURL {
+            let key = WorkspaceScanner.canonicalPath(for: url)
+            if let baseline = currentSavedBaseline, sourceCode == baseline {
+                isDirty = false
+                unsavedBuffers.removeValue(forKey: key)
+            } else {
+                isDirty = true
+                unsavedBuffers[key] = UnsavedFileBuffer(
+                    canonicalPath: key,
+                    url: url.standardizedFileURL,
+                    content: sourceCode,
+                    savedBaseline: currentSavedBaseline
+                )
+            }
+        } else {
+            isDirty = (sourceCode != (currentSavedBaseline ?? ""))
+        }
+    }
+
+    public func resetAllParameters() {
+        updateParamsFromInspector(DiagramParameters())
+        showTransientStatus("Diagram style parameters reset")
+    }
+
+    public func scheduleRender(debounceNs: UInt64 = 120_000_000) {
+        renderRevision &+= 1
+        let revision = renderRevision
+        let codeSnapshot = sourceCode
+        let fileURLSnapshot = effectiveRenderDocumentURL
+
+        renderTask?.cancel()
+        renderTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            await self.executeRender(revision: revision, code: codeSnapshot, fileURL: fileURLSnapshot)
+        }
+    }
+
+    private func executeRender(revision: UInt64, code: String, fileURL: URL?) async {
+        isRendering = true
+        engineErrorMessage = nil
+
+        do {
+            let result = try await renderService.renderSVG(source: code, documentURL: fileURL)
+            guard revision == renderRevision else { return }
+
+            isRendering = false
+            renderDurationMs = result.renderDurationMs
+
+            if let err = result.syntaxError {
+                syntaxError = err
+                rawErrorSVG = result.svgString
+            } else {
+                syntaxError = nil
+                rawErrorSVG = nil
+                showRawErrorDiagram = false
+                if !result.svgString.isEmpty {
+                    lastValidSVG = result.svgString
+                    lastValidSourceLineOffset = result.sourceLineOffset
+                }
+                if result.diagramWidth > 0 && result.diagramHeight > 0 {
+                    diagramPixelSize = CGSize(width: result.diagramWidth, height: result.diagramHeight)
+                }
+            }
+        } catch is CancellationError {
+            // Superseded by newer edit
+        } catch {
+            guard revision == renderRevision else { return }
+            isRendering = false
+            engineErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - File & Template Operations
+
+    public func reloadTemplates() {
+        templates = templateStore.loadTemplates()
+    }
+
+    public func newDocument() {
+        let defaultTemplate = templates.first ?? TemplateStore.factoryBuiltIns[0]
+        createFromTemplate(defaultTemplate)
+    }
+
+    public func createFromTemplate(_ template: DiagramTemplate) {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        suggestedUntitledStem = template.kind.suggestedFileStem
+        loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            if documentMode == .bpmn {
+                isDiagramVisible = true
+            } else {
+                isTextVisible = true
+            }
+        }
+        showTransientStatus("New \(template.name) diagram")
+    }
+
+    public func createBlankDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        let code = TemplateStore.blankTemplateCode
+        suggestedUntitledStem = "diagram"
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            isTextVisible = true
+        }
+        showTransientStatus("New blank diagram")
+    }
+
+    public func createBlankBPMNDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        let code = TemplateStore.blankBPMNTemplateCode
+        suggestedUntitledStem = "bpmn-process"
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        showTransientStatus("New blank BPMN 2.0 diagram")
+    }
+
+    public func loadTemplate(_ template: StarterTemplate) {
+        let converted = DiagramTemplate(
+            id: template.id,
+            name: template.name,
+            kind: DiagramKind(rawValue: template.subtitle) ?? .custom,
+            code: template.code,
+            isBuiltIn: true
+        )
+        createFromTemplate(converted)
+    }
+
+    public func openTemplateManager(selecting id: String? = nil) {
+        reloadTemplates()
+        templateManagerInitialSelectionID = id ?? templates.first?.id
+        isTemplateManagerPresented = true
+    }
+
+    public func createNewTemplateInManager(fromCurrentEditor: Bool = false) {
+        let name = fromCurrentEditor ? "\(documentBaseName) Template" : "Custom Template"
+        let code = fromCurrentEditor ? sourceCode : TemplateStore.blankTemplateCode
+        let kind: DiagramKind = (fromCurrentEditor && documentMode == .bpmn) ? .bpmn : .custom
+        let created = templateStore.createCustomTemplate(name: name, kind: kind, code: code)
+        reloadTemplates()
+        openTemplateManager(selecting: created.id)
+    }
+
+    public func updateTemplate(_ template: DiagramTemplate) {
+        templateStore.saveTemplate(template)
+        reloadTemplates()
+    }
+
+    @discardableResult
+    public func resetBuiltInTemplate(id: String) -> DiagramTemplate? {
+        let restored = templateStore.resetBuiltInTemplate(id: id)
+        reloadTemplates()
+        if let restored {
+            showTransientStatus("Reset \"\(restored.name)\" template to default")
+        }
+        return restored
+    }
+
+    public func deleteCustomTemplate(id: String) {
+        templateStore.deleteCustomTemplate(id: id)
+        reloadTemplates()
+    }
+
+    public func openDocumentPanel() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+
+        let panel = NSOpenPanel()
+        panel.title = "Open Diagram File"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = allowedDiagramOpenTypes()
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+
+        if panel.runModal() == .OK, let url = panel.url {
+            openFile(at: url)
+        }
+    }
+
+    public func openFile(at url: URL) {
+        syncActiveBufferDirtyState()
+        let standardized = url.standardizedFileURL
+        let key = WorkspaceScanner.canonicalPath(for: standardized)
+
+        if let buffered = unsavedBuffers[key] {
+            let diskBaseline = buffered.savedBaseline ?? (try? String(contentsOf: standardized, encoding: .utf8))
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(buffered.content, url: standardized, savedBaseline: diskBaseline, dirty: true)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            showTransientStatus("Opened \(standardized.lastPathComponent) (unsaved edits)")
+            return
+        }
+
+        do {
+            let content = try String(contentsOf: standardized, encoding: .utf8)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(content, url: standardized, savedBaseline: content, dirty: false)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            showTransientStatus("Opened \(standardized.lastPathComponent)")
+        } catch {
+            presentErrorAlert(title: "Could Not Open File", message: error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    public func saveDocument() -> Bool {
+        if let url = currentFileURL {
+            return writeContent(to: url)
+        }
+        return saveDocumentAs()
+    }
+
+    @discardableResult
+    public func saveDocumentAs() -> Bool {
+        let panel = NSSavePanel()
+        panel.title = documentMode == .bpmn ? "Save BPMN 2.0 File" : "Save PlantUML File"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = allowedSaveTypes(for: documentMode)
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        let defaultExt = documentMode == .bpmn ? "bpmn" : "puml"
+        panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "\(documentBaseName).\(defaultExt)"
+
+        if panel.runModal() == .OK, let url = panel.url {
+            return writeContent(to: url)
+        }
+        return false
+    }
+
+    @discardableResult
+    public func saveBuffer(forCanonicalPath canonicalPath: String) -> Bool {
+        if canonicalPath == activeCanonicalFilePath {
+            return saveDocument()
+        }
+        guard let buffer = unsavedBuffers[canonicalPath] else {
+            return true
+        }
+        do {
+            try buffer.content.write(to: buffer.url, atomically: true, encoding: .utf8)
+            unsavedBuffers.removeValue(forKey: canonicalPath)
+            NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
+            if workspaceFolderURL != nil {
+                refreshWorkspaceTree(silent: true)
+            }
+            showTransientStatus("Saved \(buffer.url.lastPathComponent)")
+            return true
+        } catch {
+            presentErrorAlert(title: "Could Not Save File", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveAllDocuments() -> Bool {
+        syncActiveBufferDirtyState()
+
+        if currentFileURL == nil && isDirty {
+            guard saveDocumentAs() else { return false }
+        }
+
+        let pending = unsavedBuffers.values.sorted {
+            $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+        }
+        guard !pending.isEmpty else {
+            showTransientStatus("All files already saved")
+            return true
+        }
+
+        for buffer in pending {
+            do {
+                try buffer.content.write(to: buffer.url, atomically: true, encoding: .utf8)
+                unsavedBuffers.removeValue(forKey: buffer.canonicalPath)
+                NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
+                if buffer.canonicalPath == activeCanonicalFilePath {
+                    currentSavedBaseline = sourceCode
+                    isDirty = false
+                }
+            } catch {
+                presentErrorAlert(title: "Could Not Save \(buffer.url.lastPathComponent)", message: error.localizedDescription)
+                return false
+            }
+        }
+
+        if workspaceFolderURL != nil {
+            refreshWorkspaceTree(silent: true)
+        }
+        showTransientStatus("Saved \(pending.count) file\(pending.count == 1 ? "" : "s")")
+        return true
+    }
+
+    public func discardUnsavedChanges(for node: FileTreeNode) {
+        guard unsavedBuffers[node.id] != nil else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved changes in \"\(node.name)\"?"
+        alert.informativeText = "Your unsaved edits in \(node.name) will revert to the last saved version on disk."
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        unsavedBuffers.removeValue(forKey: node.id)
+        if node.id == activeCanonicalFilePath {
+            do {
+                let diskContent = try String(contentsOf: node.url, encoding: .utf8)
+                loadFreshContent(diskContent, url: node.url, savedBaseline: diskContent, dirty: false)
+            } catch {
+                presentErrorAlert(title: "Could Not Reload File", message: error.localizedDescription)
+                return
+            }
+        }
+        showTransientStatus("Discarded changes in \(node.name)")
+    }
+
+    private func writeContent(to url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        let key = WorkspaceScanner.canonicalPath(for: standardized)
+        do {
+            try sourceCode.write(to: standardized, atomically: true, encoding: .utf8)
+            currentFileURL = standardized
+            currentSavedBaseline = sourceCode
+            isDirty = false
+            unsavedBuffers.removeValue(forKey: key)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            if workspaceFolderURL != nil {
+                refreshWorkspaceTree(silent: true)
+            }
+            showTransientStatus("Saved \(standardized.lastPathComponent)")
+            return true
+        } catch {
+            presentErrorAlert(title: "Could Not Save File", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    // MARK: - Workspace Folder Explorer
+
+    @discardableResult
+    public func restoreLastWorkspaceIfAvailable() -> Bool {
+        guard let savedPath = userDefaults.string(forKey: Self.lastWorkspaceFolderDefaultsKey),
+              !savedPath.isEmpty else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: savedPath, isDirectory: &isDir), isDir.boolValue else {
+            userDefaults.removeObject(forKey: Self.lastWorkspaceFolderDefaultsKey)
+            userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
+            return false
+        }
+        let folderURL = URL(fileURLWithPath: savedPath, isDirectory: true)
+        openFolder(at: folderURL, autoSelectFirstDiagramIfCleanUntitled: true, restoreSavedExpansion: true)
+        return true
+    }
+
+    public func openFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Workspace Folder"
+        panel.message = "Choose a folder to browse PlantUML diagrams and project files"
+        panel.prompt = "Open Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
+
+        if panel.runModal() == .OK, let url = panel.url {
+            openFolder(at: url)
+        }
+    }
+
+    public func openFolder(
+        at url: URL,
+        autoSelectFirstDiagramIfCleanUntitled: Bool = true,
+        restoreSavedExpansion: Bool = false
+    ) {
+        let standardizedURL = url.standardizedFileURL
+        workspaceFolderURL = standardizedURL
+        isSidebarVisible = true
+        sidebarSearchQuery = ""
+
+        userDefaults.set(standardizedURL.path, forKey: Self.lastWorkspaceFolderDefaultsKey)
+
+        let savedExpandedArray = restoreSavedExpansion
+            ? (userDefaults.object(forKey: Self.lastExpandedFoldersDefaultsKey) as? [String])
+            : nil
+        if !restoreSavedExpansion {
+            expandedFolderPaths.removeAll()
+            userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
+        } else if let savedExpandedArray {
+            expandedFolderPaths = Set(savedExpandedArray)
+        } else {
+            expandedFolderPaths.removeAll()
+        }
+
+        NSDocumentController.shared.noteNewRecentDocumentURL(standardizedURL)
+        startWatchingFolder(standardizedURL)
+
+        workspaceScanTask?.cancel()
+        isScanningWorkspace = true
+
+        workspaceScanTask = Task { [weak self] in
+            let scan = await Task.detached(priority: .userInitiated) {
+                WorkspaceScanner.scan(rootURL: standardizedURL)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+
+            self.workspaceScanResult = scan
+            self.isScanningWorkspace = false
+
+            if savedExpandedArray == nil {
+                // Expand top-level directories for compact folders so nested diagrams appear immediately.
+                let topLevelDirs = scan.rootNode.children.filter { $0.isDirectory }
+                if topLevelDirs.count <= 8 {
+                    for dir in topLevelDirs {
+                        self.expandedFolderPaths.insert(dir.id)
+                    }
+                }
+            }
+
+            if let currentURL = self.currentFileURL {
+                self.expandAncestorsIfInsideWorkspace(for: currentURL)
+            } else if autoSelectFirstDiagramIfCleanUntitled, !self.isDirty,
+                      let firstPUML = WorkspaceScanner.firstPlantUMLFile(in: scan.rootNode) {
+                self.expandAncestorsIfInsideWorkspace(for: firstPUML.url)
+                self.openFile(at: firstPUML.url)
+            }
+
+            self.persistExpandedFolders()
+            self.showTransientStatus("Opened folder \(standardizedURL.lastPathComponent) (\(scan.plantUMLFiles) PlantUML files)")
+        }
+    }
+
+    public func refreshWorkspaceTree(silent: Bool = false) {
+        guard let rootURL = workspaceFolderURL else { return }
+        workspaceScanTask?.cancel()
+        isScanningWorkspace = true
+
+        workspaceScanTask = Task { [weak self] in
+            let scan = await Task.detached(priority: .userInitiated) {
+                WorkspaceScanner.scan(rootURL: rootURL)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+
+            self.workspaceScanResult = scan
+            self.isScanningWorkspace = false
+            if !silent {
+                self.showTransientStatus("Refreshed \(rootURL.lastPathComponent) (\(scan.plantUMLFiles) diagrams)")
+            }
+        }
+    }
+
+    public func closeWorkspaceFolder() {
+        guard confirmDiscardIfDirty() else { return }
+        stopWatchingFolder()
+        workspaceScanTask?.cancel()
+        workspaceFolderURL = nil
+        workspaceScanResult = nil
+        expandedFolderPaths.removeAll()
+        sidebarSearchQuery = ""
+        isScanningWorkspace = false
+        userDefaults.removeObject(forKey: Self.lastWorkspaceFolderDefaultsKey)
+        userDefaults.removeObject(forKey: Self.lastExpandedFoldersDefaultsKey)
+        showTransientStatus("Closed workspace folder")
+    }
+
+    public func toggleFolderExpansion(_ node: FileTreeNode) {
+        guard node.isDirectory else { return }
+        if expandedFolderPaths.contains(node.id) {
+            expandedFolderPaths.remove(node.id)
+        } else {
+            expandedFolderPaths.insert(node.id)
+        }
+        persistExpandedFolders()
+    }
+
+    public func collapseAllFolders() {
+        expandedFolderPaths.removeAll()
+        persistExpandedFolders()
+    }
+
+    public func openQuickOpen() {
+        isQuickOpenPresented = true
+    }
+
+    public func expandAllFolders() {
+        guard let scan = workspaceScanResult else { return }
+        expandedFolderPaths = WorkspaceScanner.allDirectoryPaths(in: scan.rootNode)
+        persistExpandedFolders()
+        showTransientStatus("Expanded all folders")
+    }
+
+    public func locateActiveFileInSidebar() {
+        isSidebarVisible = true
+        guard let fileURL = currentFileURL else {
+            showTransientStatus("Save file to locate it in Explorer")
+            return
+        }
+        let canonical = WorkspaceScanner.canonicalPath(for: fileURL)
+        if !sidebarSearchQuery.isEmpty {
+            sidebarSearchQuery = ""
+        }
+        if filterPlantUMLOnly,
+           let scan = workspaceScanResult,
+           let node = findNode(withCanonicalID: canonical, in: scan.rootNode),
+           !node.isDiagramFile {
+            filterPlantUMLOnly = false
+        }
+        expandAncestorsIfInsideWorkspace(for: fileURL)
+        focusedTreeEntryID = canonical
+        sidebarScrollToEntryRequest = (canonical, UUID())
+    }
+
+    public func focusBreadcrumbSegment(_ segment: PathBreadcrumbSegment) {
+        isSidebarVisible = true
+        if segment.isActiveFile {
+            locateActiveFileInSidebar()
+            return
+        }
+        if !sidebarSearchQuery.isEmpty {
+            sidebarSearchQuery = ""
+        }
+        if let rootURL = workspaceFolderURL {
+            let rootCanonical = WorkspaceScanner.canonicalPath(for: rootURL)
+            if segment.id != rootCanonical {
+                expandAncestorsIfInsideWorkspace(for: segment.url)
+                expandedFolderPaths.insert(segment.id)
+                persistExpandedFolders()
+            }
+        }
+        focusedTreeEntryID = segment.id
+        sidebarScrollToEntryRequest = (segment.id, UUID())
+    }
+
+    public func moveTreeSelection(delta: Int) {
+        let entries = visibleWorkspaceEntries
+        guard !entries.isEmpty else { return }
+
+        let currentIndex: Int?
+        if let focused = focusedTreeEntryID, let idx = entries.firstIndex(where: { $0.id == focused }) {
+            currentIndex = idx
+        } else if let active = activeCanonicalFilePath, let idx = entries.firstIndex(where: { $0.id == active }) {
+            currentIndex = idx
+        } else {
+            currentIndex = nil
+        }
+
+        let targetIndex: Int
+        if let idx = currentIndex {
+            targetIndex = max(0, min(entries.count - 1, idx + delta))
+        } else {
+            targetIndex = delta >= 0 ? 0 : (entries.count - 1)
+        }
+
+        let target = entries[targetIndex]
+        focusedTreeEntryID = target.id
+        sidebarScrollToEntryRequest = (target.id, UUID())
+    }
+
+    public func expandOrDescendFocusedTreeEntry() {
+        let entries = visibleWorkspaceEntries
+        guard let focused = focusedTreeEntryID ?? activeCanonicalFilePath,
+              let idx = entries.firstIndex(where: { $0.id == focused }) else {
+            moveTreeSelection(delta: 0)
+            return
+        }
+        let entry = entries[idx]
+        if entry.node.isDirectory {
+            if !entry.isExpanded {
+                toggleFolderExpansion(entry.node)
+            } else if idx + 1 < entries.count && entries[idx + 1].depth > entry.depth {
+                let child = entries[idx + 1]
+                focusedTreeEntryID = child.id
+                sidebarScrollToEntryRequest = (child.id, UUID())
+            }
+        } else {
+            selectTreeNode(entry.node)
+        }
+    }
+
+    public func collapseOrAscendFocusedTreeEntry() {
+        let entries = visibleWorkspaceEntries
+        guard let focused = focusedTreeEntryID ?? activeCanonicalFilePath,
+              let idx = entries.firstIndex(where: { $0.id == focused }) else {
+            return
+        }
+        let entry = entries[idx]
+        if entry.node.isDirectory && entry.isExpanded {
+            toggleFolderExpansion(entry.node)
+            return
+        }
+        if entry.depth > 0 {
+            for parentIdx in stride(from: idx - 1, through: 0, by: -1) {
+                if entries[parentIdx].depth < entry.depth {
+                    let parent = entries[parentIdx]
+                    focusedTreeEntryID = parent.id
+                    sidebarScrollToEntryRequest = (parent.id, UUID())
+                    return
+                }
+            }
+        }
+    }
+
+    public func activateFocusedTreeEntry() {
+        let entries = visibleWorkspaceEntries
+        guard let focused = focusedTreeEntryID,
+              let entry = entries.first(where: { $0.id == focused }) else {
+            return
+        }
+        selectTreeNode(entry.node)
+    }
+
+    private func findNode(withCanonicalID id: String, in root: FileTreeNode) -> FileTreeNode? {
+        if root.id == id { return root }
+        for child in root.children {
+            if let match = findNode(withCanonicalID: id, in: child) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    // MARK: - File & Folder Management
+
+    private enum FilesystemOperationError: LocalizedError {
+        case invalidName(String)
+        case alreadyExists(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidName(let msg): return msg
+            case .alreadyExists(let name): return "An item named “\(name)” already exists in this folder."
+            }
+        }
+    }
+
+    private func validateFilesystemName(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "." || trimmed == ".." {
+            throw FilesystemOperationError.invalidName("Name cannot be empty, '.', or '..'.")
+        }
+        if trimmed.contains("/") || trimmed.contains(":") {
+            throw FilesystemOperationError.invalidName("Name cannot contain '/' or ':'.")
+        }
+        return trimmed
+    }
+
+    @discardableResult
+    public func createFolder(named rawName: String, inside parentDirectory: URL) throws -> URL {
+        let cleanName = try validateFilesystemName(rawName)
+        let destURL = parentDirectory.appendingPathComponent(cleanName, isDirectory: true).standardizedFileURL
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            throw FilesystemOperationError.alreadyExists(cleanName)
+        }
+        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: false)
+        expandAncestorsIfInsideWorkspace(for: destURL)
+        expandedFolderPaths.insert(WorkspaceScanner.canonicalPath(for: parentDirectory))
+        persistExpandedFolders()
+        refreshWorkspaceTree(silent: true)
+        let destCanonical = WorkspaceScanner.canonicalPath(for: destURL)
+        focusedTreeEntryID = destCanonical
+        sidebarScrollToEntryRequest = (destCanonical, UUID())
+        showTransientStatus("Created folder \(cleanName)")
+        return destURL
+    }
+
+    @discardableResult
+    public func renameItem(at sourceURL: URL, to rawNewName: String) throws -> URL {
+        let cleanName = try validateFilesystemName(rawNewName)
+        let standardizedSource = sourceURL.standardizedFileURL
+        let destURL = standardizedSource.deletingLastPathComponent().appendingPathComponent(cleanName).standardizedFileURL
+
+        if destURL.path == standardizedSource.path {
+            return standardizedSource
+        }
+
+        let oldCanonical = WorkspaceScanner.canonicalPath(for: standardizedSource)
+        let oldPrefix = oldCanonical.hasSuffix("/") ? oldCanonical : oldCanonical + "/"
+
+        let isCaseOnlyRename = standardizedSource.path.caseInsensitiveCompare(destURL.path) == .orderedSame
+        if !isCaseOnlyRename && FileManager.default.fileExists(atPath: destURL.path) {
+            throw FilesystemOperationError.alreadyExists(cleanName)
+        }
+
+        try FileManager.default.moveItem(at: standardizedSource, to: destURL)
+        let newCanonical = WorkspaceScanner.canonicalPath(for: destURL)
+
+        // Migrate unsaved buffers for exact file or any files inside a renamed folder
+        var updatedBuffers: [String: UnsavedFileBuffer] = [:]
+        for (key, buf) in unsavedBuffers {
+            if key == oldCanonical {
+                updatedBuffers[newCanonical] = UnsavedFileBuffer(
+                    canonicalPath: newCanonical,
+                    url: destURL,
+                    content: buf.content,
+                    savedBaseline: buf.savedBaseline
+                )
+            } else if key.hasPrefix(oldPrefix) {
+                let suffix = String(key.dropFirst(oldPrefix.count))
+                let migratedURL = destURL.appendingPathComponent(suffix).standardizedFileURL
+                let migratedKey = WorkspaceScanner.canonicalPath(for: migratedURL)
+                updatedBuffers[migratedKey] = UnsavedFileBuffer(
+                    canonicalPath: migratedKey,
+                    url: migratedURL,
+                    content: buf.content,
+                    savedBaseline: buf.savedBaseline
+                )
+            } else {
+                updatedBuffers[key] = buf
+            }
+        }
+        unsavedBuffers = updatedBuffers
+
+        // Migrate expanded folder paths
+        var updatedExpanded: Set<String> = []
+        for path in expandedFolderPaths {
+            if path == oldCanonical {
+                updatedExpanded.insert(newCanonical)
+            } else if path.hasPrefix(oldPrefix) {
+                let suffix = String(path.dropFirst(oldPrefix.count))
+                updatedExpanded.insert(WorkspaceScanner.canonicalPath(for: destURL.appendingPathComponent(suffix)))
+            } else {
+                updatedExpanded.insert(path)
+            }
+        }
+        expandedFolderPaths = updatedExpanded
+        persistExpandedFolders()
+
+        // Migrate active document URL & mode if renamed directly or via ancestor folder
+        if let activeCanonical = activeCanonicalFilePath {
+            if activeCanonical == oldCanonical {
+                let prevMode = documentMode
+                currentFileURL = destURL
+                let nextMode = BPMNSupport.detectMode(for: destURL, content: sourceCode)
+                if nextMode != prevMode {
+                    applyPaneVisibility(from: prevMode, to: nextMode)
+                    documentMode = nextMode
+                    if nextMode == .bpmn {
+                        if let err = BPMNXMLValidator.validate(sourceCode) {
+                            syntaxError = err
+                        } else {
+                            syntaxError = nil
+                            bpmnCanvasXML = sourceCode
+                            bpmnImportRevision &+= 1
+                        }
+                    } else {
+                        params = DiagramParamsSyncEngine.parse(from: sourceCode)
+                        scheduleRender(debounceNs: 10_000_000)
+                    }
+                }
+            } else if activeCanonical.hasPrefix(oldPrefix) {
+                let suffix = String(activeCanonical.dropFirst(oldPrefix.count))
+                currentFileURL = destURL.appendingPathComponent(suffix).standardizedFileURL
+            }
+        }
+
+        refreshWorkspaceTree(silent: true)
+        focusedTreeEntryID = newCanonical
+        sidebarScrollToEntryRequest = (newCanonical, UUID())
+        showTransientStatus("Renamed to \(cleanName)")
+        return destURL
+    }
+
+    @discardableResult
+    public func trashItem(at url: URL) throws -> URL? {
+        let standardized = url.standardizedFileURL
+        let targetCanonical = WorkspaceScanner.canonicalPath(for: standardized)
+        let targetPrefix = targetCanonical.hasSuffix("/") ? targetCanonical : targetCanonical + "/"
+
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: standardized, resultingItemURL: &resultingURL)
+
+        unsavedBuffers = unsavedBuffers.filter { key, _ in
+            key != targetCanonical && !key.hasPrefix(targetPrefix)
+        }
+        expandedFolderPaths = Set(expandedFolderPaths.filter { path in
+            path != targetCanonical && !path.hasPrefix(targetPrefix)
+        })
+        persistExpandedFolders()
+
+        if let activeCanonical = activeCanonicalFilePath,
+           activeCanonical == targetCanonical || activeCanonical.hasPrefix(targetPrefix) {
+            currentFileURL = nil
+            currentSavedBaseline = nil
+            isDirty = false
+        }
+
+        if focusedTreeEntryID == targetCanonical {
+            focusedTreeEntryID = nil
+        }
+
+        refreshWorkspaceTree(silent: true)
+        showTransientStatus("Moved \(standardized.lastPathComponent) to Trash")
+        return resultingURL as URL?
+    }
+
+    public func promptNewFolder(in parentDirectory: URL? = nil) {
+        guard let targetDir = parentDirectory ?? workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent() else {
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "New Folder"
+        alert.informativeText = "Create a subfolder inside “\(targetDir.lastPathComponent)”:"
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = "new-folder"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try createFolder(named: field.stringValue, inside: targetDir)
+        } catch {
+            presentErrorAlert(title: "Could Not Create Folder", message: error.localizedDescription)
+        }
+    }
+
+    public func promptRenameNode(_ node: FileTreeNode) {
+        let alert = NSAlert()
+        alert.messageText = node.isDirectory ? "Rename Folder" : "Rename File"
+        alert.informativeText = "Enter a new name for “\(node.name)”:"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = node.name
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        if !node.isDirectory, let dotIdx = node.name.lastIndex(of: "."), dotIdx > node.name.startIndex {
+            let stemLen = node.name.distance(from: node.name.startIndex, to: dotIdx)
+            DispatchQueue.main.async {
+                field.currentEditor()?.selectedRange = NSRange(location: 0, length: stemLen)
+            }
+        }
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try renameItem(at: node.url, to: field.stringValue)
+        } catch {
+            presentErrorAlert(title: "Rename Failed", message: error.localizedDescription)
+        }
+    }
+
+    public func promptDeleteNode(_ node: FileTreeNode) {
+        let targetCanonical = node.id
+        let targetPrefix = targetCanonical.hasSuffix("/") ? targetCanonical : targetCanonical + "/"
+        let hasUnsavedInside = unsavedBuffers.keys.contains { $0 == targetCanonical || $0.hasPrefix(targetPrefix) }
+
+        let alert = NSAlert()
+        alert.messageText = "Move “\(node.name)” to Trash?"
+        if hasUnsavedInside {
+            alert.informativeText = "This \(node.isDirectory ? "folder contains" : "file has") unsaved edits that will be discarded when moved to Trash."
+        } else {
+            alert.informativeText = node.isDirectory
+                ? "The folder and all of its contents will be moved to the macOS Trash."
+                : "The file will be moved to the macOS Trash."
+        }
+        alert.addButton(withTitle: "Move to Trash")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try trashItem(at: node.url)
+        } catch {
+            presentErrorAlert(title: "Could Not Move to Trash", message: error.localizedDescription)
+        }
+    }
+
+    public func selectTreeNode(_ node: FileTreeNode) {
+        if node.isDirectory {
+            toggleFolderExpansion(node)
+            return
+        }
+
+        if WorkspaceScanner.canonicalPath(for: node.url) == activeCanonicalFilePath {
+            if !isTextVisible && !isDiagramVisible {
+                isDiagramVisible = true
+            }
+            return
+        }
+
+        guard node.isEditableText else {
+            showTransientStatus("Double-click or right-click \(node.name) to open in default app")
+            return
+        }
+
+        let size = (try? node.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size > 2_000_000 {
+            presentErrorAlert(
+                title: "File Too Large",
+                message: "Files larger than 2 MB cannot be opened in the diagram editor."
+            )
+            return
+        }
+
+        guard confirmDiscardUntitledIfDirty() else { return }
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        openFile(at: node.url)
+    }
+
+    public func openNodeInDefaultApp(_ node: FileTreeNode) {
+        NSWorkspace.shared.open(node.url)
+    }
+
+    public func revealInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    public func createNewDiagramInFolder(targetDirectory: URL? = nil, template: DiagramTemplate? = nil) {
+        guard confirmDiscardUntitledIfDirty() else { return }
+
+        let chosenTemplate = template ?? templates.first ?? TemplateStore.factoryBuiltIns[0]
+        let baseDir = targetDirectory ?? workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
+        let panel = NSSavePanel()
+        panel.title = "New \(chosenTemplate.name) File"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = allowedSaveTypes(for: chosenTemplate.kind.documentMode)
+        panel.directoryURL = baseDir
+        panel.nameFieldStringValue = uniqueDefaultFileName(
+            stem: chosenTemplate.kind.suggestedFileStem,
+            fileExtension: chosenTemplate.kind.fileExtension,
+            in: baseDir
+        )
+
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        syncActiveBufferDirtyState()
+        let standardized = destURL.standardizedFileURL
+        do {
+            try chosenTemplate.code.write(to: standardized, atomically: true, encoding: .utf8)
+            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+            loadFreshContent(chosenTemplate.code, url: standardized, savedBaseline: chosenTemplate.code, dirty: false)
+            if chosenTemplate.kind.documentMode == .plantUML {
+                isTextVisible = true
+                plantUMLSessionTextVisible = true
+            } else if !isTextVisible && !isDiagramVisible {
+                isDiagramVisible = true
+            }
+            expandAncestorsIfInsideWorkspace(for: standardized)
+            if workspaceFolderURL != nil {
+                refreshWorkspaceTree(silent: true)
+            }
+            showTransientStatus("Created \(standardized.lastPathComponent)")
+        } catch {
+            presentErrorAlert(title: "Could Not Create File", message: error.localizedDescription)
+        }
+    }
+
+    private func uniqueDefaultFileName(stem: String, fileExtension: String = "puml", in directory: URL?) -> String {
+        guard let directory else { return "\(stem).\(fileExtension)" }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.appendingPathComponent("\(stem).\(fileExtension)").path) {
+            return "\(stem).\(fileExtension)"
+        }
+        var idx = 2
+        while fm.fileExists(atPath: directory.appendingPathComponent("\(stem)-\(idx).\(fileExtension)").path) {
+            idx += 1
+        }
+        return "\(stem)-\(idx).\(fileExtension)"
+    }
+
+    private func persistExpandedFolders() {
+        guard workspaceFolderURL != nil else { return }
+        userDefaults.set(Array(expandedFolderPaths), forKey: Self.lastExpandedFoldersDefaultsKey)
+    }
+
+    public func relativeWorkspacePath(for url: URL) -> String {
+        guard let root = workspaceFolderURL else {
+            return url.lastPathComponent
+        }
+        let rootPath = WorkspaceScanner.canonicalPath(for: root)
+        let targetPath = WorkspaceScanner.canonicalPath(for: url)
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if targetPath.hasPrefix(prefix) {
+            return String(targetPath.dropFirst(prefix.count))
+        }
+        return url.lastPathComponent
+    }
+
+    private func expandAncestorsIfInsideWorkspace(for fileURL: URL) {
+        guard let rootURL = workspaceFolderURL else { return }
+        let rootCanonical = WorkspaceScanner.canonicalPath(for: rootURL)
+        let rootPrefix = rootCanonical.hasSuffix("/") ? rootCanonical : rootCanonical + "/"
+
+        var changed = false
+        var dir = fileURL.deletingLastPathComponent()
+        while true {
+            let dirCanonical = WorkspaceScanner.canonicalPath(for: dir)
+            if dirCanonical == rootCanonical || !dirCanonical.hasPrefix(rootPrefix) {
+                break
+            }
+            if expandedFolderPaths.insert(dirCanonical).inserted {
+                changed = true
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path {
+                break
+            }
+            dir = parent
+        }
+        if changed {
+            persistExpandedFolders()
+        }
+    }
+
+    private func startWatchingFolder(_ url: URL) {
+        stopWatchingFolder()
+        let fd = Darwin.open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename, .extend],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleFolderWatchRefresh()
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        self.folderWatchSource = source
+        source.resume()
+    }
+
+    private func stopWatchingFolder() {
+        folderWatchRefreshTask?.cancel()
+        folderWatchRefreshTask = nil
+        folderWatchSource?.cancel()
+        folderWatchSource = nil
+    }
+
+    private func scheduleFolderWatchRefresh() {
+        folderWatchRefreshTask?.cancel()
+        folderWatchRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, !Task.isCancelled, self.workspaceFolderURL != nil else { return }
+            self.refreshWorkspaceTree(silent: true)
+        }
+    }
+
+    private func confirmDiscardUntitledIfDirty() -> Bool {
+        guard currentFileURL == nil && isDirty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to \"\(defaultUntitledFilename)\"?"
+        alert.informativeText = "Your unsaved edits in the untitled buffer will be lost if you don't save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return saveDocumentAs()
+        case .alertSecondButtonReturn:
+            isDirty = false
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func confirmDiscardIfDirty() -> Bool {
+        syncActiveBufferDirtyState()
+
+        var unsavedNames: [String] = unsavedBuffers.values
+            .map { $0.url.lastPathComponent }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if currentFileURL == nil && isDirty {
+            unsavedNames.append(defaultUntitledFilename)
+        }
+
+        guard !unsavedNames.isEmpty else { return true }
+
+        let alert = NSAlert()
+        if unsavedNames.count == 1, let singleName = unsavedNames.first {
+            alert.messageText = "Save changes to \"\(singleName)\"?"
+            alert.informativeText = "Your unsaved PlantUML edits will be lost if you don't save them."
+            alert.addButton(withTitle: "Save")
+        } else {
+            alert.messageText = "Save unsaved changes in \(unsavedNames.count) files?"
+            let previewList = unsavedNames.prefix(8).map { "• \($0)" }.joined(separator: "\n")
+            let suffix = unsavedNames.count > 8 ? "\n…and \(unsavedNames.count - 8) more" : ""
+            alert.informativeText = "The following files have unsaved changes:\n\n\(previewList)\(suffix)"
+            alert.addButton(withTitle: "Save All")
+        }
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.alertStyle = .warning
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if unsavedNames.count == 1 {
+                if let onlyPath = unsavedBuffers.keys.first {
+                    return saveBuffer(forCanonicalPath: onlyPath)
+                }
+                return saveDocument()
+            }
+            return saveAllDocuments()
+        case .alertSecondButtonReturn:
+            unsavedBuffers.removeAll()
+            isDirty = false
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func applyPaneVisibility(from previousMode: DiagramDocumentMode, to nextMode: DiagramDocumentMode) {
+        if previousMode == .plantUML {
+            plantUMLSessionTextVisible = isTextVisible
+            plantUMLSessionInspectorVisible = isInspectorVisible
+        } else {
+            bpmnSessionTextVisible = isTextVisible
+            bpmnSessionInspectorVisible = isInspectorVisible
+        }
+
+        guard previousMode != nextMode else { return }
+
+        if nextMode == .bpmn {
+            isTextVisible = bpmnSessionTextVisible
+            isInspectorVisible = bpmnSessionInspectorVisible
+            if !isTextVisible && !isInspectorVisible {
+                isDiagramVisible = true
+            }
+        } else {
+            isTextVisible = plantUMLSessionTextVisible
+            isInspectorVisible = plantUMLSessionInspectorVisible
+            if !isTextVisible && !isDiagramVisible && !isInspectorVisible {
+                isTextVisible = true
+            }
+        }
+    }
+
+    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool) {
+        isSyncingFromInspector = true
+        isSyncingFromBPMNCanvas = true
+        renderTask?.cancel()
+        bpmnImportTask?.cancel()
+
+        if url == nil {
+            untitledSessionID = UUID()
+        }
+
+        let previousMode = documentMode
+        let detectedMode = BPMNSupport.detectMode(for: url, content: code)
+        applyPaneVisibility(from: previousMode, to: detectedMode)
+        documentMode = detectedMode
+        isBPMNSimulationActive = false
+        sourceCode = code
+        currentFileURL = url
+        currentSavedBaseline = savedBaseline
+        isDirty = dirty
+        syntaxError = nil
+        rawErrorSVG = nil
+        showRawErrorDiagram = false
+        engineErrorMessage = nil
+
+        if detectedMode == .plantUML {
+            bpmnElementCount = 0
+            params = DiagramParamsSyncEngine.parse(from: code)
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            scheduleRender(debounceNs: 10_000_000)
+        } else {
+            params = DiagramParameters()
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            if let err = BPMNXMLValidator.validate(code) {
+                isRendering = false
+                syntaxError = err
+            } else {
+                isRendering = true
+                bpmnCanvasXML = code
+                bpmnImportRevision &+= 1
+            }
+        }
+    }
+
+    // MARK: - Exports
+
+    public func openExportJPEGSheet() {
+        if documentMode == .plantUML, let bg = params.canvasBackgroundColor {
+            exportOptions.backgroundColorHex = bg
+        } else if documentMode == .bpmn {
+            exportOptions.backgroundColorHex = "#FFFFFF"
+        }
+        isExportSheetPresented = true
+    }
+
+    public func exportCurrentDiagramJPEG(options: JPEGExportOptions) async throws -> JPEGExportResult {
+        if documentMode == .bpmn {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = bpmnBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this BPMN 2.0 diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: options.sizingMode
+            )
+            let pngData = try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: options.backgroundColorHex
+            )
+            return try PlantUMLRenderService.compositePNGToJPEG(
+                pngData: pngData,
+                quality: options.quality,
+                backgroundColorHex: options.backgroundColorHex,
+                dpi: metrics.effectiveDPI
+            )
+        }
+
+        let baseW = max(1, Int(diagramPixelSize.width))
+        return try await renderService.exportHighResJPEG(
+            source: sourceCode,
+            baseWidth: baseW,
+            options: options,
+            documentURL: effectiveRenderDocumentURL
+        )
+    }
+
+    public func exportCurrentDiagramPNG(scaleMultiplier: Double = 2.0) async throws -> Data {
+        if documentMode == .bpmn {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = bpmnBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this BPMN 2.0 diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: .scaleMultiplier(scaleMultiplier)
+            )
+            return try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: nil
+            )
+        }
+
+        let baseW = max(1, Int(diagramPixelSize.width))
+        return try await renderService.exportPNG(
+            source: sourceCode,
+            baseWidth: baseW,
+            scaleMultiplier: scaleMultiplier,
+            documentURL: effectiveRenderDocumentURL
+        )
+    }
+
+    public func exportCurrentDiagramSVG() async throws -> Data {
+        if documentMode == .bpmn {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = bpmnBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this BPMN 2.0 diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            return Data(svgInfo.svg.utf8)
+        }
+
+        return try await renderService.exportSVG(
+            source: sourceCode,
+            documentURL: effectiveRenderDocumentURL
+        )
+    }
+
+    public func performJPEGExport() {
+        let panel = NSSavePanel()
+        panel.title = "Export High-Resolution JPEG"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.jpeg]
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        panel.nameFieldStringValue = "\(documentBaseName)-highres.jpg"
+
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        let opts = exportOptions
+
+        isExporting = true
+        Task {
+            defer { isExporting = false }
+            do {
+                let result = try await exportCurrentDiagramJPEG(options: opts)
+                try result.jpegData.write(to: destURL, options: .atomic)
+                isExportSheetPresented = false
+                showTransientStatus("Exported JPEG (\(result.pixelWidth)×\(result.pixelHeight) px @ \(result.effectiveDPI) DPI)")
+            } catch {
+                presentErrorAlert(title: "JPEG Export Failed", message: error.localizedDescription)
+            }
+        }
+    }
+
+    public func copyJPEGToClipboard() {
+        Task { @MainActor in
+            await copyJPEGToClipboardAsync()
+        }
+    }
+
+    @discardableResult
+    public func copyJPEGToClipboardAsync(into pasteboard: NSPasteboard = .general) async -> Bool {
+        var opts = exportOptions
+        if documentMode == .plantUML, let bg = params.canvasBackgroundColor {
+            opts.backgroundColorHex = bg
+        }
+
+        isExporting = true
+        defer { isExporting = false }
+
+        do {
+            let result = try await exportCurrentDiagramJPEG(options: opts)
+            let item = NSPasteboardItem()
+            item.setData(result.jpegData, forType: NSPasteboard.PasteboardType(UTType.jpeg.identifier))
+            if let image = NSImage(data: result.jpegData), let tiff = image.tiffRepresentation {
+                item.setData(tiff, forType: .tiff)
+            }
+            pasteboard.clearContents()
+            let ok = pasteboard.writeObjects([item])
+            if ok {
+                showTransientStatus("Copied JPEG to clipboard (\(result.pixelWidth)×\(result.pixelHeight) px)")
+                return true
+            }
+            presentErrorAlert(title: "Clipboard Copy Failed", message: "macOS pasteboard rejected the rendered JPEG image.")
+            return false
+        } catch {
+            presentErrorAlert(title: "Copy JPEG Failed", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    public func exportPNGPanel() {
+        let panel = NSSavePanel()
+        panel.title = "Export PNG Image"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.png]
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        panel.nameFieldStringValue = "\(documentBaseName).png"
+
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        isExporting = true
+        Task {
+            defer { isExporting = false }
+            do {
+                let data = try await exportCurrentDiagramPNG(scaleMultiplier: 2.0)
+                try data.write(to: destURL, options: .atomic)
+                showTransientStatus("Exported PNG to \(destURL.lastPathComponent)")
+            } catch {
+                presentErrorAlert(title: "PNG Export Failed", message: error.localizedDescription)
+            }
+        }
+    }
+
+    public func exportSVGPanel() {
+        let panel = NSSavePanel()
+        panel.title = "Export Vector SVG"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.svg]
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        panel.nameFieldStringValue = "\(documentBaseName).svg"
+
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        isExporting = true
+        Task {
+            defer { isExporting = false }
+            do {
+                let data = try await exportCurrentDiagramSVG()
+                try data.write(to: destURL, options: .atomic)
+                showTransientStatus("Exported SVG to \(destURL.lastPathComponent)")
+            } catch {
+                presentErrorAlert(title: "SVG Export Failed", message: error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Pane Toggles
+
+    public func toggleSidebarPane() {
+        isSidebarVisible.toggle()
+    }
+
+    public func toggleTextPane() {
+        if isTextVisible && !isDiagramVisible && !isInspectorVisible {
+            showTransientStatus("At least one content pane must remain visible")
+            return
+        }
+        isTextVisible.toggle()
+        if documentMode == .bpmn {
+            bpmnSessionTextVisible = isTextVisible
+        } else {
+            plantUMLSessionTextVisible = isTextVisible
+        }
+    }
+
+    public func toggleDiagramPane() {
+        if isDiagramVisible && !isTextVisible && !isInspectorVisible {
+            showTransientStatus("At least one content pane must remain visible")
+            return
+        }
+        isDiagramVisible.toggle()
+    }
+
+    public func toggleParamsPane() {
+        if isInspectorVisible && !isTextVisible && !isDiagramVisible {
+            showTransientStatus("At least one content pane must remain visible")
+            return
+        }
+        isInspectorVisible.toggle()
+        if documentMode == .bpmn {
+            bpmnSessionInspectorVisible = isInspectorVisible
+        } else {
+            plantUMLSessionInspectorVisible = isInspectorVisible
+        }
+    }
+
+    public func toggleBPMNSimulation() {
+        guard documentMode == .bpmn else { return }
+        if !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        isBPMNSimulationActive.toggle()
+        bpmnSimulationToggleNonce = UUID()
+        showTransientStatus(isBPMNSimulationActive ? "Token simulation started — click Start Event to run marbles" : "Token simulation stopped")
+    }
+
+    public func resetBPMNSimulation() {
+        guard documentMode == .bpmn else { return }
+        bpmnSimulationResetNonce = UUID()
+        showTransientStatus("Token simulation reset")
+    }
+
+    public func setAppearanceTheme(_ theme: StudioAppearanceTheme) {
+        guard appearanceTheme != theme else { return }
+        appearanceTheme = theme
+        userDefaults.set(theme.rawValue, forKey: Self.appearanceThemeDefaultsKey)
+        showTransientStatus(theme.isBlueprint ? "Theme: Blueprint CAD" : "Theme: Native macOS")
+    }
+
+    public func toggleAppearanceTheme() {
+        setAppearanceTheme(appearanceTheme.isBlueprint ? .native : .blueprint)
+    }
+
+    public func updateCursorPosition(line: Int, column: Int) {
+        let clampedLine = max(1, line)
+        let clampedCol = max(1, column)
+        if cursorLine != clampedLine {
+            cursorLine = clampedLine
+        }
+        if cursorColumn != clampedCol {
+            cursorColumn = clampedCol
+        }
+    }
+
+    public func handleBPMNSimulationStateChanged(_ active: Bool) {
+        guard documentMode == .bpmn else { return }
+        isBPMNSimulationActive = active
+    }
+
+    // MARK: - Zoom & Navigation
+
+    public func zoomIn() {
+        zoomPercent = min(400, zoomPercent + 20)
+    }
+
+    public func zoomOut() {
+        zoomPercent = max(25, zoomPercent - 20)
+    }
+
+    public func resetZoom() {
+        zoomPercent = 100
+    }
+
+    public func zoomToFit() {
+        zoomFitNonce = UUID()
+    }
+
+    public func jumpToSyntaxErrorLine() {
+        guard let line = syntaxError?.line else { return }
+        if !isTextVisible {
+            isTextVisible = true
+            if documentMode == .bpmn {
+                bpmnSessionTextVisible = true
+            } else {
+                plantUMLSessionTextVisible = true
+            }
+        }
+        jumpToLineTrigger = (line, UUID())
+    }
+
+    public func resolveDiagramHit(_ hit: DiagramHitContext) -> DiagramSourceLocation? {
+        DiagramSourceNavigator.resolve(
+            hit: hit,
+            in: sourceCode,
+            sourceLineOffset: lastValidSourceLineOffset
+        )
+    }
+
+    public func navigateToDiagramSource(_ location: DiagramSourceLocation) {
+        if !isTextVisible {
+            isTextVisible = true
+            plantUMLSessionTextVisible = true
+        }
+        jumpToLineTrigger = (location.line, UUID())
+        showTransientStatus("Line \(location.line): \(location.displayLabel)")
+    }
+
+    public func resolveBPMNElementLine(_ elementID: String) -> Int? {
+        BPMNSourceNavigator.resolveLine(elementID: elementID, in: sourceCode)
+    }
+
+    public func navigateToSourceLine(_ line: Int, label: String) {
+        if !isTextVisible {
+            isTextVisible = true
+            if documentMode == .bpmn {
+                bpmnSessionTextVisible = true
+            } else {
+                plantUMLSessionTextVisible = true
+            }
+        }
+        jumpToLineTrigger = (line, UUID())
+        showTransientStatus("Line \(line): \(label)")
+    }
+
+    public func reloadDiagramPreview() {
+        previewReloadNonce = UUID()
+        if documentMode == .bpmn {
+            if let err = BPMNXMLValidator.validate(sourceCode) {
+                syntaxError = err
+            } else {
+                syntaxError = nil
+                isRendering = true
+                bpmnCanvasXML = sourceCode
+                bpmnImportRevision &+= 1
+            }
+        } else {
+            scheduleRender(debounceNs: 0)
+        }
+        showTransientStatus("Diagram reloaded")
+    }
+
+    public func shutdown() {
+        renderTask?.cancel()
+        bpmnImportTask?.cancel()
+        workspaceScanTask?.cancel()
+        stopWatchingFolder()
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appActiveObserver = nil
+        }
+        Task {
+            await renderService.shutdown()
+        }
+    }
+
+    public func shutdownAsync() async {
+        renderTask?.cancel()
+        bpmnImportTask?.cancel()
+        workspaceScanTask?.cancel()
+        stopWatchingFolder()
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appActiveObserver = nil
+        }
+        await renderService.shutdown()
+    }
+
+    // MARK: - Helpers
+
+    private static func migrateLegacyDefaultsIfNeeded(into defaults: UserDefaults) {
+        let legacyDomain = UserDefaults(suiteName: legacyBundleIdentifier)
+        let mappings: [(String, String)] = [
+            (lastWorkspaceFolderDefaultsKey, legacyLastWorkspaceFolderDefaultsKey),
+            (lastExpandedFoldersDefaultsKey, legacyLastExpandedFoldersDefaultsKey),
+            (appearanceThemeDefaultsKey, legacyAppearanceThemeDefaultsKey)
+        ]
+        for (newKey, legacyKey) in mappings {
+            if defaults.object(forKey: newKey) == nil {
+                if let val = defaults.object(forKey: legacyKey) ?? legacyDomain?.object(forKey: legacyKey) {
+                    defaults.set(val, forKey: newKey)
+                }
+            }
+        }
+    }
+
+    private func showTransientStatus(_ msg: String) {
+        statusMessage = msg
+        statusClearTask?.cancel()
+        statusClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.statusMessage = nil
+        }
+    }
+
+    private func presentErrorAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
+    }
+
+    private func allowedDiagramOpenTypes() -> [UTType] {
+        let exts = Array(WorkspaceScanner.plantUMLExtensions.union(WorkspaceScanner.bpmnExtensions)) + ["xml"]
+        var types = exts.compactMap { UTType(filenameExtension: $0) }
+        types.append(contentsOf: [.xml, .plainText])
+        return types
+    }
+
+    private func allowedSaveTypes(for mode: DiagramDocumentMode) -> [UTType] {
+        switch mode {
+        case .bpmn:
+            var types = Array(WorkspaceScanner.bpmnExtensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .plantUML:
+            return allowedPlantUMLTypes()
+        }
+    }
+
+    private func allowedPlantUMLTypes() -> [UTType] {
+        let exts = ["puml", "plantuml", "iuml", "wsd", "pu"]
+        var types = exts.compactMap { UTType(filenameExtension: $0) }
+        types.append(.plainText)
+        return types
+    }
+}

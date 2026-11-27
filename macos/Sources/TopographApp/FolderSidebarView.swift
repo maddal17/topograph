@@ -1,0 +1,839 @@
+import AppKit
+import TopographCore
+import SwiftUI
+
+struct FolderSidebarView: View {
+    @ObservedObject var viewModel: StudioViewModel
+    @FocusState private var isTreeFocused: Bool
+
+    private var theme: StudioThemeColors {
+        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            explorerActionBar
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            if viewModel.workspaceFolderURL != nil {
+                workspaceFolderHeader
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                filterBar
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                treeContent
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                sidebarFooter
+            } else {
+                emptyWorkspaceState
+            }
+        }
+        .background(theme.sidebarBackground)
+    }
+
+    // MARK: - Top Explorer Action Bar (File & Template Actions)
+
+    private var explorerActionBar: some View {
+        HStack(spacing: 3) {
+            // Create New dropdown with templates + custom template management
+            Menu {
+                Section("Basic Templates") {
+                    ForEach(viewModel.builtInTemplates) { template in
+                        Button {
+                            viewModel.createFromTemplate(template)
+                        } label: {
+                            Label(template.name, systemImage: template.kind.systemImage)
+                        }
+                    }
+                }
+
+                if !viewModel.customTemplates.isEmpty {
+                    Section("Custom Templates") {
+                        ForEach(viewModel.customTemplates) { template in
+                            Button {
+                                viewModel.createFromTemplate(template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    viewModel.createBlankDiagram()
+                } label: {
+                    Label("Blank PlantUML Diagram", systemImage: "doc")
+                }
+
+                Button {
+                    viewModel.createBlankBPMNDiagram()
+                } label: {
+                    Label("Blank BPMN 2.0 Diagram", systemImage: "rectangle.connected.to.line.below")
+                }
+
+                if viewModel.workspaceFolderURL != nil {
+                    Menu("New File in Folder…") {
+                        ForEach(viewModel.templates) { template in
+                            Button {
+                                viewModel.createNewDiagramInFolder(template: template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    viewModel.createNewTemplateInManager(fromCurrentEditor: false)
+                } label: {
+                    Label("New Template…", systemImage: "plus.rectangle.on.rectangle")
+                }
+
+                Button {
+                    viewModel.createNewTemplateInManager(fromCurrentEditor: true)
+                } label: {
+                    Label("Save Current as Template…", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    viewModel.openTemplateManager()
+                } label: {
+                    Label("Edit Templates…", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                HStack(spacing: 2.5) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("New")
+                        .font(.system(size: 11, weight: .semibold, design: theme.isBlueprint ? .monospaced : .default))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .background(theme.accent.opacity(0.16))
+                .foregroundColor(theme.accent)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(theme.accent.opacity(0.35), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Create a new diagram from a template or manage templates (⌘N)")
+
+            ExplorerCompactActionButton(
+                title: "Open",
+                systemImage: "doc.text",
+                isHighlighted: false,
+                theme: theme,
+                helpText: "Open diagram file (⌘O)"
+            ) {
+                viewModel.openDocumentPanel()
+            }
+
+            ExplorerCompactActionButton(
+                title: "Folder",
+                systemImage: "folder",
+                isHighlighted: false,
+                theme: theme,
+                helpText: "Open workspace folder (⇧⌘O)"
+            ) {
+                viewModel.openFolderPanel()
+            }
+
+            ExplorerCompactActionButton(
+                title: "Save",
+                systemImage: "square.and.arrow.down",
+                isHighlighted: viewModel.isDirty,
+                theme: theme,
+                helpText: "Save active file (⌘S)"
+            ) {
+                viewModel.saveDocument()
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 7)
+        .background(theme.toolbarBackground)
+    }
+
+    // MARK: - Workspace Folder Header
+
+    private var workspaceFolderHeader: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder.fill")
+                .font(.caption)
+                .foregroundStyle(theme.isBlueprint ? theme.accent : theme.secondaryText)
+
+            Text(theme.isBlueprint
+                 ? "WS // \((viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer").uppercased())"
+                 : (viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer"))
+                .font(theme.isBlueprint ? .system(size: 11, weight: .bold, design: .monospaced) : .caption.weight(.semibold))
+                .foregroundStyle(theme.primaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 5) {
+                if !viewModel.unsavedBuffers.isEmpty {
+                    Button {
+                        viewModel.saveAllDocuments()
+                    } label: {
+                        Image(systemName: "square.and.arrow.down.on.square")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Save All Unsaved Files (\(viewModel.unsavedBuffers.count)) — ⌥⌘S")
+                }
+
+                Button {
+                    viewModel.promptNewFolder()
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("New Folder…")
+
+                Button {
+                    viewModel.locateActiveFileInSidebar()
+                } label: {
+                    Image(systemName: "scope")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .disabled(viewModel.currentFileURL == nil)
+                .help("Locate Active File in Sidebar (⇧⌘L)")
+
+                Button {
+                    viewModel.expandAllFolders()
+                } label: {
+                    Image(systemName: "rectangle.expand.vertical")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Expand All Folders")
+
+                Button {
+                    viewModel.collapseAllFolders()
+                } label: {
+                    Image(systemName: "rectangle.compress.vertical")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Collapse All Folders")
+
+                Button {
+                    viewModel.refreshWorkspaceTree()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Refresh Folder Tree")
+
+                Menu {
+                    Button("Quick Open… (⌘P)") {
+                        viewModel.openQuickOpen()
+                    }
+                    Button("New Folder…") {
+                        viewModel.promptNewFolder()
+                    }
+                    Divider()
+                    if let rootURL = viewModel.workspaceFolderURL {
+                        Button("Reveal Folder in Finder") {
+                            viewModel.revealInFinder(rootURL)
+                        }
+                        Button("Copy Folder Path") {
+                            copyToPasteboard(rootURL.path)
+                        }
+                        Divider()
+                    }
+                    Button("Close Folder") {
+                        viewModel.closeWorkspaceFolder()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.caption)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Folder Options")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.cardHeaderBackground)
+    }
+
+    // MARK: - Filter Bar
+
+    private var filterBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                TextField("Filter files…", text: $viewModel.sidebarSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5, design: theme.isBlueprint ? .monospaced : .default))
+                    .onKeyPress(.downArrow) {
+                        isTreeFocused = true
+                        viewModel.moveTreeSelection(delta: 0)
+                        return .handled
+                    }
+
+                if !viewModel.sidebarSearchQuery.isEmpty {
+                    Button {
+                        viewModel.sidebarSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Clear filter")
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(theme.isBlueprint ? theme.cardBackground : Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+
+            Button {
+                viewModel.filterPlantUMLOnly.toggle()
+            } label: {
+                Text("Diag")
+                    .font(.system(size: 10, weight: viewModel.filterPlantUMLOnly ? .semibold : .medium, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(viewModel.filterPlantUMLOnly ? theme.accent.opacity(0.22) : (theme.isBlueprint ? theme.cardBackground : Color(nsColor: .textBackgroundColor)))
+                    .foregroundColor(viewModel.filterPlantUMLOnly ? theme.accent : theme.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(viewModel.filterPlantUMLOnly ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Show only diagram files (.puml, .plantuml, .iuml, .wsd, .pu, .bpmn, .bpmn2)")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+
+    // MARK: - Tree & States
+
+    @ViewBuilder
+    private var treeContent: some View {
+        let entries = viewModel.visibleWorkspaceEntries
+        if viewModel.isScanningWorkspace && viewModel.workspaceScanResult == nil {
+            VStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Scanning folder…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if entries.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.title2)
+                    .foregroundStyle(.tertiary)
+
+                if !viewModel.sidebarSearchQuery.isEmpty || viewModel.filterPlantUMLOnly {
+                    Text("No matching files")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Button("Reset Filters") {
+                        viewModel.sidebarSearchQuery = ""
+                        viewModel.filterPlantUMLOnly = false
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text("Folder is empty")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Button("New Diagram…") {
+                        viewModel.createNewDiagramInFolder()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding()
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(entries) { entry in
+                            let rowUnsaved = entry.node.isDirectory
+                                ? (!entry.isExpanded && viewModel.directoryHasUnsavedChanges(entry.node))
+                                : viewModel.hasUnsavedChanges(forCanonicalPath: entry.id)
+
+                            FileTreeRowView(
+                                entry: entry,
+                                templates: viewModel.templates,
+                                theme: theme,
+                                isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
+                                isFocused: isTreeFocused && entry.id == viewModel.focusedTreeEntryID,
+                                hasUnsavedChanges: rowUnsaved,
+                                onSelect: {
+                                    isTreeFocused = true
+                                    viewModel.focusedTreeEntryID = entry.id
+                                    viewModel.selectTreeNode(entry.node)
+                                },
+                                onDoubleClickNonEditable: {
+                                    viewModel.openNodeInDefaultApp(entry.node)
+                                },
+                                onNewDiagramHere: { chosenTemplate in
+                                    viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url, template: chosenTemplate)
+                                },
+                                onNewFolderHere: {
+                                    viewModel.promptNewFolder(in: entry.node.url)
+                                },
+                                onRename: {
+                                    viewModel.promptRenameNode(entry.node)
+                                },
+                                onDelete: {
+                                    viewModel.promptDeleteNode(entry.node)
+                                },
+                                onSaveFile: {
+                                    viewModel.saveBuffer(forCanonicalPath: entry.id)
+                                },
+                                onDiscardChanges: {
+                                    viewModel.discardUnsavedChanges(for: entry.node)
+                                },
+                                onRevealInFinder: {
+                                    viewModel.revealInFinder(entry.node.url)
+                                },
+                                onOpenDefaultApp: {
+                                    viewModel.openNodeInDefaultApp(entry.node)
+                                },
+                                onCopyPath: {
+                                    copyToPasteboard(entry.node.url.path)
+                                },
+                                onCopyInclude: {
+                                    let rel = viewModel.relativeWorkspacePath(for: entry.node.url)
+                                    copyToPasteboard("!include \(rel)")
+                                }
+                            )
+                            .id(entry.id)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .focusable()
+                .focusEffectDisabled()
+                .focused($isTreeFocused)
+                .onKeyPress(.upArrow) {
+                    viewModel.moveTreeSelection(delta: -1)
+                    return .handled
+                }
+                .onKeyPress(.downArrow) {
+                    viewModel.moveTreeSelection(delta: 1)
+                    return .handled
+                }
+                .onKeyPress(.rightArrow) {
+                    viewModel.expandOrDescendFocusedTreeEntry()
+                    return .handled
+                }
+                .onKeyPress(.leftArrow) {
+                    viewModel.collapseOrAscendFocusedTreeEntry()
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    viewModel.activateFocusedTreeEntry()
+                    return .handled
+                }
+                .onChange(of: viewModel.sidebarScrollToEntryRequest?.nonce) { _, _ in
+                    if let req = viewModel.sidebarScrollToEntryRequest {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(req.id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyWorkspaceState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(.secondary)
+
+            Text("No Folder Open")
+                .font(.subheadline.weight(.semibold))
+
+            Text("Open a project folder to browse and edit PlantUML & BPMN 2.0 diagrams like an IDE, or drop a folder onto this window.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+
+            Button {
+                viewModel.openFolderPanel()
+            } label: {
+                Label("Open Folder…", systemImage: "folder")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+
+    private var sidebarFooter: some View {
+        HStack(spacing: 6) {
+            if let res = viewModel.workspaceScanResult {
+                Text("\(res.plantUMLFiles) diagrams • \(res.totalFiles) files\(res.isTruncated ? " (limit)" : "")")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if !viewModel.unsavedBuffers.isEmpty {
+                Text("• \(viewModel.unsavedBuffers.count) unsaved")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+            if viewModel.isScanningWorkspace {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(theme.statusBarBackground)
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+private struct ExplorerCompactActionButton: View {
+    let title: String
+    let systemImage: String
+    let isHighlighted: Bool
+    let theme: StudioThemeColors
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2.5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5))
+                Text(title)
+                    .font(.system(size: 11, weight: isHighlighted ? .semibold : .medium, design: theme.isBlueprint ? .monospaced : .default))
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 5)
+            .background(background)
+            .foregroundColor(foreground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(helpText)
+    }
+
+    private var background: Color {
+        if isHighlighted {
+            return theme.accentAmber.opacity(0.16)
+        }
+        if isHovering {
+            return Color.primary.opacity(0.08)
+        }
+        return theme.controlBackground
+    }
+
+    private var foreground: Color {
+        isHighlighted ? theme.accentAmber : theme.primaryText
+    }
+
+    private var borderColor: Color {
+        isHighlighted ? theme.accentAmber.opacity(0.45) : theme.hairline
+    }
+}
+
+private struct FileTreeRowView: View {
+    let entry: FlatTreeEntry
+    let templates: [DiagramTemplate]
+    let theme: StudioThemeColors
+    let isSelected: Bool
+    let isFocused: Bool
+    let hasUnsavedChanges: Bool
+    let onSelect: () -> Void
+    let onDoubleClickNonEditable: () -> Void
+    let onNewDiagramHere: (DiagramTemplate?) -> Void
+    let onNewFolderHere: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+    let onSaveFile: () -> Void
+    let onDiscardChanges: () -> Void
+    let onRevealInFinder: () -> Void
+    let onOpenDefaultApp: () -> Void
+    let onCopyPath: () -> Void
+    let onCopyInclude: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if entry.node.isDirectory {
+                Image(systemName: entry.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 11, height: 11)
+            } else {
+                Spacer()
+                    .frame(width: 11)
+            }
+
+            Image(systemName: iconName)
+                .font(.system(size: 12))
+                .foregroundStyle(iconColor)
+                .frame(width: 14)
+
+            Text(entry.node.name)
+                .font(.system(
+                    size: theme.isBlueprint ? 12 : 12.5,
+                    weight: (isSelected || entry.node.isDirectory) ? .semibold : .regular,
+                    design: theme.isBlueprint ? .monospaced : .default
+                ))
+                .foregroundStyle(rowTextColor)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 4)
+
+            if entry.node.isDirectory {
+                HStack(spacing: 5) {
+                    if hasUnsavedChanges {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 6, height: 6)
+                            .help("Contains files with unsaved edits")
+                    }
+                    if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
+                        Text(theme.isBlueprint ? "[\(entry.node.plantUMLDescendantCount)]" : "\(entry.node.plantUMLDescendantCount)")
+                            .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(theme.tertiaryText)
+                    }
+                }
+            } else {
+                HStack(spacing: 5) {
+                    if theme.isBlueprint, let tag = blueprintFormatTag {
+                        Text(tag)
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(iconColor.opacity(0.14))
+                            .foregroundStyle(iconColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    }
+                    if hasUnsavedChanges {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 7, height: 7)
+                            .help("Unsaved changes — press ⌘S or right-click to save")
+                    }
+                }
+            }
+        }
+        .padding(.leading, CGFloat(entry.depth) * 14 + 8)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
+        .background(rowBackground)
+        .overlay(alignment: .leading) {
+            ZStack(alignment: .leading) {
+                if entry.depth > 0 {
+                    ForEach(0..<entry.depth, id: \.self) { level in
+                        Rectangle()
+                            .fill(theme.hairline.opacity(theme.isBlueprint ? 0.85 : 0.45))
+                            .frame(width: 1)
+                            .padding(.leading, CGFloat(level) * 14 + 13)
+                    }
+                }
+                if theme.isBlueprint && isSelected {
+                    Rectangle()
+                        .fill(theme.accent)
+                        .frame(width: 2)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                .stroke(isFocused ? theme.accent.opacity(0.65) : Color.clear, lineWidth: 1)
+        )
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onTapGesture(count: 2) {
+            if !entry.node.isDirectory && !entry.node.isEditableText {
+                onDoubleClickNonEditable()
+            } else {
+                onSelect()
+            }
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
+        }
+        .contextMenu {
+            if entry.node.isDirectory {
+                Menu("New Diagram Here…") {
+                    ForEach(templates) { template in
+                        Button(template.name) {
+                            onNewDiagramHere(template)
+                        }
+                    }
+                }
+                Button("New Folder…") {
+                    onNewFolderHere()
+                }
+                Divider()
+                Button("Rename…") {
+                    onRename()
+                }
+                Button("Move to Trash…", role: .destructive) {
+                    onDelete()
+                }
+                Divider()
+                Button("Reveal in Finder") {
+                    onRevealInFinder()
+                }
+                Button("Copy Path") {
+                    onCopyPath()
+                }
+            } else {
+                if hasUnsavedChanges {
+                    Button("Save \"\(entry.node.name)\"") {
+                        onSaveFile()
+                    }
+                    Button("Discard Unsaved Changes…") {
+                        onDiscardChanges()
+                    }
+                    Divider()
+                }
+                if entry.node.isEditableText {
+                    Button("Open in Editor") {
+                        onSelect()
+                    }
+                }
+                Button("Open with Default App") {
+                    onOpenDefaultApp()
+                }
+                if entry.node.isPlantUMLFile {
+                    Button("Copy !include Directive") {
+                        onCopyInclude()
+                    }
+                }
+                Divider()
+                Button("Rename…") {
+                    onRename()
+                }
+                Button("Move to Trash…", role: .destructive) {
+                    onDelete()
+                }
+                Divider()
+                Button("Reveal in Finder") {
+                    onRevealInFinder()
+                }
+                Button("Copy Path") {
+                    onCopyPath()
+                }
+            }
+        }
+    }
+
+    private var blueprintFormatTag: String? {
+        switch entry.node.kind {
+        case .plantUML: return "PUML"
+        case .bpmn: return "BPMN"
+        default: return nil
+        }
+    }
+
+    private var iconName: String {
+        switch entry.node.kind {
+        case .directory:
+            return entry.isExpanded ? "folder.fill" : "folder"
+        case .plantUML:
+            return "point.3.connected.trianglepath.dotted"
+        case .bpmn:
+            return "rectangle.connected.to.line.below"
+        case .textDocument:
+            return "doc.plaintext"
+        case .other:
+            return "doc"
+        }
+    }
+
+    private var iconColor: Color {
+        switch entry.node.kind {
+        case .directory:
+            return entry.node.plantUMLDescendantCount > 0 ? theme.accent : theme.secondaryText
+        case .plantUML:
+            return theme.accent
+        case .bpmn:
+            return theme.isBlueprint ? theme.accentAmber : .teal
+        case .textDocument:
+            return theme.secondaryText
+        case .other:
+            return theme.tertiaryText
+        }
+    }
+
+    private var rowTextColor: Color {
+        if isSelected {
+            return theme.primaryText
+        }
+        if entry.node.kind == .other {
+            return theme.secondaryText
+        }
+        return theme.primaryText
+    }
+
+    private var rowBackground: Color {
+        if isSelected {
+            return theme.accent.opacity(theme.isBlueprint ? 0.16 : 0.20)
+        }
+        if isHovering {
+            return Color.primary.opacity(0.06)
+        }
+        return Color.clear
+    }
+}

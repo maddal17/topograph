@@ -1,33 +1,31 @@
-.PHONY: build test install run clean
+.PHONY: macos-build macos-test macos-install macos-run macos-clean windows-test windows-build windows-publish
 
-build:
-	@bash Scripts/build.sh
+macos-build:
+	@$(MAKE) -C macos build
 
-test: build
+macos-test:
+	@$(MAKE) -C macos test
 
-install: build
-	@if [ -w "/Applications" ]; then \
-		APP_DST="/Applications/PlantUML Studio.app"; \
-	else \
-		mkdir -p "$(HOME)/Applications"; \
-		APP_DST="$(HOME)/Applications/PlantUML Studio.app"; \
-	fi; \
-	rm -rf "$$APP_DST"; \
-	cp -R dist/PlantUMLStudio.app "$$APP_DST"; \
-	echo "Installed to $$APP_DST"; \
-	if [ -w "/opt/homebrew/bin" ]; then \
-		CLI_DST="/opt/homebrew/bin/plantuml-studio"; \
-	elif [ -w "/usr/local/bin" ]; then \
-		CLI_DST="/usr/local/bin/plantuml-studio"; \
-	else \
-		mkdir -p "$(HOME)/.local/bin"; \
-		CLI_DST="$(HOME)/.local/bin/plantuml-studio"; \
-	fi; \
-	ln -sf "$$APP_DST/Contents/MacOS/plantuml-studio" "$$CLI_DST"; \
-	echo "Installed CLI symlink to $$CLI_DST"
+macos-install:
+	@$(MAKE) -C macos install
 
-run: build
-	@open dist/PlantUMLStudio.app
+macos-run:
+	@$(MAKE) -C macos run
 
-clean:
-	@rm -rf .build dist
+macos-clean:
+	@$(MAKE) -C macos clean
+
+windows-test:
+	@dotnet test windows/Topograph.sln
+
+windows-build:
+	@dotnet build windows/Topograph.sln -c Release
+
+windows-publish:
+	@rm -rf windows/dist/Topograph-win-x64 windows/dist/Topograph-win-x64.zip
+	@dotnet publish windows/src/Topograph.App/Topograph.App.csproj -c Release -r win-x64 --self-contained true -o windows/dist/Topograph-win-x64
+	@dotnet publish windows/src/Topograph.Cli/Topograph.Cli.csproj -c Release -r win-x64 --self-contained true -o windows/dist/Topograph-win-x64
+	@mkdir -p windows/dist/Topograph-win-x64/Resources
+	@if [ -f "/opt/homebrew/opt/plantuml/libexec/plantuml.jar" ]; then cp "/opt/homebrew/opt/plantuml/libexec/plantuml.jar" windows/dist/Topograph-win-x64/Resources/plantuml.jar; fi
+	@cd windows/dist && zip -qr Topograph-win-x64.zip Topograph-win-x64
+	@echo "Published Windows bundle to windows/dist/Topograph-win-x64.zip"

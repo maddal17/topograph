@@ -1,0 +1,1036 @@
+import AppKit
+import TopographCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct StudioMainWindowView: View {
+    @ObservedObject var viewModel: StudioViewModel
+
+    @State private var sidebarWidth: CGFloat = 264
+    @State private var textSplitRatio: CGFloat = 0.44
+    @State private var inspectorWidth: CGFloat = 290
+    @State private var dragStartSidebarWidth: CGFloat?
+    @State private var dragStartRatio: CGFloat?
+    @State private var dragStartInspectorWidth: CGFloat?
+
+    private var theme: StudioThemeColors {
+        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topToolbar
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(height: 1)
+
+            breadcrumbBar
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(height: 1)
+
+            GeometryReader { geo in
+                splitContent(totalWidth: geo.size.width)
+            }
+
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(height: 1)
+
+            telemetryStatusBar
+        }
+        .background(theme.windowBackground)
+        .tint(theme.accent)
+        .preferredColorScheme(theme.isBlueprint ? .dark : nil)
+        .frame(minWidth: 1140, minHeight: 680)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleFileDrop(providers: providers)
+        }
+        .sheet(isPresented: $viewModel.isExportSheetPresented) {
+            ExportJPEGSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isTemplateManagerPresented) {
+            TemplateManagerSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isQuickOpenPresented) {
+            QuickOpenSheetView(viewModel: viewModel)
+        }
+    }
+
+    // MARK: - Dynamic 4-Pane Split Layout
+
+    @ViewBuilder
+    private func splitContent(totalWidth: CGFloat) -> some View {
+        let dividerWidth: CGFloat = 7
+        if viewModel.isSidebarVisible {
+            let maxSidebar = max(252, min(380, totalWidth * 0.32))
+            let clampedSidebar = min(max(252, sidebarWidth), maxSidebar)
+            let contentWidth = max(320, totalWidth - clampedSidebar - dividerWidth)
+
+            HStack(spacing: 0) {
+                FolderSidebarView(viewModel: viewModel)
+                    .frame(width: clampedSidebar)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartSidebarWidth == nil {
+                            dragStartSidebarWidth = clampedSidebar
+                        }
+                        let base = dragStartSidebarWidth ?? clampedSidebar
+                        sidebarWidth = min(max(base + delta, 252), maxSidebar)
+                    },
+                    onEnded: {
+                        dragStartSidebarWidth = nil
+                    }
+                )
+
+                workspacePanes(totalWidth: contentWidth)
+            }
+        } else {
+            workspacePanes(totalWidth: totalWidth)
+        }
+    }
+
+    @ViewBuilder
+    private func workspacePanes(totalWidth: CGFloat) -> some View {
+        let showText = viewModel.isTextVisible
+        let showDiagram = viewModel.isDiagramVisible
+        let showParams = viewModel.isInspectorVisible
+        let dividerWidth: CGFloat = 7
+        let minInspectorW: CGFloat = 250
+        let minTextW: CGFloat = 220
+
+        switch (showText, showDiagram, showParams) {
+        case (true, true, true):
+            let maxInspector = max(minInspectorW, totalWidth - 460)
+            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            let remaining = max(280, totalWidth - clampedInspector - dividerWidth * 2)
+            let maxTextW = max(minTextW, remaining - minTextW)
+            let textW = min(max(remaining * textSplitRatio, minTextW), maxTextW)
+            let diagramW = max(180, remaining - textW)
+
+            HStack(spacing: 0) {
+                editorPane
+                    .frame(width: textW)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartRatio == nil {
+                            dragStartRatio = textSplitRatio
+                        }
+                        let base = dragStartRatio ?? textSplitRatio
+                        let next = (base * remaining + delta) / max(1, remaining)
+                        textSplitRatio = min(max(next, minTextW / remaining), maxTextW / remaining)
+                    },
+                    onEnded: {
+                        dragStartRatio = nil
+                    }
+                )
+
+                previewPane
+                    .frame(width: diagramW)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartInspectorWidth == nil {
+                            dragStartInspectorWidth = clampedInspector
+                        }
+                        let base = dragStartInspectorWidth ?? clampedInspector
+                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                    },
+                    onEnded: {
+                        dragStartInspectorWidth = nil
+                    }
+                )
+
+                InspectorPanelView(viewModel: viewModel)
+                    .frame(width: clampedInspector)
+            }
+
+        case (true, true, false):
+            let remaining = max(280, totalWidth - dividerWidth)
+            let maxTextW = max(minTextW, remaining - minTextW)
+            let textW = min(max(remaining * textSplitRatio, minTextW), maxTextW)
+
+            HStack(spacing: 0) {
+                editorPane
+                    .frame(width: textW)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartRatio == nil {
+                            dragStartRatio = textSplitRatio
+                        }
+                        let base = dragStartRatio ?? textSplitRatio
+                        let next = (base * remaining + delta) / max(1, remaining)
+                        textSplitRatio = min(max(next, minTextW / remaining), maxTextW / remaining)
+                    },
+                    onEnded: {
+                        dragStartRatio = nil
+                    }
+                )
+
+                previewPane
+                    .frame(maxWidth: .infinity)
+            }
+
+        case (true, false, true):
+            let maxInspector = max(minInspectorW, totalWidth - 300)
+            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            HStack(spacing: 0) {
+                editorPane
+                    .frame(maxWidth: .infinity)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartInspectorWidth == nil {
+                            dragStartInspectorWidth = clampedInspector
+                        }
+                        let base = dragStartInspectorWidth ?? clampedInspector
+                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                    },
+                    onEnded: {
+                        dragStartInspectorWidth = nil
+                    }
+                )
+
+                InspectorPanelView(viewModel: viewModel)
+                    .frame(width: clampedInspector)
+            }
+
+        case (false, true, true):
+            let maxInspector = max(minInspectorW, totalWidth - 300)
+            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            HStack(spacing: 0) {
+                previewPane
+                    .frame(maxWidth: .infinity)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartInspectorWidth == nil {
+                            dragStartInspectorWidth = clampedInspector
+                        }
+                        let base = dragStartInspectorWidth ?? clampedInspector
+                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                    },
+                    onEnded: {
+                        dragStartInspectorWidth = nil
+                    }
+                )
+
+                InspectorPanelView(viewModel: viewModel)
+                    .frame(width: clampedInspector)
+            }
+
+        case (true, false, false):
+            editorPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case (false, true, false):
+            previewPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case (false, false, true):
+            InspectorPanelView(viewModel: viewModel)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case (false, false, false):
+            editorPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Top Toolbar
+
+    private var topToolbar: some View {
+        HStack(spacing: 10) {
+            // Active Document Indicator (+ compact quick save if Explorer is hidden)
+            HStack(spacing: 6) {
+                Image(systemName: viewModel.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
+                    .font(.caption)
+                    .foregroundStyle(viewModel.documentMode == .bpmn ? theme.accent : theme.secondaryText)
+
+                Text(viewModel.currentFileURL?.lastPathComponent ?? viewModel.defaultUntitledFilename)
+                    .font(theme.isBlueprint ? .system(size: 12.5, weight: .semibold, design: .monospaced) : .subheadline.weight(.medium))
+                    .foregroundStyle(theme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if viewModel.documentMode == .bpmn {
+                    Text(theme.isBlueprint ? "BPMN 2.0" : "BPMN")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(theme.accent.opacity(0.16))
+                        .foregroundStyle(theme.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(theme.accent.opacity(0.35), lineWidth: 1)
+                        )
+                } else if theme.isBlueprint {
+                    Text("PUML")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(theme.accentNominal.opacity(0.14))
+                        .foregroundStyle(theme.accentNominal)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(theme.accentNominal.opacity(0.35), lineWidth: 1)
+                        )
+                }
+
+                if viewModel.isDirty {
+                    Circle()
+                        .fill(theme.accentAmber)
+                        .frame(width: 7, height: 7)
+                        .help("Unsaved changes (⌘S)")
+                }
+
+                if !viewModel.isSidebarVisible && viewModel.hasAnyUnsavedChanges {
+                    Button {
+                        if viewModel.unsavedBuffers.count > 1 {
+                            viewModel.saveAllDocuments()
+                        } else {
+                            viewModel.saveDocument()
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Save changes (⌘S)")
+                }
+            }
+            .fixedSize()
+
+            Divider()
+                .frame(height: 16)
+
+            // Live Render Status Pill
+            renderStatusBadge
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(-1)
+
+            Spacer(minLength: 10)
+
+            if viewModel.isDiagramVisible {
+                if viewModel.documentMode == .bpmn {
+                    HStack(spacing: 4) {
+                        Button {
+                            viewModel.toggleBPMNSimulation()
+                        } label: {
+                            Label(
+                                viewModel.isBPMNSimulationActive ? "Stop" : "Simulate",
+                                systemImage: viewModel.isBPMNSimulationActive ? "stop.circle.fill" : "play.circle"
+                            )
+                            .font(.caption.weight(.medium))
+                        }
+                        .tint(viewModel.isBPMNSimulationActive ? .teal : .accentColor)
+                        .buttonStyle(.bordered)
+                        .help("Toggle BPMN Token Simulation (Run Marbles)")
+
+                        if viewModel.isBPMNSimulationActive {
+                            Button {
+                                viewModel.resetBPMNSimulation()
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                            }
+                            .help("Reset Token Simulation")
+                        }
+                    }
+                    .fixedSize()
+
+                    Divider()
+                        .frame(height: 16)
+                }
+
+                // Preview Zoom & Backdrop Controls
+                HStack(spacing: 4) {
+                    Button {
+                        viewModel.zoomOut()
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .help("Zoom Out")
+
+                    Button {
+                        viewModel.resetZoom()
+                    } label: {
+                        Text("\(viewModel.zoomPercent)%")
+                            .font(.caption.monospacedDigit())
+                            .frame(minWidth: 36)
+                    }
+                    .help("Reset Zoom to 100%")
+
+                    Button {
+                        viewModel.zoomIn()
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .help("Zoom In")
+
+                    Button("Fit") {
+                        viewModel.zoomToFit()
+                    }
+                    .help("Fit diagram in viewport")
+
+                    Picker("Backdrop", selection: $viewModel.canvasBackdrop) {
+                        ForEach(CanvasBackdrop.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 128)
+                }
+                .fixedSize()
+
+                Divider()
+                    .frame(height: 16)
+            }
+
+            // Compact Export Action + Format Menu
+            HStack(spacing: 2) {
+                Button {
+                    viewModel.openExportJPEGSheet()
+                } label: {
+                    Label("Export JPEG…", systemImage: "photo")
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Export crisp high-resolution JPEG (⇧⌘E)")
+
+                Menu {
+                    Button("Copy High-Res JPEG to Clipboard") {
+                        viewModel.copyJPEGToClipboard()
+                    }
+                    Divider()
+                    Button("Export High-Res JPEG…") {
+                        viewModel.openExportJPEGSheet()
+                    }
+                    Button("Export PNG (2×)…") {
+                        viewModel.exportPNGPanel()
+                    }
+                    Button("Export Vector SVG…") {
+                        viewModel.exportSVGPanel()
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More export formats (PNG / SVG)")
+            }
+            .fixedSize()
+
+            Divider()
+                .frame(height: 16)
+
+            // Modern Top-Right Window Layout Controls (Explorer | Editor | Diagram | Inspector | Theme)
+            HStack(spacing: 2) {
+                ModernPaneIconToggle(
+                    title: "Explorer Sidebar",
+                    systemImage: "sidebar.left",
+                    isOn: viewModel.isSidebarVisible,
+                    shortcutHint: "⌘B",
+                    theme: theme
+                ) {
+                    viewModel.toggleSidebarPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Code Editor",
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    isOn: viewModel.isTextVisible,
+                    shortcutHint: "⌘1",
+                    theme: theme
+                ) {
+                    viewModel.toggleTextPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Diagram Preview",
+                    systemImage: "rectangle.connected.to.line.below",
+                    isOn: viewModel.isDiagramVisible,
+                    shortcutHint: "⌘2",
+                    theme: theme
+                ) {
+                    viewModel.toggleDiagramPane()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Parameters Inspector",
+                    systemImage: "sidebar.right",
+                    isOn: viewModel.isInspectorVisible,
+                    shortcutHint: "⌘3",
+                    theme: theme
+                ) {
+                    viewModel.toggleParamsPane()
+                }
+
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 2)
+
+                ModernPaneIconToggle(
+                    title: theme.isBlueprint ? "Switch to Native macOS Theme" : "Switch to Blueprint CAD Theme",
+                    systemImage: theme.isBlueprint ? "cpu" : "macwindow",
+                    isOn: theme.isBlueprint,
+                    shortcutHint: "⌥⌘T",
+                    theme: theme
+                ) {
+                    viewModel.toggleAppearanceTheme()
+                }
+            }
+            .padding(2)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius + 2))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius + 2)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(theme.toolbarBackground)
+    }
+
+    private var renderStatusBadge: some View {
+        Group {
+            if viewModel.isRendering {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Rendering…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let engineErr = viewModel.engineErrorMessage {
+                Label(engineErr, systemImage: "exclamationmark.octagon.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+            } else if let err = viewModel.syntaxError {
+                Button {
+                    viewModel.jumpToSyntaxErrorLine()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Syntax Error (Line \(err.line))")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Open code editor and jump to line \(err.line)")
+            } else if let transient = viewModel.statusMessage {
+                Label(transient, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            } else {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                    Text("Live • \(viewModel.renderDurationMs) ms")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if viewModel.diagramPixelSize != .zero {
+                        Text("(\(Int(viewModel.diagramPixelSize.width))×\(Int(viewModel.diagramPixelSize.height)))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Left Code Editor Pane
+
+    private var editorPane: some View {
+        VStack(spacing: 0) {
+            if let err = viewModel.syntaxError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Line \(err.line): \(err.message)")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(2)
+                        Text("Showing last valid diagram while you edit")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Jump") {
+                        viewModel.jumpToSyntaxErrorLine()
+                    }
+                    .controlSize(.small)
+                    if viewModel.documentMode == .plantUML && viewModel.rawErrorSVG != nil {
+                        Button(viewModel.showRawErrorDiagram ? "Last Valid" : "Error View") {
+                            viewModel.showRawErrorDiagram.toggle()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+
+                Divider()
+            }
+
+            CodeEditorView(
+                text: viewModel.sourceCode,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                documentMode: viewModel.documentMode,
+                theme: viewModel.appearanceTheme,
+                errorLine: viewModel.syntaxError?.line,
+                jumpToLineTrigger: viewModel.jumpToLineTrigger,
+                onTextEdited: { newText in
+                    viewModel.updateCodeFromEditor(newText)
+                },
+                onCursorPositionChanged: { line, col in
+                    viewModel.updateCursorPosition(line: line, column: col)
+                }
+            )
+        }
+    }
+
+    // MARK: - Top Breadcrumb Navigation Bar
+
+    private var breadcrumbBar: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(viewModel.activeFileBreadcrumbs.enumerated()), id: \.element.id) { idx, segment in
+                        if idx > 0 {
+                            if theme.isBlueprint {
+                                Text("/")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(theme.tertiaryText)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(theme.tertiaryText)
+                            }
+                        }
+
+                        Button {
+                            viewModel.focusBreadcrumbSegment(segment)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: segment.isDirectory ? "folder" : (viewModel.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext"))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(segment.isActiveFile ? theme.accent : theme.secondaryText)
+
+                                Text(segment.name)
+                                    .font(.system(
+                                        size: 11,
+                                        weight: segment.isActiveFile ? .semibold : .regular,
+                                        design: theme.isBlueprint ? .monospaced : .default
+                                    ))
+                                    .foregroundStyle(segment.isActiveFile ? theme.primaryText : theme.secondaryText)
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Reveal “\(segment.name)” in Explorer Sidebar")
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if viewModel.workspaceFolderURL != nil {
+                Button {
+                    viewModel.openQuickOpen()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 9.5))
+                        Text("Quick Open")
+                            .font(.system(size: 10, weight: .medium, design: theme.isBlueprint ? .monospaced : .default))
+                        Text("⌘P")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(theme.controlBackground)
+                    .foregroundStyle(theme.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(theme.hairline, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Quick Open file by name or path (⌘P)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(theme.isBlueprint ? theme.statusBarBackground : theme.toolbarBackground.opacity(0.85))
+    }
+
+    // MARK: - Bottom Engineering Telemetry Status Bar
+
+    private var telemetryStatusBar: some View {
+        HStack(spacing: 10) {
+            telemetryHealthIndicator
+
+            telemetryDivider
+
+            Text(viewModel.documentMode == .bpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(viewModel.documentMode == .bpmn ? theme.accent : theme.secondaryText)
+
+            telemetryDivider
+
+            Text(telemetryBufferPath)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(theme.tertiaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                if viewModel.documentMode == .bpmn && viewModel.bpmnElementCount > 0 {
+                    Text("NODES:\(viewModel.bpmnElementCount)")
+                        .foregroundStyle(theme.secondaryText)
+                    telemetryDivider
+                }
+
+                if viewModel.diagramPixelSize != .zero {
+                    Text("\(Int(viewModel.diagramPixelSize.width))×\(Int(viewModel.diagramPixelSize.height))px")
+                        .foregroundStyle(theme.secondaryText)
+                    telemetryDivider
+                }
+
+                Text("\(viewModel.renderDurationMs)ms")
+                    .foregroundStyle(theme.secondaryText)
+
+                telemetryDivider
+
+                Text("\(viewModel.zoomPercent)%")
+                    .foregroundStyle(theme.secondaryText)
+
+                telemetryDivider
+
+                Text("LN \(viewModel.cursorLine):\(viewModel.cursorColumn) • \(lineCount)L • UTF-8")
+                    .foregroundStyle(theme.secondaryText)
+
+                telemetryDivider
+
+                Button {
+                    viewModel.toggleAppearanceTheme()
+                } label: {
+                    Text(theme.isBlueprint ? "UI:BLUEPRINT" : "UI:NATIVE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(theme.isBlueprint ? theme.accent.opacity(0.14) : theme.controlBackground)
+                        .foregroundStyle(theme.isBlueprint ? theme.accent : theme.secondaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+                .help("Toggle UI Theme: Blueprint CAD / Native macOS (⌥⌘T)")
+            }
+            .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(theme.statusBarBackground)
+    }
+
+    private var telemetryDivider: some View {
+        Rectangle()
+            .fill(theme.hairline)
+            .frame(width: 1, height: 11)
+    }
+
+    private var telemetryBufferPath: String {
+        if let url = viewModel.currentFileURL {
+            return viewModel.relativeWorkspacePath(for: url)
+        }
+        return "BUFFER:\(viewModel.defaultUntitledFilename.uppercased())"
+    }
+
+    @ViewBuilder
+    private var telemetryHealthIndicator: some View {
+        if viewModel.isRendering {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.accent)
+                    .frame(width: 6, height: 6)
+                Text("RENDERING")
+                    .foregroundStyle(theme.accent)
+            }
+            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        } else if viewModel.engineErrorMessage != nil {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 6, height: 6)
+                Text("ENGINE_ERR")
+                    .foregroundStyle(.red)
+            }
+            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        } else if let err = viewModel.syntaxError {
+            Button {
+                viewModel.jumpToSyntaxErrorLine()
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(theme.accentAmber)
+                        .frame(width: 6, height: 6)
+                    Text("SYNTAX_ERR L\(err.line)")
+                        .foregroundStyle(theme.accentAmber)
+                }
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+            }
+            .buttonStyle(.plain)
+            .help("Jump to syntax error at line \(err.line)")
+        } else if viewModel.documentMode == .bpmn && viewModel.isBPMNSimulationActive {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.accentNominal)
+                    .frame(width: 6, height: 6)
+                Text("SIM:LIVE")
+                    .foregroundStyle(theme.accentNominal)
+            }
+            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        } else {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.accentNominal)
+                    .frame(width: 6, height: 6)
+                Text("NOMINAL")
+                    .foregroundStyle(theme.accentNominal)
+            }
+            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        }
+    }
+
+    private var lineCount: Int {
+        max(1, viewModel.sourceCode.components(separatedBy: "\n").count)
+    }
+
+    // MARK: - Center Live Preview Pane
+
+    @ViewBuilder
+    private var previewPane: some View {
+        switch viewModel.documentMode {
+        case .plantUML:
+            DiagramPreviewWebView(
+                svgString: viewModel.displayedSVG,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                zoomFitNonce: viewModel.zoomFitNonce,
+                reloadNonce: viewModel.previewReloadNonce,
+                resolveHit: { hit in
+                    viewModel.resolveDiagramHit(hit)
+                },
+                onNavigateToLocation: { location in
+                    viewModel.navigateToDiagramSource(location)
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                },
+                onZoomToFitRequested: {
+                    viewModel.zoomToFit()
+                },
+                onResetZoomRequested: {
+                    viewModel.resetZoom()
+                },
+                onCopyJPEGRequested: {
+                    viewModel.copyJPEGToClipboard()
+                },
+                onExportJPEGRequested: {
+                    viewModel.openExportJPEGSheet()
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                }
+            )
+
+        case .bpmn:
+            BPMNPreviewWebView(
+                xmlSource: viewModel.bpmnCanvasXML,
+                importRevision: viewModel.bpmnImportRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                zoomFitNonce: viewModel.zoomFitNonce,
+                reloadNonce: viewModel.previewReloadNonce,
+                isSimulationActive: viewModel.isBPMNSimulationActive,
+                simulationToggleNonce: viewModel.bpmnSimulationToggleNonce,
+                simulationResetNonce: viewModel.bpmnSimulationResetNonce,
+                onAttachBridge: { bridge in
+                    viewModel.attachBPMNBridge(bridge)
+                },
+                onXMLChangedFromCanvas: { xml, size, elementCount in
+                    viewModel.updateCodeFromBPMNCanvas(xml, diagramSize: size, elementCount: elementCount)
+                },
+                onRendered: { size, durationMs, zoomPct, elementCount in
+                    viewModel.handleBPMNRendered(size: size, durationMs: durationMs, zoomPercent: zoomPct, elementCount: elementCount)
+                },
+                onImportError: { err in
+                    viewModel.handleBPMNImportError(err)
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onSimulationChanged: { active in
+                    viewModel.handleBPMNSimulationStateChanged(active)
+                },
+                resolveElementLine: { elementID in
+                    viewModel.resolveBPMNElementLine(elementID)
+                },
+                onNavigateToLine: { line, label in
+                    viewModel.navigateToSourceLine(line, label: label)
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                },
+                onZoomToFitRequested: {
+                    viewModel.zoomToFit()
+                },
+                onResetZoomRequested: {
+                    viewModel.resetZoom()
+                },
+                onCopyJPEGRequested: {
+                    viewModel.copyJPEGToClipboard()
+                },
+                onExportJPEGRequested: {
+                    viewModel.openExportJPEGSheet()
+                }
+            )
+        }
+    }
+
+    // MARK: - Drag and Drop
+
+    private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            guard let data = item as? Data,
+                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+
+            let isDir = ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true) || url.hasDirectoryPath
+            if isDir {
+                Task { @MainActor in
+                    viewModel.openFolder(at: url)
+                }
+                return
+            }
+
+            let ext = url.pathExtension.lowercased()
+            let supported = WorkspaceScanner.plantUMLExtensions
+                .union(WorkspaceScanner.bpmnExtensions)
+                .union(["xml", "txt", "md", "markdown"])
+            guard supported.contains(ext) else { return }
+            Task { @MainActor in
+                if viewModel.confirmDiscardIfDirty() {
+                    viewModel.openFile(at: url)
+                }
+            }
+        }
+        return true
+    }
+}
+
+// MARK: - Modern Pane Icon Toggle & Interactive Split Divider
+
+private struct ModernPaneIconToggle: View {
+    let title: String
+    let systemImage: String
+    let isOn: Bool
+    let shortcutHint: String
+    let theme: StudioThemeColors
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: isOn ? .semibold : .regular))
+                .frame(width: 28, height: 22)
+                .background(
+                    isOn
+                        ? theme.accent.opacity(0.20)
+                        : (isHovering ? Color.primary.opacity(0.06) : Color.clear)
+                )
+                .foregroundColor(isOn ? theme.accent : theme.secondaryText)
+                .clipShape(RoundedRectangle(cornerRadius: max(3, theme.cornerRadius)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .accessibilityLabel(title)
+        .help("Toggle \(title) (\(shortcutHint))")
+    }
+}
+
+private struct PaneSplitDivider: View {
+    let theme: StudioThemeColors
+    let onChanged: (CGFloat) -> Void
+    let onEnded: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(isHovering ? theme.accent.opacity(0.70) : theme.hairline)
+                .frame(width: isHovering ? 2 : 1)
+        }
+        .frame(width: 7)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    onChanged(value.translation.width)
+                }
+                .onEnded { _ in
+                    onEnded()
+                }
+        )
+    }
+}
