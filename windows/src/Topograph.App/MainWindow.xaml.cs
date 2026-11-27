@@ -1,0 +1,496 @@
+using System.ComponentModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using Topograph.App.Theme;
+using Topograph.App.ViewModels;
+using Topograph.App.Windows;
+using Topograph.Core;
+
+namespace Topograph.App;
+
+public partial class MainWindow : Window
+{
+    private readonly StudioViewModel _vm;
+    private readonly string? _initialLaunchPath;
+
+    public MainWindow(string? initialLaunchPath = null)
+    {
+        _initialLaunchPath = initialLaunchPath;
+        InitializeComponent();
+        _vm = new StudioViewModel();
+
+        WireViewModel();
+        WireControls();
+        RegisterShortcuts();
+
+        Loaded += OnLoaded;
+        Closing += OnClosing;
+        Drop += OnFileDrop;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        ApplyTheme(_vm.AppearanceTheme);
+        if (!string.IsNullOrEmpty(_initialLaunchPath))
+        {
+            if (Directory.Exists(_initialLaunchPath))
+                _vm.OpenFolder(_initialLaunchPath);
+            else if (File.Exists(_initialLaunchPath))
+                _vm.OpenFile(_initialLaunchPath);
+        }
+        SyncAllUI();
+    }
+
+    private async void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_vm.ConfirmDiscardIfDirty())
+        {
+            e.Cancel = true;
+            return;
+        }
+        await _vm.DisposeAsync();
+    }
+
+    private void WireViewModel()
+    {
+        _vm.PropertyChanged += (_, _) => Dispatcher.Invoke(SyncAllUI);
+        _vm.ActiveFileBreadcrumbs.CollectionChanged += (_, _) => Dispatcher.Invoke(RebuildBreadcrumbs);
+        _vm.JumpToLineRequested += line => Dispatcher.Invoke(() => CodeEditor.ScrollToLine(line));
+        _vm.OpenExportSheetRequested += () => Dispatcher.Invoke(() => new ExportJpegWindow(_vm) { Owner = this }.ShowDialog());
+        _vm.OpenTemplateManagerRequested += id => Dispatcher.Invoke(() => new TemplateManagerWindow(_vm, id) { Owner = this }.ShowDialog());
+        _vm.OpenQuickOpenRequested += () => Dispatcher.Invoke(() => new QuickOpenWindow(_vm) { Owner = this }.ShowDialog());
+        _vm.ThemeChanged += theme => Dispatcher.Invoke(() => ApplyTheme(theme));
+
+        _vm.CopyImageToClipboardRequested += jpegBytes => Dispatcher.Invoke(() =>
+        {
+            using var ms = new MemoryStream(jpegBytes);
+            var decoder = new JpegBitmapDecoder(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count > 0)
+            {
+                Clipboard.SetImage(decoder.Frames[0]);
+            }
+        });
+
+        _vm.ErrorAlertRequested += (title, msg) => Dispatcher.Invoke(() =>
+            MessageBox.Show(this, msg, title, MessageBoxButton.OK, MessageBoxImage.Warning));
+
+        _vm.SaveBeforeDiscardRequested += (title, msg) =>
+        {
+            var res = MessageBox.Show(this, $"{title}\n\n{msg}", "Topograph", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            return res switch
+            {
+                MessageBoxResult.Yes => true,
+                MessageBoxResult.No => false,
+                _ => null
+            };
+        };
+
+        _vm.PromptTextRequested += (title, message) =>
+        {
+            var dlg = new TextPromptDialog(title, message, _vm.AppearanceTheme) { Owner = this };
+            return dlg.ShowDialog() == true ? dlg.EnteredText : null;
+        };
+    }
+
+    private void WireControls()
+    {
+        SidebarControl.Bind(_vm);
+        InspectorControl.Bind(_vm);
+        _vm.AttachBpmnBridge(BpmnPreview);
+
+        CodeEditor.TextEdited += text => _vm.UpdateCodeFromEditor(text);
+        CodeEditor.CursorPositionChanged += (line, col) => _vm.UpdateCursorPosition(line, col);
+
+        PlantUmlPreview.ResolveHit = hit => _vm.ResolveDiagramHit(hit);
+        PlantUmlPreview.NavigateToLocationRequested += loc => _vm.NavigateToSourceLine(loc.Line, loc.DisplayLabel);
+        PlantUmlPreview.ReloadRequested += () => _vm.ReloadDiagramPreview();
+        PlantUmlPreview.ZoomToFitRequested += () => _vm.ZoomToFit();
+        PlantUmlPreview.ResetZoomRequested += () => _vm.ResetZoom();
+        PlantUmlPreview.CopyJpegRequested += () => _ = _vm.CopyJpegToClipboardAsync();
+        PlantUmlPreview.ExportJpegRequested += () => _vm.OpenExportJpegSheet();
+        PlantUmlPreview.ZoomChangedFromViewport += z => _vm.ZoomPercent = z;
+
+        BpmnPreview.XmlChangedFromCanvas += (xml, w, h, count) => _vm.UpdateCodeFromBpmnCanvas(xml, w, h, count);
+        BpmnPreview.Rendered += (w, h, ms, zp, count) => _vm.HandleBpmnRendered(w, h, ms, zp, count);
+        BpmnPreview.ImportError += err => _vm.HandleBpmnImportError(err);
+        BpmnPreview.ZoomChangedFromViewport += z => _vm.ZoomPercent = z;
+        BpmnPreview.SimulationChanged += active => _vm.HandleBpmnSimulationStateChanged(active);
+        BpmnPreview.ResolveElementLine = id => _vm.ResolveBpmnElementLine(id);
+        BpmnPreview.NavigateToLineRequested += (line, label) => _vm.NavigateToSourceLine(line, label);
+        BpmnPreview.ReloadRequested += () => _vm.ReloadDiagramPreview();
+        BpmnPreview.ZoomToFitRequested += () => _vm.ZoomToFit();
+        BpmnPreview.ResetZoomRequested += () => _vm.ResetZoom();
+        BpmnPreview.CopyJpegRequested += () => _ = _vm.CopyJpegToClipboardAsync();
+        BpmnPreview.ExportJpegRequested += () => _vm.OpenExportJpegSheet();
+    }
+
+    private void RegisterShortcuts()
+    {
+        void AddShortcut(Key key, ModifierKeys mods, Action action)
+        {
+            var cmd = new RelayCommand(action);
+            InputBindings.Add(new KeyBinding(cmd, key, mods));
+        }
+
+        AddShortcut(Key.N, ModifierKeys.Control, () => _vm.NewDocument());
+        AddShortcut(Key.N, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.CreateNewDiagramInFolder());
+        AddShortcut(Key.T, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.OpenTemplateManager());
+        AddShortcut(Key.O, ModifierKeys.Control, () => _vm.OpenDocumentPanel());
+        AddShortcut(Key.P, ModifierKeys.Control, () => _vm.OpenQuickOpen());
+        AddShortcut(Key.O, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.OpenFolderPanel());
+        AddShortcut(Key.S, ModifierKeys.Control, () => _vm.SaveDocument());
+        AddShortcut(Key.S, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.SaveDocumentAs());
+        AddShortcut(Key.S, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.SaveAllDocuments());
+        AddShortcut(Key.C, ModifierKeys.Control | ModifierKeys.Shift, () => _ = _vm.CopyJpegToClipboardAsync());
+        AddShortcut(Key.E, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.OpenExportJpegSheet());
+        AddShortcut(Key.B, ModifierKeys.Control, () => _vm.ToggleSidebarPane());
+        AddShortcut(Key.D1, ModifierKeys.Control, () => _vm.ToggleTextPane());
+        AddShortcut(Key.D2, ModifierKeys.Control, () => _vm.ToggleDiagramPane());
+        AddShortcut(Key.D3, ModifierKeys.Control, () => _vm.ToggleParamsPane());
+        AddShortcut(Key.T, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.ToggleAppearanceTheme());
+        AddShortcut(Key.L, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.LocateActiveFileInSidebar());
+        AddShortcut(Key.OemPlus, ModifierKeys.Control, () => _vm.ZoomIn());
+        AddShortcut(Key.OemMinus, ModifierKeys.Control, () => _vm.ZoomOut());
+        AddShortcut(Key.D0, ModifierKeys.Control, () => _vm.ResetZoom());
+        AddShortcut(Key.D9, ModifierKeys.Control, () => _vm.ZoomToFit());
+    }
+
+    private void ApplyTheme(StudioAppearanceTheme theme)
+    {
+        StudioThemePalette.ApplyToResources(Application.Current.Resources, theme);
+        WindowsChromeHelper.ApplyTitleBarTheme(this, theme);
+        SyncAllUI();
+    }
+
+    private void SyncAllUI()
+    {
+        Title = _vm.WindowTitle;
+        ActiveFileNameText.Text = _vm.CurrentFilePath is not null ? Path.GetFileName(_vm.CurrentFilePath) : _vm.DefaultUntitledFilename;
+        DirtyDot.Visibility = _vm.IsDirty ? Visibility.Visible : Visibility.Collapsed;
+
+        bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
+        ModeBadgeText.Text = isBpmn ? "BPMN 2.0" : "PUML";
+        ModeBadgeBorder.SetResourceReference(Border.BorderBrushProperty, isBpmn ? "AccentBrush" : "AccentNominalBrush");
+        ModeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, isBpmn ? "AccentBrush" : "AccentNominalBrush");
+
+        BpmnSimToolbarPanel.Visibility = (_vm.IsDiagramVisible && isBpmn) ? Visibility.Visible : Visibility.Collapsed;
+        SimToggleButton.Content = _vm.IsBpmnSimulationActive ? "■ Stop" : "▶ Simulate";
+        SimResetButton.Visibility = _vm.IsBpmnSimulationActive ? Visibility.Visible : Visibility.Collapsed;
+
+        ZoomToolbarPanel.Visibility = _vm.IsDiagramVisible ? Visibility.Visible : Visibility.Collapsed;
+        ZoomText.Text = $"{_vm.ZoomPercent}%";
+        BackdropCombo.SelectedIndex = (int)_vm.CanvasBackdrop;
+        QuickOpenButton.Visibility = _vm.WorkspaceFolderPath is not null ? Visibility.Visible : Visibility.Collapsed;
+
+        // Render status badge
+        if (_vm.IsRendering)
+        {
+            RenderStatusText.Text = "Rendering\u2026";
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        }
+        else if (_vm.EngineErrorMessage is { } engErr)
+        {
+            RenderStatusText.Text = engErr;
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentDangerBrush");
+        }
+        else if (_vm.SyntaxError is { } synErr)
+        {
+            RenderStatusText.Text = $"Syntax Error (Line {synErr.Line})";
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentAmberBrush");
+        }
+        else if (_vm.StatusMessage is { } transient)
+        {
+            RenderStatusText.Text = transient;
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+        }
+        else
+        {
+            var dimPart = _vm.DiagramPixelWidth > 0 ? $" ({_vm.DiagramPixelWidth}\u00D7{_vm.DiagramPixelHeight})" : string.Empty;
+            RenderStatusText.Text = $"Live \u2022 {_vm.RenderDurationMs} ms{dimPart}";
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        }
+
+        // Syntax Error Banner
+        if (_vm.SyntaxError is { } bannerErr)
+        {
+            SyntaxErrorBanner.Visibility = Visibility.Visible;
+            SyntaxErrorDetailText.Text = $"Line {bannerErr.Line}: {bannerErr.Message}";
+            ToggleErrorDiagramButton.Visibility = (!isBpmn && !string.IsNullOrEmpty(_vm.RawErrorSvg)) ? Visibility.Visible : Visibility.Collapsed;
+            ToggleErrorDiagramButton.Content = _vm.ShowRawErrorDiagram ? "Last Valid" : "Error View";
+        }
+        else
+        {
+            SyntaxErrorBanner.Visibility = Visibility.Collapsed;
+        }
+
+        // Pane Visibility & Column Widths
+        ApplyColumnVisibility();
+
+        // Update Child Controls
+        CodeEditor.UpdateState(_vm.SourceCode, _vm.ActiveDocumentIdentity, _vm.DocumentMode, _vm.AppearanceTheme, _vm.SyntaxError?.Line);
+        if (isBpmn)
+        {
+            PlantUmlPreview.Visibility = Visibility.Collapsed;
+            BpmnPreview.Visibility = Visibility.Visible;
+            BpmnPreview.UpdateState(
+                _vm.BpmnCanvasXml,
+                _vm.BpmnImportRevision,
+                _vm.ActiveDocumentIdentity,
+                _vm.ZoomPercent,
+                _vm.CanvasBackdrop,
+                _vm.ZoomFitNonce,
+                _vm.PreviewReloadNonce,
+                _vm.IsBpmnSimulationActive,
+                _vm.BpmnSimulationToggleNonce,
+                _vm.BpmnSimulationResetNonce);
+        }
+        else
+        {
+            BpmnPreview.Visibility = Visibility.Collapsed;
+            PlantUmlPreview.Visibility = Visibility.Visible;
+            PlantUmlPreview.UpdateState(_vm.DisplayedSvg, _vm.ZoomPercent, _vm.CanvasBackdrop, _vm.ZoomFitNonce, _vm.PreviewReloadNonce);
+        }
+
+        // Telemetry Bar
+        TelemetryModeText.Text = isBpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML";
+        TelemetryPathText.Text = _vm.TelemetryBufferPath;
+        TelemetryThemeText.Text = _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint ? "UI:BLUEPRINT" : "UI:NATIVE";
+        var bpmnNodes = (isBpmn && _vm.BpmnElementCount > 0) ? $"NODES:{_vm.BpmnElementCount}  |  " : string.Empty;
+        var pxDim = _vm.DiagramPixelWidth > 0 ? $"{_vm.DiagramPixelWidth}\u00D7{_vm.DiagramPixelHeight}px  |  " : string.Empty;
+        TelemetryMetricsText.Text = $"{bpmnNodes}{pxDim}{_vm.RenderDurationMs}ms  |  {_vm.ZoomPercent}%  |  LN {_vm.CursorLine}:{_vm.CursorColumn} \u2022 {_vm.LineCount}L \u2022 UTF-8";
+
+        if (_vm.IsRendering)
+        {
+            TelemetryHealthText.Text = "RENDERING";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        }
+        else if (_vm.EngineErrorMessage is not null)
+        {
+            TelemetryHealthText.Text = "ENGINE_ERR";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentDangerBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentDangerBrush");
+        }
+        else if (_vm.SyntaxError is { } tErr)
+        {
+            TelemetryHealthText.Text = $"SYNTAX_ERR L{tErr.Line}";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentAmberBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentAmberBrush");
+        }
+        else if (isBpmn && _vm.IsBpmnSimulationActive)
+        {
+            TelemetryHealthText.Text = "SIM:LIVE";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+        }
+        else
+        {
+            TelemetryHealthText.Text = "NOMINAL";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+        }
+
+        // Menu check states + toggle button highlights
+        MenuToggleSidebar.IsChecked = _vm.IsSidebarVisible;
+        MenuToggleText.IsChecked = _vm.IsTextVisible;
+        MenuToggleDiagram.IsChecked = _vm.IsDiagramVisible;
+        MenuToggleParams.IsChecked = _vm.IsInspectorVisible;
+        MenuBlueprintTheme.IsChecked = _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint;
+
+        SetToggleHighlight(PaneFilesBtn, _vm.IsSidebarVisible);
+        SetToggleHighlight(PaneTextBtn, _vm.IsTextVisible);
+        SetToggleHighlight(PaneDiagramBtn, _vm.IsDiagramVisible);
+        SetToggleHighlight(PaneParamsBtn, _vm.IsInspectorVisible);
+        SetToggleHighlight(ThemeToggleBtn, _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint);
+    }
+
+    private static void SetToggleHighlight(Button btn, bool active)
+    {
+        btn.SetResourceReference(Control.ForegroundProperty, active ? "AccentBrush" : "SecondaryTextBrush");
+        btn.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
+    }
+
+    private void ApplyColumnVisibility()
+    {
+        bool s = _vm.IsSidebarVisible;
+        bool t = _vm.IsTextVisible;
+        bool d = _vm.IsDiagramVisible;
+        bool p = _vm.IsInspectorVisible;
+
+        SidebarControl.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
+        SidebarCol.MinWidth = s ? 220 : 0;
+        SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(264)) : new GridLength(0);
+        bool showS1 = s && (t || d || p);
+        Splitter1.Visibility = showS1 ? Visibility.Visible : Visibility.Collapsed;
+        Splitter1Col.Width = showS1 ? new GridLength(5) : new GridLength(0);
+
+        EditorContainer.Visibility = t ? Visibility.Visible : Visibility.Collapsed;
+        TextCol.MinWidth = t ? 200 : 0;
+        TextCol.Width = t ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        bool showS2 = t && (d || p);
+        Splitter2.Visibility = showS2 ? Visibility.Visible : Visibility.Collapsed;
+        Splitter2Col.Width = showS2 ? new GridLength(5) : new GridLength(0);
+
+        PreviewContainer.Visibility = d ? Visibility.Visible : Visibility.Collapsed;
+        DiagramCol.MinWidth = d ? 200 : 0;
+        DiagramCol.Width = d ? new GridLength(1.25, GridUnitType.Star) : new GridLength(0);
+        bool showS3 = d && p;
+        Splitter3.Visibility = showS3 ? Visibility.Visible : Visibility.Collapsed;
+        Splitter3Col.Width = showS3 ? new GridLength(5) : new GridLength(0);
+
+        InspectorControl.Visibility = p ? Visibility.Visible : Visibility.Collapsed;
+        InspectorCol.MinWidth = p ? 240 : 0;
+        InspectorCol.Width = p ? (InspectorCol.Width.Value > 0 ? InspectorCol.Width : new GridLength(290)) : new GridLength(0);
+    }
+
+    private void RebuildBreadcrumbs()
+    {
+        BreadcrumbsHost.Items.Clear();
+        for (int i = 0; i < _vm.ActiveFileBreadcrumbs.Count; i++)
+        {
+            if (i > 0)
+            {
+                var sep = new TextBlock
+                {
+                    Text = " / ",
+                    FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                    FontSize = 10.5,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                sep.SetResourceReference(TextBlock.ForegroundProperty, "TertiaryTextBrush");
+                BreadcrumbsHost.Items.Add(sep);
+            }
+
+            var seg = _vm.ActiveFileBreadcrumbs[i];
+            var btn = new Button
+            {
+                Content = seg.Name,
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11,
+                FontWeight = seg.IsActiveFile ? FontWeights.SemiBold : FontWeights.Normal,
+                Padding = new Thickness(4, 1, 4, 1)
+            };
+            btn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            btn.SetResourceReference(Control.ForegroundProperty, seg.IsActiveFile ? "PrimaryTextBrush" : "SecondaryTextBrush");
+            btn.Click += (_, _) => _vm.FocusBreadcrumbSegment(seg);
+            BreadcrumbsHost.Items.Add(btn);
+        }
+    }
+
+    private void OnFileDrop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return;
+
+        var first = paths[0];
+        if (Directory.Exists(first))
+        {
+            _vm.OpenFolder(first);
+        }
+        else if (File.Exists(first) && _vm.ConfirmDiscardIfDirty())
+        {
+            _vm.OpenFile(first);
+        }
+    }
+
+    // Menu & Toolbar Handlers
+    private void OnTemplatesSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        TemplatesSubmenu.Items.Clear();
+        foreach (var tpl in _vm.BuiltInTemplates)
+        {
+            var mi = new MenuItem { Header = tpl.Name };
+            mi.Click += (_, _) => _vm.CreateFromTemplate(tpl);
+            TemplatesSubmenu.Items.Add(mi);
+        }
+        var customs = _vm.CustomTemplates.ToList();
+        if (customs.Count > 0)
+        {
+            TemplatesSubmenu.Items.Add(new Separator());
+            foreach (var tpl in customs)
+            {
+                var mi = new MenuItem { Header = tpl.Name };
+                mi.Click += (_, _) => _vm.CreateFromTemplate(tpl);
+                TemplatesSubmenu.Items.Add(mi);
+            }
+        }
+    }
+
+    private void OnMenuNewClick(object sender, RoutedEventArgs e) => _vm.NewDocument();
+    private void OnMenuNewBlankClick(object sender, RoutedEventArgs e) => _vm.CreateBlankDiagram();
+    private void OnMenuNewBlankBpmnClick(object sender, RoutedEventArgs e) => _vm.CreateBlankBpmnDiagram();
+    private void OnMenuNewInFolderClick(object sender, RoutedEventArgs e) => _vm.CreateNewDiagramInFolder();
+    private void OnMenuManageTemplatesClick(object sender, RoutedEventArgs e) => _vm.OpenTemplateManager();
+    private void OnMenuOpenFileClick(object sender, RoutedEventArgs e) => _vm.OpenDocumentPanel();
+    private void OnMenuQuickOpenClick(object sender, RoutedEventArgs e) => _vm.OpenQuickOpen();
+    private void OnMenuOpenFolderClick(object sender, RoutedEventArgs e) => _vm.OpenFolderPanel();
+    private void OnMenuNewFolderClick(object sender, RoutedEventArgs e) => _vm.PromptNewFolder();
+    private void OnMenuCloseFolderClick(object sender, RoutedEventArgs e) => _vm.CloseWorkspaceFolder();
+    private void OnMenuSaveClick(object sender, RoutedEventArgs e) => _vm.SaveDocument();
+    private void OnMenuSaveAsClick(object sender, RoutedEventArgs e) => _vm.SaveDocumentAs();
+    private void OnMenuSaveAllClick(object sender, RoutedEventArgs e) => _vm.SaveAllDocuments();
+    private void OnMenuCopyJpegClick(object sender, RoutedEventArgs e) => _ = _vm.CopyJpegToClipboardAsync();
+    private void OnMenuExportJpegClick(object sender, RoutedEventArgs e) => _vm.OpenExportJpegSheet();
+    private void OnMenuExportPngClick(object sender, RoutedEventArgs e) => _ = _vm.ExportPngWithDialogAsync();
+    private void OnMenuExportSvgClick(object sender, RoutedEventArgs e) => _ = _vm.ExportSvgWithDialogAsync();
+    private void OnMenuExitClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) => _vm.ToggleSidebarPane();
+    private void OnToggleTextClick(object sender, RoutedEventArgs e) => _vm.ToggleTextPane();
+    private void OnToggleDiagramClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramPane();
+    private void OnToggleParamsClick(object sender, RoutedEventArgs e) => _vm.ToggleParamsPane();
+    private void OnToggleThemeClick(object sender, RoutedEventArgs e) => _vm.ToggleAppearanceTheme();
+    private void OnLocateActiveClick(object sender, RoutedEventArgs e) => _vm.LocateActiveFileInSidebar();
+
+    private void OnZoomInClick(object sender, RoutedEventArgs e) => _vm.ZoomIn();
+    private void OnZoomOutClick(object sender, RoutedEventArgs e) => _vm.ZoomOut();
+    private void OnResetZoomClick(object sender, RoutedEventArgs e) => _vm.ResetZoom();
+    private void OnZoomFitClick(object sender, RoutedEventArgs e) => _vm.ZoomToFit();
+    private void OnToggleSimClick(object sender, RoutedEventArgs e) => _vm.ToggleBpmnSimulation();
+    private void OnResetSimClick(object sender, RoutedEventArgs e) => _vm.ResetBpmnSimulation();
+    private void OnRenderStatusClick(object sender, RoutedEventArgs e) => _vm.JumpToSyntaxErrorLine();
+    private void OnJumpToErrorClick(object sender, RoutedEventArgs e) => _vm.JumpToSyntaxErrorLine();
+    private void OnToggleErrorViewClick(object sender, RoutedEventArgs e) => _vm.ShowRawErrorDiagram = !_vm.ShowRawErrorDiagram;
+
+    private void OnBackdropChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (BackdropCombo.SelectedIndex >= 0 && BackdropCombo.SelectedIndex <= 2)
+        {
+            _vm.CanvasBackdrop = (CanvasBackdrop)BackdropCombo.SelectedIndex;
+        }
+    }
+
+    private void OnExportMoreClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        var copy = new MenuItem { Header = "Copy High-Res JPEG to Clipboard" };
+        copy.Click += (_, _) => _ = _vm.CopyJpegToClipboardAsync();
+        menu.Items.Add(copy);
+        menu.Items.Add(new Separator());
+        var jpeg = new MenuItem { Header = "Export High-Res JPEG\u2026" };
+        jpeg.Click += (_, _) => _vm.OpenExportJpegSheet();
+        menu.Items.Add(jpeg);
+        var png = new MenuItem { Header = "Export PNG (2\u00D7)\u2026" };
+        png.Click += (_, _) => _ = _vm.ExportPngWithDialogAsync();
+        menu.Items.Add(png);
+        var svg = new MenuItem { Header = "Export Vector SVG\u2026" };
+        svg.Click += (_, _) => _ = _vm.ExportSvgWithDialogAsync();
+        menu.Items.Add(svg);
+
+        menu.PlacementTarget = ExportMoreButton;
+        menu.IsOpen = true;
+    }
+
+    private void OnAboutClick(object sender, RoutedEventArgs e)
+    {
+        MessageBox.Show(
+            this,
+            "Topograph 2.0.0\nSystems & Process Drafting Workbench for PlantUML and BPMN 2.0\n\nRequires Java (OpenJDK 17+), Graphviz, and Microsoft Edge WebView2 Runtime.",
+            "About Topograph",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
+    }
+}

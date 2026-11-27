@@ -1,0 +1,1668 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using Microsoft.Win32;
+using Topograph.App.Theme;
+using Topograph.Core;
+
+namespace Topograph.App.ViewModels;
+
+public enum CanvasBackdrop
+{
+    Light,
+    Grid,
+    Dark
+}
+
+public sealed record PathBreadcrumbSegment(
+    string Id,
+    string Name,
+    string FullPath,
+    bool IsDirectory,
+    bool IsActiveFile);
+
+public interface IBpmnCanvasBridge
+{
+    Task<(string Svg, int Width, int Height)> ExportSvgAsync();
+    Task<byte[]> RasterizePngAsync(int targetWidth, int targetHeight, string? backgroundHex);
+}
+
+public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
+{
+    private sealed class PersistedSettings
+    {
+        public string? LastWorkspaceFolderPath { get; set; }
+        public List<string> LastExpandedFolderPaths { get; set; } = [];
+        public string? AppearanceTheme { get; set; }
+    }
+
+    private static readonly JsonSerializerOptions SettingsJsonOptions = new() { WriteIndented = true };
+
+    private readonly string _settingsPath;
+    private readonly PlantUmlRenderService _renderService = new();
+    private readonly TemplateStore _templateStore = new();
+    private readonly Dictionary<string, UnsavedFileBuffer> _unsavedBuffers = new(StringComparer.OrdinalIgnoreCase);
+
+    private bool _isSyncingFromEditor;
+    private bool _isSyncingFromInspector;
+    private bool _isSyncingFromBpmnCanvas;
+    private bool _bpmnSessionTextVisible;
+    private bool _bpmnSessionInspectorVisible;
+    private bool _plantUmlSessionTextVisible = true;
+    private bool _plantUmlSessionInspectorVisible = true;
+    private string? _currentSavedBaseline;
+    private Guid _untitledSessionId = Guid.NewGuid();
+    private CancellationTokenSource? _renderCts;
+    private CancellationTokenSource? _bpmnImportCts;
+    private CancellationTokenSource? _statusClearCts;
+    private CancellationTokenSource? _watchRefreshCts;
+    private FileSystemWatcher? _folderWatcher;
+    private IBpmnCanvasBridge? _bpmnBridge;
+
+    private string _sourceCode = string.Empty;
+    private DiagramParameters _params = new();
+    private string? _currentFilePath;
+    private bool _isDirty;
+    private DiagramDocumentMode _documentMode = DiagramDocumentMode.PlantUML;
+    private string _bpmnCanvasXml = string.Empty;
+    private ulong _bpmnImportRevision;
+    private bool _isBpmnSimulationActive;
+    private Guid _bpmnSimulationToggleNonce = Guid.NewGuid();
+    private Guid _bpmnSimulationResetNonce = Guid.NewGuid();
+
+    private string _lastValidSvg = string.Empty;
+    private int _lastValidSourceLineOffset;
+    private string? _rawErrorSvg;
+    private bool _showRawErrorDiagram;
+    private DiagramSyntaxError? _syntaxError;
+    private int _diagramPixelWidth;
+    private int _diagramPixelHeight;
+    private int _renderDurationMs;
+    private bool _isRendering;
+    private string? _engineErrorMessage;
+
+    private int _zoomPercent = 100;
+    private CanvasBackdrop _canvasBackdrop = CanvasBackdrop.Light;
+    private StudioAppearanceTheme _appearanceTheme = StudioAppearanceTheme.Blueprint;
+    private int _cursorLine = 1;
+    private int _cursorColumn = 1;
+    private int _bpmnElementCount;
+    private bool _isSidebarVisible = true;
+    private bool _isTextVisible = true;
+    private bool _isDiagramVisible = true;
+    private bool _isInspectorVisible = true;
+
+    private string? _workspaceFolderPath;
+    private WorkspaceScanResult? _workspaceScanResult;
+    private readonly HashSet<string> _expandedFolderPaths = new(StringComparer.OrdinalIgnoreCase);
+    private string _sidebarSearchQuery = string.Empty;
+    private bool _filterPlantUmlOnly;
+    private bool _isExporting;
+    private string? _statusMessage;
+    private Guid _zoomFitNonce = Guid.NewGuid();
+    private Guid _previewReloadNonce = Guid.NewGuid();
+    private string? _focusedTreeEntryId;
+    private string _suggestedUntitledStem = "sequence";
+
+    public ObservableCollection<FlatTreeEntry> VisibleWorkspaceEntries { get; } = [];
+    public ObservableCollection<PathBreadcrumbSegment> ActiveFileBreadcrumbs { get; } = [];
+    public ObservableCollection<DiagramTemplate> Templates { get; } = [];
+    public JpegExportOptions ExportOptions { get; } = new();
+
+    public event Action<int>? JumpToLineRequested;
+    public event Action? OpenExportSheetRequested;
+    public event Action<string?>? OpenTemplateManagerRequested;
+    public event Action? OpenQuickOpenRequested;
+    public event Action<byte[]>? CopyImageToClipboardRequested;
+    public event Action<StudioAppearanceTheme>? ThemeChanged;
+    public event Action<string, string>? ErrorAlertRequested;
+    public event Func<string, string, bool?>? SaveBeforeDiscardRequested;
+    public event Func<string, string, string?>? PromptTextRequested;
+
+    public StudioViewModel()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (string.IsNullOrEmpty(appData))
+            appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+        _settingsPath = Path.Combine(appData, "Topograph", "settings.json");
+
+        var settings = LoadSettings();
+        if (Enum.TryParse<StudioAppearanceTheme>(settings.AppearanceTheme, out var savedTheme))
+        {
+            _appearanceTheme = savedTheme;
+        }
+
+        ReloadTemplates();
+        var first = Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
+        _suggestedUntitledStem = first.Kind.SuggestedFileStem();
+        _sourceCode = first.Code;
+        _currentSavedBaseline = first.Code;
+        _params = DiagramParamsSyncEngine.Parse(first.Code);
+
+        RebuildBreadcrumbs();
+
+        if (!string.IsNullOrEmpty(settings.LastWorkspaceFolderPath) && Directory.Exists(settings.LastWorkspaceFolderPath))
+        {
+            foreach (var p in settings.LastExpandedFolderPaths)
+            {
+                _expandedFolderPaths.Add(p);
+            }
+            OpenFolder(settings.LastWorkspaceFolderPath, autoSelectFirstDiagramIfCleanUntitled: true, preserveExpanded: true);
+        }
+
+        ScheduleRender(15);
+    }
+
+    public string SourceCode => _sourceCode;
+    public DiagramParameters Params => _params;
+    public string? CurrentFilePath => _currentFilePath;
+    public bool IsDirty => _isDirty;
+    public DiagramDocumentMode DocumentMode => _documentMode;
+    public string BpmnCanvasXml => _bpmnCanvasXml;
+    public ulong BpmnImportRevision => _bpmnImportRevision;
+    public bool IsBpmnSimulationActive => _isBpmnSimulationActive;
+    public Guid BpmnSimulationToggleNonce => _bpmnSimulationToggleNonce;
+    public Guid BpmnSimulationResetNonce => _bpmnSimulationResetNonce;
+    public string DisplayedSvg => (_syntaxError is not null && _showRawErrorDiagram && !string.IsNullOrEmpty(_rawErrorSvg))
+        ? _rawErrorSvg
+        : _lastValidSvg;
+    public string? RawErrorSvg => _rawErrorSvg;
+    public bool ShowRawErrorDiagram
+    {
+        get => _showRawErrorDiagram;
+        set
+        {
+            if (SetProperty(ref _showRawErrorDiagram, value))
+                OnPropertyChanged(nameof(DisplayedSvg));
+        }
+    }
+    public DiagramSyntaxError? SyntaxError => _syntaxError;
+    public int DiagramPixelWidth => _diagramPixelWidth;
+    public int DiagramPixelHeight => _diagramPixelHeight;
+    public int RenderDurationMs => _renderDurationMs;
+    public bool IsRendering => _isRendering;
+    public string? EngineErrorMessage => _engineErrorMessage;
+    public int ZoomPercent
+    {
+        get => _zoomPercent;
+        set => SetProperty(ref _zoomPercent, Math.Clamp(value, 15, 500));
+    }
+    public CanvasBackdrop CanvasBackdrop
+    {
+        get => _canvasBackdrop;
+        set => SetProperty(ref _canvasBackdrop, value);
+    }
+    public StudioAppearanceTheme AppearanceTheme => _appearanceTheme;
+    public int CursorLine => _cursorLine;
+    public int CursorColumn => _cursorColumn;
+    public int BpmnElementCount => _bpmnElementCount;
+    public bool IsSidebarVisible => _isSidebarVisible;
+    public bool IsTextVisible => _isTextVisible;
+    public bool IsDiagramVisible => _isDiagramVisible;
+    public bool IsInspectorVisible => _isInspectorVisible;
+    public string? WorkspaceFolderPath => _workspaceFolderPath;
+    public WorkspaceScanResult? WorkspaceScanResult => _workspaceScanResult;
+    public string SidebarSearchQuery
+    {
+        get => _sidebarSearchQuery;
+        set
+        {
+            if (SetProperty(ref _sidebarSearchQuery, value))
+                RebuildVisibleTree();
+        }
+    }
+    public bool FilterPlantUmlOnly
+    {
+        get => _filterPlantUmlOnly;
+        set
+        {
+            if (SetProperty(ref _filterPlantUmlOnly, value))
+                RebuildVisibleTree();
+        }
+    }
+    public bool IsExporting => _isExporting;
+    public string? StatusMessage => _statusMessage;
+    public Guid ZoomFitNonce => _zoomFitNonce;
+    public Guid PreviewReloadNonce => _previewReloadNonce;
+    public string? FocusedTreeEntryId
+    {
+        get => _focusedTreeEntryId;
+        set => SetProperty(ref _focusedTreeEntryId, value);
+    }
+    public bool HasAnyUnsavedChanges => _isDirty || _unsavedBuffers.Count > 0;
+    public int UnsavedBufferCount => _unsavedBuffers.Count;
+    public string DefaultUntitledFilename => _documentMode == DiagramDocumentMode.Bpmn ? "Untitled.bpmn" : "Untitled.puml";
+    public string WindowTitle
+    {
+        get
+        {
+            var filename = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : DefaultUntitledFilename;
+            var dirtyMarker = _isDirty ? " \u2014 Edited" : string.Empty;
+            var ws = _workspaceFolderPath is not null ? $" \u2022 {Path.GetFileName(_workspaceFolderPath)}" : string.Empty;
+            return $"{filename}{dirtyMarker}{ws} \u2014 Topograph";
+        }
+    }
+    public string DocumentBaseName => _currentFilePath is not null
+        ? Path.GetFileNameWithoutExtension(_currentFilePath)
+        : _suggestedUntitledStem;
+    public string ActiveDocumentIdentity => _currentFilePath is not null
+        ? WorkspaceScanner.CanonicalPath(_currentFilePath)
+        : $"untitled-{_untitledSessionId}";
+    public int LineCount => Math.Max(1, _sourceCode.Split('\n').Length);
+    public string TelemetryBufferPath => _currentFilePath is not null
+        ? RelativeWorkspacePath(_currentFilePath)
+        : $"BUFFER:{DefaultUntitledFilename.ToUpperInvariant()}";
+
+    public IEnumerable<DiagramTemplate> BuiltInTemplates => Templates.Where(t => t.IsBuiltIn);
+    public IEnumerable<DiagramTemplate> CustomTemplates => Templates.Where(t => !t.IsBuiltIn);
+    public TemplateStore TemplateStore => _templateStore;
+
+    public bool HasUnsavedChanges(string canonicalPath) => _unsavedBuffers.ContainsKey(canonicalPath);
+
+    public bool DirectoryHasUnsavedChanges(FileTreeNode node) =>
+        WorkspaceScanner.ContainsDescendant(node, _unsavedBuffers.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+    public bool IsTemplateCustomized(DiagramTemplate template) =>
+        template.IsBuiltIn && _templateStore.IsBuiltInCustomized(template.Id);
+
+    public void AttachBpmnBridge(IBpmnCanvasBridge? bridge) => _bpmnBridge = bridge;
+
+    public void ReloadTemplates()
+    {
+        Templates.Clear();
+        foreach (var t in _templateStore.LoadTemplates())
+            Templates.Add(t);
+    }
+
+    public void UpdateCodeFromEditor(string newCode)
+    {
+        if (_isSyncingFromInspector || _isSyncingFromBpmnCanvas) return;
+        if (string.Equals(newCode, _sourceCode, StringComparison.Ordinal)) return;
+
+        _isSyncingFromEditor = true;
+        _sourceCode = newCode;
+        OnPropertyChanged(nameof(SourceCode));
+        OnPropertyChanged(nameof(LineCount));
+
+        if (_documentMode == DiagramDocumentMode.PlantUML)
+        {
+            _params = DiagramParamsSyncEngine.Parse(newCode);
+            OnPropertyChanged(nameof(Params));
+        }
+
+        SyncActiveBufferDirtyState();
+        _isSyncingFromEditor = false;
+
+        if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            ScheduleBpmnImportFromEditor(220);
+        }
+        else
+        {
+            ScheduleRender(120);
+        }
+    }
+
+    public void UpdateParamsFromInspector(DiagramParameters newParams)
+    {
+        if (_documentMode != DiagramDocumentMode.PlantUML || _isSyncingFromEditor) return;
+
+        _isSyncingFromInspector = true;
+        _params = newParams;
+        OnPropertyChanged(nameof(Params));
+
+        var updatedSource = DiagramParamsSyncEngine.Apply(newParams, _sourceCode);
+        if (!string.Equals(updatedSource, _sourceCode, StringComparison.Ordinal))
+        {
+            _sourceCode = updatedSource;
+            OnPropertyChanged(nameof(SourceCode));
+            OnPropertyChanged(nameof(LineCount));
+            SyncActiveBufferDirtyState();
+        }
+        _isSyncingFromInspector = false;
+
+        ScheduleRender(70);
+    }
+
+    public void ResetAllParameters() => UpdateParamsFromInspector(new DiagramParameters());
+
+    public void UpdateCodeFromBpmnCanvas(string xml, int width, int height, int elementCount)
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        if (_isBpmnSimulationActive) return;
+
+        _bpmnCanvasXml = xml;
+        if (width > 0 && height > 0)
+        {
+            _diagramPixelWidth = width;
+            _diagramPixelHeight = height;
+            OnPropertyChanged(nameof(DiagramPixelWidth));
+            OnPropertyChanged(nameof(DiagramPixelHeight));
+        }
+        if (elementCount > 0)
+        {
+            _bpmnElementCount = elementCount;
+            OnPropertyChanged(nameof(BpmnElementCount));
+        }
+
+        if (string.Equals(xml, _sourceCode, StringComparison.Ordinal)) return;
+
+        _isSyncingFromBpmnCanvas = true;
+        _sourceCode = xml;
+        OnPropertyChanged(nameof(SourceCode));
+        OnPropertyChanged(nameof(LineCount));
+        _syntaxError = null;
+        OnPropertyChanged(nameof(SyntaxError));
+        _isRendering = false;
+        OnPropertyChanged(nameof(IsRendering));
+        SyncActiveBufferDirtyState();
+        _isSyncingFromBpmnCanvas = false;
+    }
+
+    public void HandleBpmnRendered(int width, int height, int durationMs, int zoomPct, int elementCount)
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        _isRendering = false;
+        _syntaxError = null;
+        _engineErrorMessage = null;
+        _renderDurationMs = Math.Max(1, durationMs);
+        if (width > 0 && height > 0)
+        {
+            _diagramPixelWidth = width;
+            _diagramPixelHeight = height;
+        }
+        _bpmnElementCount = Math.Max(0, elementCount);
+        if (zoomPct >= 15 && zoomPct <= 500) ZoomPercent = zoomPct;
+
+        OnPropertyChanged(nameof(IsRendering));
+        OnPropertyChanged(nameof(SyntaxError));
+        OnPropertyChanged(nameof(EngineErrorMessage));
+        OnPropertyChanged(nameof(RenderDurationMs));
+        OnPropertyChanged(nameof(DiagramPixelWidth));
+        OnPropertyChanged(nameof(DiagramPixelHeight));
+        OnPropertyChanged(nameof(BpmnElementCount));
+    }
+
+    public void HandleBpmnImportError(DiagramSyntaxError err)
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        _isRendering = false;
+        _syntaxError = err;
+        OnPropertyChanged(nameof(IsRendering));
+        OnPropertyChanged(nameof(SyntaxError));
+    }
+
+    public void HandleBpmnSimulationStateChanged(bool active)
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        _isBpmnSimulationActive = active;
+        OnPropertyChanged(nameof(IsBpmnSimulationActive));
+    }
+
+    public void UpdateCursorPosition(int line, int column)
+    {
+        if (_cursorLine != line)
+        {
+            _cursorLine = Math.Max(1, line);
+            OnPropertyChanged(nameof(CursorLine));
+        }
+        if (_cursorColumn != column)
+        {
+            _cursorColumn = Math.Max(1, column);
+            OnPropertyChanged(nameof(CursorColumn));
+        }
+    }
+
+    public void NewDocument()
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        var tpl = Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
+        _suggestedUntitledStem = tpl.Kind.SuggestedFileStem();
+        LoadFreshContent(tpl.Code, null, tpl.Code, dirty: false);
+        ShowTransientStatus($"New {tpl.Name} diagram");
+    }
+
+    public void CreateFromTemplate(DiagramTemplate template)
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        _suggestedUntitledStem = template.Kind.SuggestedFileStem();
+        LoadFreshContent(template.Code, null, template.Code, dirty: false);
+        ShowTransientStatus($"New {template.Name} diagram");
+    }
+
+    public void CreateBlankDiagram()
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        _suggestedUntitledStem = "diagram";
+        LoadFreshContent(TemplateStore.BlankTemplateCode, null, TemplateStore.BlankTemplateCode, dirty: false);
+        ShowTransientStatus("New blank PlantUML diagram");
+    }
+
+    public void CreateBlankBpmnDiagram()
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        _suggestedUntitledStem = "bpmn-process";
+        LoadFreshContent(TemplateStore.BlankBpmnTemplateCode, null, TemplateStore.BlankBpmnTemplateCode, dirty: false);
+        ShowTransientStatus("New blank BPMN 2.0 diagram");
+    }
+
+    public void CreateNewDiagramInFolder(DiagramTemplate? template = null, string? targetDirectory = null)
+    {
+        var dir = targetDirectory ?? _workspaceFolderPath;
+        if (string.IsNullOrEmpty(dir))
+        {
+            OpenFolderPanel();
+            return;
+        }
+
+        var chosen = template ?? Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
+        var ext = chosen.Kind.FileExtension();
+        var defaultName = SuggestAvailableFilename(dir, chosen.Kind.SuggestedFileStem(), ext);
+        var entered = PromptTextRequested?.Invoke("New Diagram in Folder", $"Enter filename inside \"{Path.GetFileName(dir)}\" (e.g. flow.{ext}):");
+        // If UI provides prefill or returns entered name
+        if (entered is null) return;
+        var clean = entered.Trim();
+        if (clean.Length == 0) clean = defaultName;
+        if (Path.GetExtension(clean).Length == 0) clean += $".{ext}";
+
+        var destPath = Path.Combine(dir, clean);
+        if (File.Exists(destPath))
+        {
+            ErrorAlertRequested?.Invoke("File Already Exists", $"A file named \"{clean}\" already exists in this folder.");
+            return;
+        }
+
+        try
+        {
+            File.WriteAllText(destPath, chosen.Code, Encoding.UTF8);
+            RefreshWorkspaceTree(silent: true);
+            EnsureParentsExpanded(destPath);
+            OpenFile(destPath);
+            ShowTransientStatus($"Created {clean}");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("Failed to Create Diagram", ex.Message);
+        }
+    }
+
+    public void OpenDocumentPanel()
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        var dlg = new OpenFileDialog
+        {
+            Title = "Open Diagram File",
+            Filter = "All Supported Diagrams|*.puml;*.plantuml;*.iuml;*.wsd;*.pu;*.bpmn;*.bpmn2;*.xml|PlantUML Diagrams|*.puml;*.plantuml;*.iuml;*.wsd;*.pu|BPMN 2.0 Diagrams|*.bpmn;*.bpmn2;*.xml|All Files|*.*",
+            InitialDirectory = _workspaceFolderPath ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            OpenFile(dlg.FileName);
+        }
+    }
+
+    public void OpenFolderPanel()
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "Open Diagram Workspace Folder",
+            InitialDirectory = _workspaceFolderPath ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() == true && !string.IsNullOrEmpty(dlg.FolderName))
+        {
+            OpenFolder(dlg.FolderName);
+        }
+    }
+
+    public void OpenFolder(string folderPath, bool autoSelectFirstDiagramIfCleanUntitled = true, bool preserveExpanded = false)
+    {
+        if (!Directory.Exists(folderPath)) return;
+        var fullPath = Path.GetFullPath(folderPath);
+        _workspaceFolderPath = fullPath;
+        if (!preserveExpanded) _expandedFolderPaths.Clear();
+
+        var scan = WorkspaceScanner.Scan(fullPath);
+        _workspaceScanResult = scan;
+        _isSidebarVisible = true;
+        OnPropertyChanged(nameof(WorkspaceFolderPath));
+        OnPropertyChanged(nameof(WorkspaceScanResult));
+        OnPropertyChanged(nameof(IsSidebarVisible));
+        OnPropertyChanged(nameof(WindowTitle));
+
+        StartWatchingFolder(fullPath);
+        RebuildVisibleTree();
+        RebuildBreadcrumbs();
+        SaveSettings();
+
+        if (autoSelectFirstDiagramIfCleanUntitled && _currentFilePath is null && !_isDirty)
+        {
+            if (WorkspaceScanner.FirstDiagramFile(scan.RootNode) is { } firstDiagram)
+            {
+                OpenFile(firstDiagram.FullPath);
+            }
+        }
+
+        ShowTransientStatus($"Opened folder {Path.GetFileName(fullPath)} ({scan.PlantUmlFiles} diagram files)");
+    }
+
+    public void CloseWorkspaceFolder()
+    {
+        StopWatchingFolder();
+        _workspaceFolderPath = null;
+        _workspaceScanResult = null;
+        _expandedFolderPaths.Clear();
+        VisibleWorkspaceEntries.Clear();
+        OnPropertyChanged(nameof(WorkspaceFolderPath));
+        OnPropertyChanged(nameof(WorkspaceScanResult));
+        OnPropertyChanged(nameof(WindowTitle));
+        RebuildBreadcrumbs();
+        SaveSettings();
+    }
+
+    public void OpenFile(string filePath)
+    {
+        if (!File.Exists(filePath)) return;
+        var fullPath = Path.GetFullPath(filePath);
+        var canonical = WorkspaceScanner.CanonicalPath(fullPath);
+
+        if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == canonical)
+        {
+            return;
+        }
+
+        if (_unsavedBuffers.TryGetValue(canonical, out var buffered))
+        {
+            LoadFreshContent(buffered.Content, buffered.FilePath, buffered.SavedBaseline, dirty: true);
+            EnsureParentsExpanded(fullPath);
+            _focusedTreeEntryId = canonical;
+            OnPropertyChanged(nameof(FocusedTreeEntryId));
+            RebuildBreadcrumbs();
+            return;
+        }
+
+        try
+        {
+            var text = File.ReadAllText(fullPath, Encoding.UTF8);
+            LoadFreshContent(text, fullPath, text, dirty: false);
+            EnsureParentsExpanded(fullPath);
+            _focusedTreeEntryId = canonical;
+            OnPropertyChanged(nameof(FocusedTreeEntryId));
+            RebuildBreadcrumbs();
+            ShowTransientStatus($"Opened {Path.GetFileName(fullPath)}");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("Failed to Open File", ex.Message);
+        }
+    }
+
+    public void SelectTreeNode(FileTreeNode node)
+    {
+        _focusedTreeEntryId = node.Id;
+        OnPropertyChanged(nameof(FocusedTreeEntryId));
+        if (node.IsDirectory)
+        {
+            ToggleFolderExpansion(node);
+            return;
+        }
+        if (node.IsEditableText)
+        {
+            OpenFile(node.FullPath);
+        }
+    }
+
+    public void ToggleFolderExpansion(FileTreeNode node)
+    {
+        if (!node.IsDirectory) return;
+        if (!_expandedFolderPaths.Add(node.Id))
+        {
+            _expandedFolderPaths.Remove(node.Id);
+        }
+        RebuildVisibleTree();
+        SaveSettings();
+    }
+
+    public void ExpandAllFolders()
+    {
+        if (_workspaceScanResult is null) return;
+        _expandedFolderPaths.UnionWith(WorkspaceScanner.AllDirectoryPaths(_workspaceScanResult.RootNode));
+        RebuildVisibleTree();
+        SaveSettings();
+    }
+
+    public void CollapseAllFolders()
+    {
+        _expandedFolderPaths.Clear();
+        RebuildVisibleTree();
+        SaveSettings();
+    }
+
+    public void LocateActiveFileInSidebar()
+    {
+        if (_workspaceFolderPath is null || _currentFilePath is null) return;
+        if (!_isSidebarVisible)
+        {
+            _isSidebarVisible = true;
+            OnPropertyChanged(nameof(IsSidebarVisible));
+        }
+        if (_filterPlantUmlOnly)
+        {
+            _filterPlantUmlOnly = false;
+            OnPropertyChanged(nameof(FilterPlantUmlOnly));
+        }
+        EnsureParentsExpanded(_currentFilePath);
+        _focusedTreeEntryId = WorkspaceScanner.CanonicalPath(_currentFilePath);
+        OnPropertyChanged(nameof(FocusedTreeEntryId));
+    }
+
+    public void FocusBreadcrumbSegment(PathBreadcrumbSegment segment)
+    {
+        if (_workspaceFolderPath is null) return;
+        if (!_isSidebarVisible)
+        {
+            _isSidebarVisible = true;
+            OnPropertyChanged(nameof(IsSidebarVisible));
+        }
+        if (segment.IsDirectory)
+        {
+            _expandedFolderPaths.Add(segment.Id);
+            RebuildVisibleTree();
+        }
+        else if (File.Exists(segment.FullPath))
+        {
+            EnsureParentsExpanded(segment.FullPath);
+        }
+        _focusedTreeEntryId = segment.Id;
+        OnPropertyChanged(nameof(FocusedTreeEntryId));
+    }
+
+    public bool SaveDocument()
+    {
+        if (_currentFilePath is null)
+        {
+            return SaveDocumentAs();
+        }
+        return WriteDocument(_currentFilePath);
+    }
+
+    public bool SaveDocumentAs()
+    {
+        var isBpmn = _documentMode == DiagramDocumentMode.Bpmn;
+        var dlg = new SaveFileDialog
+        {
+            Title = isBpmn ? "Save BPMN 2.0 File" : "Save PlantUML File",
+            Filter = isBpmn
+                ? "BPMN 2.0 Diagram (*.bpmn)|*.bpmn|BPMN 2 XML (*.bpmn2)|*.bpmn2|XML (*.xml)|*.xml"
+                : "PlantUML Diagram (*.puml)|*.puml|PlantUML (*.plantuml)|*.plantuml|All Files|*.*",
+            DefaultExt = isBpmn ? ".bpmn" : ".puml",
+            FileName = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : $"{DocumentBaseName}.{(isBpmn ? "bpmn" : "puml")}",
+            InitialDirectory = _currentFilePath is not null
+                ? Path.GetDirectoryName(_currentFilePath)
+                : (_workspaceFolderPath ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments))
+        };
+        if (dlg.ShowDialog() != true) return false;
+        return WriteDocument(dlg.FileName);
+    }
+
+    public bool SaveAllDocuments()
+    {
+        if (_unsavedBuffers.Count == 0)
+        {
+            return _isDirty ? SaveDocument() : true;
+        }
+
+        foreach (var buf in _unsavedBuffers.Values.ToList())
+        {
+            try
+            {
+                File.WriteAllText(buf.FilePath, buf.Content, Encoding.UTF8);
+                _unsavedBuffers.Remove(buf.CanonicalPath);
+                if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == buf.CanonicalPath)
+                {
+                    _currentSavedBaseline = buf.Content;
+                    _isDirty = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorAlertRequested?.Invoke("Save All Failed", $"Failed to save {Path.GetFileName(buf.FilePath)}: {ex.Message}");
+                return false;
+            }
+        }
+
+        if (_isDirty && _currentFilePath is null)
+        {
+            if (!SaveDocumentAs()) return false;
+        }
+
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(UnsavedBufferCount));
+        OnPropertyChanged(nameof(WindowTitle));
+        RebuildVisibleTree();
+        ShowTransientStatus("All changes saved");
+        return true;
+    }
+
+    private bool WriteDocument(string path)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(fullPath, _sourceCode, Encoding.UTF8);
+
+            if (_currentFilePath is not null)
+            {
+                _unsavedBuffers.Remove(WorkspaceScanner.CanonicalPath(_currentFilePath));
+            }
+            _unsavedBuffers.Remove(WorkspaceScanner.CanonicalPath(fullPath));
+
+            _currentFilePath = fullPath;
+            _currentSavedBaseline = _sourceCode;
+            _isDirty = false;
+
+            OnPropertyChanged(nameof(CurrentFilePath));
+            OnPropertyChanged(nameof(IsDirty));
+            OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+            OnPropertyChanged(nameof(UnsavedBufferCount));
+            OnPropertyChanged(nameof(WindowTitle));
+            OnPropertyChanged(nameof(TelemetryBufferPath));
+            RebuildBreadcrumbs();
+            RefreshWorkspaceTree(silent: true);
+            ShowTransientStatus($"Saved {Path.GetFileName(fullPath)}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("Save Failed", ex.Message);
+            return false;
+        }
+    }
+
+    public bool ConfirmDiscardIfDirty()
+    {
+        if (!HasAnyUnsavedChanges) return true;
+        if (SaveBeforeDiscardRequested is null) return true;
+
+        var title = _unsavedBuffers.Count > 1
+            ? $"Save changes to {_unsavedBuffers.Count} unsaved files?"
+            : $"Save changes to \"{(CurrentFilePath is not null ? Path.GetFileName(CurrentFilePath) : DefaultUntitledFilename)}\"?";
+        var msg = "Your unsaved diagram edits will be lost if you don't save them.";
+
+        bool? choice = SaveBeforeDiscardRequested.Invoke(title, msg);
+        if (choice == true)
+        {
+            return SaveAllDocuments();
+        }
+        if (choice == false)
+        {
+            _unsavedBuffers.Clear();
+            _isDirty = false;
+            OnPropertyChanged(nameof(IsDirty));
+            OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+            OnPropertyChanged(nameof(UnsavedBufferCount));
+            OnPropertyChanged(nameof(WindowTitle));
+            return true;
+        }
+        return false;
+    }
+
+    public void PromptNewFolder()
+    {
+        if (_workspaceFolderPath is null) return;
+        var name = PromptTextRequested?.Invoke("New Folder", $"Enter folder name inside \"{Path.GetFileName(_workspaceFolderPath)}\":");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try
+        {
+            var newDir = Path.Combine(_workspaceFolderPath, name.Trim());
+            Directory.CreateDirectory(newDir);
+            _expandedFolderPaths.Add(WorkspaceScanner.CanonicalPath(newDir));
+            RefreshWorkspaceTree(silent: true);
+            ShowTransientStatus($"Created folder {name.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("Failed to Create Folder", ex.Message);
+        }
+    }
+
+    public void RefreshWorkspaceTree(bool silent)
+    {
+        if (_workspaceFolderPath is null || !Directory.Exists(_workspaceFolderPath)) return;
+        _workspaceScanResult = WorkspaceScanner.Scan(_workspaceFolderPath);
+        OnPropertyChanged(nameof(WorkspaceScanResult));
+        RebuildVisibleTree();
+        if (!silent) ShowTransientStatus("Workspace refreshed");
+    }
+
+    public string RelativeWorkspacePath(string filePath)
+    {
+        if (_workspaceFolderPath is null) return Path.GetFileName(filePath);
+        return Path.GetRelativePath(_workspaceFolderPath, filePath).Replace('\\', '/');
+    }
+
+    public string BuildIncludeDirective(string targetFilePath)
+    {
+        var baseDir = _currentFilePath is not null
+            ? Path.GetDirectoryName(_currentFilePath)
+            : _workspaceFolderPath;
+        if (!string.IsNullOrEmpty(baseDir))
+        {
+            var rel = Path.GetRelativePath(baseDir, targetFilePath).Replace('\\', '/');
+            return $"!include {rel}";
+        }
+        return $"!include {Path.GetFileName(targetFilePath)}";
+    }
+
+    // MARK: - Exports
+
+    public void OpenExportJpegSheet()
+    {
+        if (_documentMode == DiagramDocumentMode.PlantUML && _params.CanvasBackgroundColor is { } bg)
+        {
+            ExportOptions.BackgroundColorHex = bg;
+        }
+        else if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            ExportOptions.BackgroundColorHex = "#FFFFFF";
+        }
+        OpenExportSheetRequested?.Invoke();
+    }
+
+    public async Task<JpegExportResult> ExportCurrentDiagramJpegAsync(JpegExportOptions opts)
+    {
+        if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            if (_syntaxError is { } err)
+                throw PlantUmlServiceException.ExportError($"Fix BPMN XML error at line {err.Line}: {err.Message}");
+            if (_bpmnBridge is null)
+                throw PlantUmlServiceException.ExportError("Show the Diagram pane (Ctrl+2) to export this BPMN 2.0 diagram.");
+
+            var svgInfo = await _bpmnBridge.ExportSvgAsync();
+            var metrics = PlantUmlRenderService.ComputeExportMetrics(svgInfo.Width, svgInfo.Height, opts.SizingMode);
+            var pngData = await _bpmnBridge.RasterizePngAsync(metrics.PixelWidth, metrics.PixelHeight, opts.BackgroundColorHex);
+            return PlantUmlRenderService.CompositePngToJpeg(pngData, opts.Quality, opts.BackgroundColorHex, metrics.EffectiveDpi);
+        }
+
+        return await _renderService.ExportHighResJpegAsync(_sourceCode, Math.Max(1, _diagramPixelWidth), opts, EffectiveRenderDocumentPath);
+    }
+
+    public async Task<byte[]> ExportCurrentDiagramPngAsync(double scaleMultiplier = 2.0)
+    {
+        if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            if (_syntaxError is { } err)
+                throw PlantUmlServiceException.ExportError($"Fix BPMN XML error at line {err.Line}: {err.Message}");
+            if (_bpmnBridge is null)
+                throw PlantUmlServiceException.ExportError("Show the Diagram pane (Ctrl+2) to export this BPMN 2.0 diagram.");
+
+            var svgInfo = await _bpmnBridge.ExportSvgAsync();
+            var metrics = PlantUmlRenderService.ComputeExportMetrics(svgInfo.Width, svgInfo.Height, new JpegSizingMode.ScaleMultiplier(scaleMultiplier));
+            return await _bpmnBridge.RasterizePngAsync(metrics.PixelWidth, metrics.PixelHeight, null);
+        }
+
+        return await _renderService.ExportPngAsync(_sourceCode, Math.Max(1, _diagramPixelWidth), scaleMultiplier, EffectiveRenderDocumentPath);
+    }
+
+    public async Task<byte[]> ExportCurrentDiagramSvgAsync()
+    {
+        if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            if (_syntaxError is { } err)
+                throw PlantUmlServiceException.ExportError($"Fix BPMN XML error at line {err.Line}: {err.Message}");
+            if (_bpmnBridge is null)
+                throw PlantUmlServiceException.ExportError("Show the Diagram pane (Ctrl+2) to export this BPMN 2.0 diagram.");
+
+            var svgInfo = await _bpmnBridge.ExportSvgAsync();
+            return Encoding.UTF8.GetBytes(svgInfo.Svg);
+        }
+
+        return await _renderService.ExportSvgAsync(_sourceCode, EffectiveRenderDocumentPath);
+    }
+
+    public async Task CopyJpegToClipboardAsync()
+    {
+        var opts = new JpegExportOptions
+        {
+            SizingMode = ExportOptions.SizingMode,
+            Quality = ExportOptions.Quality,
+            BackgroundColorHex = (_documentMode == DiagramDocumentMode.PlantUML && _params.CanvasBackgroundColor is { } bg)
+                ? bg
+                : ExportOptions.BackgroundColorHex
+        };
+
+        _isExporting = true;
+        OnPropertyChanged(nameof(IsExporting));
+        try
+        {
+            var result = await ExportCurrentDiagramJpegAsync(opts);
+            CopyImageToClipboardRequested?.Invoke(result.JpegData);
+            ShowTransientStatus($"Copied JPEG to clipboard ({result.PixelWidth}\u00D7{result.PixelHeight} px)");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("Copy JPEG Failed", ex.Message);
+        }
+        finally
+        {
+            _isExporting = false;
+            OnPropertyChanged(nameof(IsExporting));
+        }
+    }
+
+    public async Task ExportPngWithDialogAsync()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export PNG Image",
+            Filter = "PNG Image (*.png)|*.png",
+            DefaultExt = ".png",
+            FileName = $"{DocumentBaseName}.png",
+            InitialDirectory = _currentFilePath is not null ? Path.GetDirectoryName(_currentFilePath) : _workspaceFolderPath
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        _isExporting = true;
+        OnPropertyChanged(nameof(IsExporting));
+        try
+        {
+            var bytes = await ExportCurrentDiagramPngAsync(2.0);
+            await File.WriteAllBytesAsync(dlg.FileName, bytes);
+            ShowTransientStatus($"Exported PNG to {Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("PNG Export Failed", ex.Message);
+        }
+        finally
+        {
+            _isExporting = false;
+            OnPropertyChanged(nameof(IsExporting));
+        }
+    }
+
+    public async Task ExportSvgWithDialogAsync()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export Vector SVG",
+            Filter = "Scalable Vector Graphics (*.svg)|*.svg",
+            DefaultExt = ".svg",
+            FileName = $"{DocumentBaseName}.svg",
+            InitialDirectory = _currentFilePath is not null ? Path.GetDirectoryName(_currentFilePath) : _workspaceFolderPath
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        _isExporting = true;
+        OnPropertyChanged(nameof(IsExporting));
+        try
+        {
+            var bytes = await ExportCurrentDiagramSvgAsync();
+            await File.WriteAllBytesAsync(dlg.FileName, bytes);
+            ShowTransientStatus($"Exported SVG to {Path.GetFileName(dlg.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            ErrorAlertRequested?.Invoke("SVG Export Failed", ex.Message);
+        }
+        finally
+        {
+            _isExporting = false;
+            OnPropertyChanged(nameof(IsExporting));
+        }
+    }
+
+    // MARK: - Pane, Theme, Zoom & Navigation
+
+    public void ToggleSidebarPane()
+    {
+        _isSidebarVisible = !_isSidebarVisible;
+        OnPropertyChanged(nameof(IsSidebarVisible));
+    }
+
+    public void ToggleTextPane()
+    {
+        if (_isTextVisible && !_isDiagramVisible && !_isInspectorVisible)
+        {
+            ShowTransientStatus("At least one content pane must remain visible");
+            return;
+        }
+        _isTextVisible = !_isTextVisible;
+        OnPropertyChanged(nameof(IsTextVisible));
+        if (_documentMode == DiagramDocumentMode.Bpmn) _bpmnSessionTextVisible = _isTextVisible;
+        else _plantUmlSessionTextVisible = _isTextVisible;
+    }
+
+    public void ToggleDiagramPane()
+    {
+        if (_isDiagramVisible && !_isTextVisible && !_isInspectorVisible)
+        {
+            ShowTransientStatus("At least one content pane must remain visible");
+            return;
+        }
+        _isDiagramVisible = !_isDiagramVisible;
+        OnPropertyChanged(nameof(IsDiagramVisible));
+    }
+
+    public void ToggleParamsPane()
+    {
+        if (_isInspectorVisible && !_isTextVisible && !_isDiagramVisible)
+        {
+            ShowTransientStatus("At least one content pane must remain visible");
+            return;
+        }
+        _isInspectorVisible = !_isInspectorVisible;
+        OnPropertyChanged(nameof(IsInspectorVisible));
+        if (_documentMode == DiagramDocumentMode.Bpmn) _bpmnSessionInspectorVisible = _isInspectorVisible;
+        else _plantUmlSessionInspectorVisible = _isInspectorVisible;
+    }
+
+    public void ToggleBpmnSimulation()
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        if (!_isDiagramVisible)
+        {
+            _isDiagramVisible = true;
+            OnPropertyChanged(nameof(IsDiagramVisible));
+        }
+        _isBpmnSimulationActive = !_isBpmnSimulationActive;
+        _bpmnSimulationToggleNonce = Guid.NewGuid();
+        OnPropertyChanged(nameof(IsBpmnSimulationActive));
+        OnPropertyChanged(nameof(BpmnSimulationToggleNonce));
+        ShowTransientStatus(_isBpmnSimulationActive
+            ? "Token simulation started \u2014 click Start Event to run marbles"
+            : "Token simulation stopped");
+    }
+
+    public void ResetBpmnSimulation()
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        _bpmnSimulationResetNonce = Guid.NewGuid();
+        OnPropertyChanged(nameof(BpmnSimulationResetNonce));
+        ShowTransientStatus("Token simulation reset");
+    }
+
+    public void ToggleAppearanceTheme()
+    {
+        _appearanceTheme = _appearanceTheme == StudioAppearanceTheme.Blueprint
+            ? StudioAppearanceTheme.Native
+            : StudioAppearanceTheme.Blueprint;
+        OnPropertyChanged(nameof(AppearanceTheme));
+        ThemeChanged?.Invoke(_appearanceTheme);
+        SaveSettings();
+        ShowTransientStatus(_appearanceTheme == StudioAppearanceTheme.Blueprint ? "Theme: Blueprint CAD" : "Theme: Native Windows");
+    }
+
+    public void ZoomIn() => ZoomPercent = Math.Min(400, ZoomPercent + 20);
+    public void ZoomOut() => ZoomPercent = Math.Max(25, ZoomPercent - 20);
+    public void ResetZoom() => ZoomPercent = 100;
+    public void ZoomToFit()
+    {
+        _zoomFitNonce = Guid.NewGuid();
+        OnPropertyChanged(nameof(ZoomFitNonce));
+    }
+
+    public void JumpToSyntaxErrorLine()
+    {
+        if (_syntaxError is null) return;
+        NavigateToSourceLine(_syntaxError.Line, "Syntax Error");
+    }
+
+    public DiagramSourceLocation? ResolveDiagramHit(DiagramHitContext hit) =>
+        DiagramSourceNavigator.Resolve(hit, _sourceCode, _lastValidSourceLineOffset);
+
+    public int? ResolveBpmnElementLine(string elementId) =>
+        BpmnSourceNavigator.ResolveLine(elementId, _sourceCode);
+
+    public void NavigateToSourceLine(int line, string label)
+    {
+        if (!_isTextVisible)
+        {
+            _isTextVisible = true;
+            OnPropertyChanged(nameof(IsTextVisible));
+            if (_documentMode == DiagramDocumentMode.Bpmn) _bpmnSessionTextVisible = true;
+            else _plantUmlSessionTextVisible = true;
+        }
+        JumpToLineRequested?.Invoke(line);
+        ShowTransientStatus($"Line {line}: {label}");
+    }
+
+    public void ReloadDiagramPreview()
+    {
+        _previewReloadNonce = Guid.NewGuid();
+        OnPropertyChanged(nameof(PreviewReloadNonce));
+        if (_documentMode == DiagramDocumentMode.Bpmn)
+        {
+            if (BpmnXmlValidator.Validate(_sourceCode) is { } err)
+            {
+                _syntaxError = err;
+                OnPropertyChanged(nameof(SyntaxError));
+            }
+            else
+            {
+                _syntaxError = null;
+                _isRendering = true;
+                _bpmnCanvasXml = _sourceCode;
+                _bpmnImportRevision++;
+                OnPropertyChanged(nameof(SyntaxError));
+                OnPropertyChanged(nameof(IsRendering));
+                OnPropertyChanged(nameof(BpmnCanvasXml));
+                OnPropertyChanged(nameof(BpmnImportRevision));
+            }
+        }
+        else
+        {
+            ScheduleRender(0);
+        }
+        ShowTransientStatus("Diagram reloaded");
+    }
+
+    public void OpenQuickOpen() => OpenQuickOpenRequested?.Invoke();
+    public void OpenTemplateManager(string? initialId = null) => OpenTemplateManagerRequested?.Invoke(initialId);
+
+    public void CreateNewTemplateInManager(bool fromCurrentEditor)
+    {
+        var kind = _documentMode == DiagramDocumentMode.Bpmn ? DiagramKind.Bpmn : DiagramKind.Custom;
+        var code = fromCurrentEditor
+            ? _sourceCode
+            : (_documentMode == DiagramDocumentMode.Bpmn ? TemplateStore.BlankBpmnTemplateCode : TemplateStore.BlankTemplateCode);
+        var created = _templateStore.CreateCustomTemplate(fromCurrentEditor ? $"{DocumentBaseName} Template" : "Custom Template", kind, code);
+        ReloadTemplates();
+        OpenTemplateManager(created.Id);
+    }
+
+    public void OpenInExplorer(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            var arg = File.Exists(path) ? $"/select,\"{path}\"" : $"\"{path}\"";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arg) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    public void ShowTransientStatus(string msg)
+    {
+        _statusMessage = msg;
+        OnPropertyChanged(nameof(StatusMessage));
+        _statusClearCts?.Cancel();
+        _statusClearCts = new CancellationTokenSource();
+        var token = _statusClearCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(4000, token);
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (!token.IsCancellationRequested)
+                    {
+                        _statusMessage = null;
+                        OnPropertyChanged(nameof(StatusMessage));
+                    }
+                });
+            }
+            catch { }
+        }, token);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _renderCts?.Cancel();
+        _bpmnImportCts?.Cancel();
+        _statusClearCts?.Cancel();
+        _watchRefreshCts?.Cancel();
+        StopWatchingFolder();
+        await _renderService.DisposeAsync();
+    }
+
+    // MARK: - Private Sync & Rendering
+
+    private string? EffectiveRenderDocumentPath =>
+        _currentFilePath ?? (_workspaceFolderPath is not null ? Path.Combine(_workspaceFolderPath, "Untitled.puml") : null);
+
+    private void SyncActiveBufferDirtyState()
+    {
+        bool nowDirty = !string.Equals(_sourceCode, _currentSavedBaseline, StringComparison.Ordinal);
+        _isDirty = nowDirty;
+
+        if (_currentFilePath is not null)
+        {
+            var canonical = WorkspaceScanner.CanonicalPath(_currentFilePath);
+            if (nowDirty)
+            {
+                _unsavedBuffers[canonical] = new UnsavedFileBuffer
+                {
+                    CanonicalPath = canonical,
+                    FilePath = _currentFilePath,
+                    Content = _sourceCode,
+                    SavedBaseline = _currentSavedBaseline
+                };
+            }
+            else
+            {
+                _unsavedBuffers.Remove(canonical);
+            }
+        }
+
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(UnsavedBufferCount));
+        OnPropertyChanged(nameof(WindowTitle));
+        RebuildVisibleTree();
+    }
+
+    private void ApplyPaneVisibility(DiagramDocumentMode previousMode, DiagramDocumentMode nextMode)
+    {
+        if (previousMode == DiagramDocumentMode.PlantUML)
+        {
+            _plantUmlSessionTextVisible = _isTextVisible;
+            _plantUmlSessionInspectorVisible = _isInspectorVisible;
+        }
+        else
+        {
+            _bpmnSessionTextVisible = _isTextVisible;
+            _bpmnSessionInspectorVisible = _isInspectorVisible;
+        }
+
+        if (previousMode == nextMode) return;
+
+        if (nextMode == DiagramDocumentMode.Bpmn)
+        {
+            _isTextVisible = _bpmnSessionTextVisible;
+            _isInspectorVisible = _bpmnSessionInspectorVisible;
+            if (!_isTextVisible && !_isInspectorVisible) _isDiagramVisible = true;
+        }
+        else
+        {
+            _isTextVisible = _plantUmlSessionTextVisible;
+            _isInspectorVisible = _plantUmlSessionInspectorVisible;
+            if (!_isTextVisible && !_isDiagramVisible && !_isInspectorVisible) _isTextVisible = true;
+        }
+
+        OnPropertyChanged(nameof(IsTextVisible));
+        OnPropertyChanged(nameof(IsDiagramVisible));
+        OnPropertyChanged(nameof(IsInspectorVisible));
+    }
+
+    private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty)
+    {
+        _isSyncingFromInspector = true;
+        _isSyncingFromBpmnCanvas = true;
+        _renderCts?.Cancel();
+        _bpmnImportCts?.Cancel();
+
+        if (filePath is null) _untitledSessionId = Guid.NewGuid();
+
+        var previousMode = _documentMode;
+        var detectedMode = BpmnSupport.DetectMode(filePath, code);
+        ApplyPaneVisibility(previousMode, detectedMode);
+
+        _documentMode = detectedMode;
+        _isBpmnSimulationActive = false;
+        _sourceCode = code;
+        _currentFilePath = filePath;
+        _currentSavedBaseline = savedBaseline;
+        _isDirty = dirty;
+        _syntaxError = null;
+        _rawErrorSvg = null;
+        _showRawErrorDiagram = false;
+        _engineErrorMessage = null;
+
+        OnPropertyChanged(nameof(DocumentMode));
+        OnPropertyChanged(nameof(IsBpmnSimulationActive));
+        OnPropertyChanged(nameof(SourceCode));
+        OnPropertyChanged(nameof(CurrentFilePath));
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(SyntaxError));
+        OnPropertyChanged(nameof(RawErrorSvg));
+        OnPropertyChanged(nameof(ShowRawErrorDiagram));
+        OnPropertyChanged(nameof(EngineErrorMessage));
+        OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(TelemetryBufferPath));
+        OnPropertyChanged(nameof(LineCount));
+        OnPropertyChanged(nameof(ActiveDocumentIdentity));
+        RebuildBreadcrumbs();
+
+        if (detectedMode == DiagramDocumentMode.PlantUML)
+        {
+            _bpmnElementCount = 0;
+            _params = DiagramParamsSyncEngine.Parse(code);
+            OnPropertyChanged(nameof(BpmnElementCount));
+            OnPropertyChanged(nameof(Params));
+            _isSyncingFromInspector = false;
+            _isSyncingFromBpmnCanvas = false;
+            ScheduleRender(10);
+        }
+        else
+        {
+            _params = new DiagramParameters();
+            OnPropertyChanged(nameof(Params));
+            _isSyncingFromInspector = false;
+            _isSyncingFromBpmnCanvas = false;
+            if (BpmnXmlValidator.Validate(code) is { } err)
+            {
+                _isRendering = false;
+                _syntaxError = err;
+                OnPropertyChanged(nameof(IsRendering));
+                OnPropertyChanged(nameof(SyntaxError));
+            }
+            else
+            {
+                _isRendering = true;
+                _bpmnCanvasXml = code;
+                _bpmnImportRevision++;
+                OnPropertyChanged(nameof(IsRendering));
+                OnPropertyChanged(nameof(BpmnCanvasXml));
+                OnPropertyChanged(nameof(BpmnImportRevision));
+            }
+        }
+    }
+
+    private void ScheduleRender(int debounceMs)
+    {
+        if (_documentMode != DiagramDocumentMode.PlantUML) return;
+        _renderCts?.Cancel();
+        _renderCts = new CancellationTokenSource();
+        var token = _renderCts.Token;
+        var sourceSnapshot = _sourceCode;
+        var docPathSnapshot = EffectiveRenderDocumentPath;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (debounceMs > 0) await Task.Delay(debounceMs, token);
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (!token.IsCancellationRequested)
+                    {
+                        _isRendering = true;
+                        _engineErrorMessage = null;
+                        OnPropertyChanged(nameof(IsRendering));
+                        OnPropertyChanged(nameof(EngineErrorMessage));
+                    }
+                });
+
+                var result = await _renderService.RenderSvgAsync(sourceSnapshot, docPathSnapshot, token);
+                if (token.IsCancellationRequested) return;
+
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    _isRendering = false;
+                    _renderDurationMs = result.RenderDurationMs;
+                    if (result.SyntaxError is { } err)
+                    {
+                        _syntaxError = err;
+                        _rawErrorSvg = result.SvgString;
+                    }
+                    else
+                    {
+                        _syntaxError = null;
+                        _rawErrorSvg = null;
+                        _showRawErrorDiagram = false;
+                        _lastValidSvg = result.SvgString;
+                        _lastValidSourceLineOffset = result.SourceLineOffset;
+                        _diagramPixelWidth = result.DiagramWidth;
+                        _diagramPixelHeight = result.DiagramHeight;
+                    }
+                    OnPropertyChanged(nameof(IsRendering));
+                    OnPropertyChanged(nameof(RenderDurationMs));
+                    OnPropertyChanged(nameof(SyntaxError));
+                    OnPropertyChanged(nameof(RawErrorSvg));
+                    OnPropertyChanged(nameof(ShowRawErrorDiagram));
+                    OnPropertyChanged(nameof(DisplayedSvg));
+                    OnPropertyChanged(nameof(DiagramPixelWidth));
+                    OnPropertyChanged(nameof(DiagramPixelHeight));
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (token.IsCancellationRequested) return;
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    _isRendering = false;
+                    _engineErrorMessage = ex.Message;
+                    OnPropertyChanged(nameof(IsRendering));
+                    OnPropertyChanged(nameof(EngineErrorMessage));
+                });
+            }
+        }, token);
+    }
+
+    private void ScheduleBpmnImportFromEditor(int debounceMs)
+    {
+        if (_documentMode != DiagramDocumentMode.Bpmn) return;
+        _bpmnImportCts?.Cancel();
+        _bpmnImportCts = new CancellationTokenSource();
+        var token = _bpmnImportCts.Token;
+        var xmlSnapshot = _sourceCode;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (debounceMs > 0) await Task.Delay(debounceMs, token);
+                if (token.IsCancellationRequested) return;
+                var validationErr = BpmnXmlValidator.Validate(xmlSnapshot);
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (validationErr is not null)
+                    {
+                        _isRendering = false;
+                        _syntaxError = validationErr;
+                        OnPropertyChanged(nameof(IsRendering));
+                        OnPropertyChanged(nameof(SyntaxError));
+                    }
+                    else
+                    {
+                        _syntaxError = null;
+                        _isRendering = true;
+                        _bpmnCanvasXml = xmlSnapshot;
+                        _bpmnImportRevision++;
+                        OnPropertyChanged(nameof(SyntaxError));
+                        OnPropertyChanged(nameof(IsRendering));
+                        OnPropertyChanged(nameof(BpmnCanvasXml));
+                        OnPropertyChanged(nameof(BpmnImportRevision));
+                    }
+                });
+            }
+            catch (OperationCanceledException) { }
+        }, token);
+    }
+
+    private void RebuildVisibleTree()
+    {
+        VisibleWorkspaceEntries.Clear();
+        if (_workspaceScanResult is null) return;
+        foreach (var entry in WorkspaceScanner.FlattenVisible(
+            _workspaceScanResult.RootNode,
+            _expandedFolderPaths,
+            _sidebarSearchQuery,
+            _filterPlantUmlOnly))
+        {
+            VisibleWorkspaceEntries.Add(entry);
+        }
+    }
+
+    private void RebuildBreadcrumbs()
+    {
+        ActiveFileBreadcrumbs.Clear();
+        if (_workspaceFolderPath is null)
+        {
+            var filePath = _currentFilePath ?? DefaultUntitledFilename;
+            var name = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : DefaultUntitledFilename;
+            ActiveFileBreadcrumbs.Add(new PathBreadcrumbSegment(ActiveDocumentIdentity, name, filePath, false, true));
+            return;
+        }
+
+        var rootCanonical = WorkspaceScanner.CanonicalPath(_workspaceFolderPath);
+        ActiveFileBreadcrumbs.Add(new PathBreadcrumbSegment(
+            rootCanonical,
+            Path.GetFileName(_workspaceFolderPath),
+            _workspaceFolderPath,
+            true,
+            false));
+
+        if (_currentFilePath is null)
+        {
+            ActiveFileBreadcrumbs.Add(new PathBreadcrumbSegment(
+                ActiveDocumentIdentity,
+                DefaultUntitledFilename,
+                Path.Combine(_workspaceFolderPath, DefaultUntitledFilename),
+                false,
+                true));
+            return;
+        }
+
+        var fileCanonical = WorkspaceScanner.CanonicalPath(_currentFilePath);
+        var rootPrefix = rootCanonical.EndsWith(Path.DirectorySeparatorChar) ? rootCanonical : rootCanonical + Path.DirectorySeparatorChar;
+        if (fileCanonical.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var rel = Path.GetRelativePath(_workspaceFolderPath, _currentFilePath);
+            var parts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var rolling = _workspaceFolderPath;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                bool isLast = i == parts.Length - 1;
+                rolling = Path.Combine(rolling, parts[i]);
+                ActiveFileBreadcrumbs.Add(new PathBreadcrumbSegment(
+                    WorkspaceScanner.CanonicalPath(rolling),
+                    parts[i],
+                    rolling,
+                    !isLast,
+                    isLast));
+            }
+        }
+        else
+        {
+            ActiveFileBreadcrumbs.Add(new PathBreadcrumbSegment(
+                fileCanonical,
+                Path.GetFileName(_currentFilePath),
+                _currentFilePath,
+                false,
+                true));
+        }
+    }
+
+    private void EnsureParentsExpanded(string filePath)
+    {
+        if (_workspaceFolderPath is null) return;
+        var rootCanonical = WorkspaceScanner.CanonicalPath(_workspaceFolderPath);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        bool changed = false;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            var canonical = WorkspaceScanner.CanonicalPath(dir);
+            if (canonical == rootCanonical) break;
+            if (!canonical.StartsWith(rootCanonical, StringComparison.OrdinalIgnoreCase)) break;
+            if (_expandedFolderPaths.Add(canonical)) changed = true;
+            dir = Path.GetDirectoryName(dir);
+        }
+        if (changed) RebuildVisibleTree();
+    }
+
+    private static string SuggestAvailableFilename(string directory, string stem, string ext)
+    {
+        var first = $"{stem}.{ext}";
+        if (!File.Exists(Path.Combine(directory, first))) return first;
+        for (int i = 2; i < 1000; i++)
+        {
+            var candidate = $"{stem}-{i}.{ext}";
+            if (!File.Exists(Path.Combine(directory, candidate))) return candidate;
+        }
+        return $"{stem}-{Guid.NewGuid():N}.{ext}";
+    }
+
+    private void StartWatchingFolder(string path)
+    {
+        StopWatchingFolder();
+        try
+        {
+            _folderWatcher = new FileSystemWatcher(path)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
+            };
+            FileSystemEventHandler onChanged = (_, _) => ScheduleWatcherRefresh();
+            RenamedEventHandler onRenamed = (_, _) => ScheduleWatcherRefresh();
+            _folderWatcher.Created += onChanged;
+            _folderWatcher.Deleted += onChanged;
+            _folderWatcher.Renamed += onRenamed;
+            _folderWatcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            // Ignore watcher failures on restricted paths
+        }
+    }
+
+    private void ScheduleWatcherRefresh()
+    {
+        _watchRefreshCts?.Cancel();
+        _watchRefreshCts = new CancellationTokenSource();
+        var token = _watchRefreshCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(350, token);
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (!token.IsCancellationRequested) RefreshWorkspaceTree(silent: true);
+                });
+            }
+            catch { }
+        }, token);
+    }
+
+    private void StopWatchingFolder()
+    {
+        if (_folderWatcher is not null)
+        {
+            _folderWatcher.EnableRaisingEvents = false;
+            _folderWatcher.Dispose();
+            _folderWatcher = null;
+        }
+    }
+
+    private PersistedSettings LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(_settingsPath)) return new PersistedSettings();
+            var json = File.ReadAllText(_settingsPath);
+            return JsonSerializer.Deserialize<PersistedSettings>(json, SettingsJsonOptions) ?? new PersistedSettings();
+        }
+        catch
+        {
+            return new PersistedSettings();
+        }
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(_settingsPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var settings = new PersistedSettings
+            {
+                LastWorkspaceFolderPath = _workspaceFolderPath,
+                LastExpandedFolderPaths = [.. _expandedFolderPaths],
+                AppearanceTheme = _appearanceTheme.ToString()
+            };
+            File.WriteAllText(_settingsPath, JsonSerializer.Serialize(settings, SettingsJsonOptions));
+        }
+        catch { }
+    }
+}

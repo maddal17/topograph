@@ -1,0 +1,268 @@
+<Window x:Class="Topograph.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:Topograph.App.Controls"
+        Title="Topograph"
+        Width="1440"
+        Height="880"
+        MinWidth="1100"
+        MinHeight="660"
+        AllowDrop="True"
+        Background="{DynamicResource WindowBgBrush}">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="1" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="1" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="1" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Native Menu Bar -->
+        <Menu Grid.Row="0" Background="{DynamicResource ToolbarBgBrush}" Foreground="{DynamicResource PrimaryTextBrush}" Padding="4,2">
+            <MenuItem Header="_File">
+                <MenuItem Header="_New Diagram" InputGestureText="Ctrl+N" Click="OnMenuNewClick" />
+                <MenuItem x:Name="TemplatesSubmenu" Header="New From _Template" SubmenuOpened="OnTemplatesSubmenuOpened" />
+                <MenuItem Header="New _Blank PlantUML Diagram" Click="OnMenuNewBlankClick" />
+                <MenuItem Header="New Blank _BPMN 2.0 Diagram" Click="OnMenuNewBlankBpmnClick" />
+                <MenuItem Header="New Diagram in _Folder…" InputGestureText="Ctrl+Alt+N" Click="OnMenuNewInFolderClick" />
+                <MenuItem Header="_Manage Templates…" InputGestureText="Ctrl+Shift+T" Click="OnMenuManageTemplatesClick" />
+                <Separator />
+                <MenuItem Header="_Open File…" InputGestureText="Ctrl+O" Click="OnMenuOpenFileClick" />
+                <MenuItem Header="_Quick Open…" InputGestureText="Ctrl+P" Click="OnMenuQuickOpenClick" />
+                <MenuItem Header="Open F_older…" InputGestureText="Ctrl+Shift+O" Click="OnMenuOpenFolderClick" />
+                <MenuItem Header="New Folder…" Click="OnMenuNewFolderClick" />
+                <MenuItem Header="Close Folder" Click="OnMenuCloseFolderClick" />
+                <Separator />
+                <MenuItem Header="_Save" InputGestureText="Ctrl+S" Click="OnMenuSaveClick" />
+                <MenuItem Header="Save _As…" InputGestureText="Ctrl+Shift+S" Click="OnMenuSaveAsClick" />
+                <MenuItem Header="Save A_ll" InputGestureText="Ctrl+Alt+S" Click="OnMenuSaveAllClick" />
+                <Separator />
+                <MenuItem Header="_Copy Diagram as JPEG" InputGestureText="Ctrl+Shift+C" Click="OnMenuCopyJpegClick" />
+                <MenuItem Header="Export High-Res _JPEG…" InputGestureText="Ctrl+Shift+E" Click="OnMenuExportJpegClick" />
+                <MenuItem Header="Export PNG (2×)…" Click="OnMenuExportPngClick" />
+                <MenuItem Header="Export Vector SVG…" Click="OnMenuExportSvgClick" />
+                <Separator />
+                <MenuItem Header="E_xit" InputGestureText="Alt+F4" Click="OnMenuExitClick" />
+            </MenuItem>
+
+            <MenuItem Header="_View">
+                <MenuItem x:Name="MenuToggleSidebar" Header="Toggle _Files Sidebar" InputGestureText="Ctrl+B" IsCheckable="True" Click="OnToggleSidebarClick" />
+                <MenuItem x:Name="MenuToggleText" Header="Toggle _Text Pane" InputGestureText="Ctrl+1" IsCheckable="True" Click="OnToggleTextClick" />
+                <MenuItem x:Name="MenuToggleDiagram" Header="Toggle _Diagram Pane" InputGestureText="Ctrl+2" IsCheckable="True" Click="OnToggleDiagramClick" />
+                <MenuItem x:Name="MenuToggleParams" Header="Toggle _Params Pane" InputGestureText="Ctrl+3" IsCheckable="True" Click="OnToggleParamsClick" />
+                <Separator />
+                <MenuItem x:Name="MenuBlueprintTheme" Header="_Blueprint CAD Theme" InputGestureText="Ctrl+Alt+T" IsCheckable="True" Click="OnToggleThemeClick" />
+                <MenuItem Header="_Locate Active File in Sidebar" InputGestureText="Ctrl+Shift+L" Click="OnLocateActiveClick" />
+                <Separator />
+                <MenuItem Header="Zoom _In" InputGestureText="Ctrl++" Click="OnZoomInClick" />
+                <MenuItem Header="Zoom _Out" InputGestureText="Ctrl+-" Click="OnZoomOutClick" />
+                <MenuItem Header="Actual Size (_100%)" InputGestureText="Ctrl+0" Click="OnResetZoomClick" />
+                <MenuItem Header="Zoom to _Fit" InputGestureText="Ctrl+9" Click="OnZoomFitClick" />
+            </MenuItem>
+
+            <MenuItem Header="_Help">
+                <MenuItem Header="_About Topograph" Click="OnAboutClick" />
+            </MenuItem>
+        </Menu>
+
+        <!-- Top Toolbar -->
+        <DockPanel Grid.Row="1" Background="{DynamicResource ToolbarBgBrush}" Margin="12,6">
+            <!-- Left Document Pill + Render Status -->
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="ActiveFileNameText"
+                           FontFamily="Cascadia Mono, Consolas"
+                           FontWeight="SemiBold"
+                           FontSize="12.5"
+                           Foreground="{DynamicResource PrimaryTextBrush}"
+                           VerticalAlignment="Center" />
+                <Border x:Name="ModeBadgeBorder"
+                        Margin="8,0,0,0"
+                        Padding="6,2"
+                        CornerRadius="3"
+                        BorderThickness="1"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="ModeBadgeText"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontWeight="Bold"
+                               FontSize="9.5" />
+                </Border>
+                <Ellipse x:Name="DirtyDot"
+                         Width="7"
+                         Height="7"
+                         Fill="{DynamicResource AccentAmberBrush}"
+                         Margin="7,0,0,0"
+                         VerticalAlignment="Center"
+                         Visibility="Collapsed"
+                         ToolTip="Unsaved changes (Ctrl+S)" />
+                <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="12,0" />
+                <Button x:Name="RenderStatusButton"
+                        Style="{StaticResource FlatIconButtonStyle}"
+                        Click="OnRenderStatusClick"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="RenderStatusText"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource SecondaryTextBrush}" />
+                </Button>
+            </StackPanel>
+
+            <!-- Right Controls -->
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <!-- BPMN Simulation -->
+                <StackPanel x:Name="BpmnSimToolbarPanel" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button x:Name="SimToggleButton" Style="{StaticResource BlueprintButtonStyle}" Click="OnToggleSimClick" Content="▶ Simulate" />
+                    <Button x:Name="SimResetButton" Style="{StaticResource BlueprintButtonStyle}" Margin="4,0,0,0" Click="OnResetSimClick" Content="↺" Visibility="Collapsed" ToolTip="Reset Simulation" />
+                    <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="10,0" />
+                </StackPanel>
+
+                <!-- Zoom & Backdrop -->
+                <StackPanel x:Name="ZoomToolbarPanel" Orientation="Horizontal">
+                    <Button Style="{StaticResource BlueprintButtonStyle}" Click="OnZoomOutClick" Content="−" Padding="7,3" ToolTip="Zoom Out" />
+                    <Button Style="{StaticResource BlueprintButtonStyle}" Margin="3,0" Click="OnResetZoomClick" Padding="8,3" ToolTip="Reset Zoom 100%">
+                        <TextBlock x:Name="ZoomText" Text="100%" FontFamily="Cascadia Mono, Consolas" FontSize="11" />
+                    </Button>
+                    <Button Style="{StaticResource BlueprintButtonStyle}" Click="OnZoomInClick" Content="+" Padding="7,3" ToolTip="Zoom In" />
+                    <Button Style="{StaticResource BlueprintButtonStyle}" Margin="4,0,8,0" Click="OnZoomFitClick" Content="Fit" Padding="8,3" ToolTip="Zoom to Fit" />
+
+                    <ComboBox x:Name="BackdropCombo" Width="82" SelectionChanged="OnBackdropChanged" ToolTip="Canvas Backdrop">
+                        <ComboBoxItem Content="Light" />
+                        <ComboBoxItem Content="Grid" />
+                        <ComboBoxItem Content="Dark" />
+                    </ComboBox>
+                    <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="10,0" />
+                </StackPanel>
+
+                <!-- Export -->
+                <Button Style="{StaticResource AccentButtonStyle}" Click="OnMenuExportJpegClick" Content="Export JPEG…" />
+                <Button x:Name="ExportMoreButton" Style="{StaticResource BlueprintButtonStyle}" Margin="3,0,0,0" Padding="6,4" Click="OnExportMoreClick" Content="▾" ToolTip="More Export Formats" />
+
+                <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="10,0" />
+
+                <!-- 4-Pane + Theme Toggles -->
+                <Border Background="{DynamicResource ControlBgBrush}"
+                        BorderBrush="{DynamicResource HairlineBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="2">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="PaneFilesBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleSidebarClick" Content="Files" FontSize="11" ToolTip="Toggle Files Sidebar (Ctrl+B)" />
+                        <Button x:Name="PaneTextBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleTextClick" Content="Code" FontSize="11" ToolTip="Toggle Code Editor (Ctrl+1)" />
+                        <Button x:Name="PaneDiagramBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleDiagramClick" Content="Diagram" FontSize="11" ToolTip="Toggle Diagram Preview (Ctrl+2)" />
+                        <Button x:Name="PaneParamsBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleParamsClick" Content="Params" FontSize="11" ToolTip="Toggle Parameters Inspector (Ctrl+3)" />
+                        <Border Width="1" Height="14" Background="{DynamicResource HairlineBrush}" Margin="3,0" />
+                        <Button x:Name="ThemeToggleBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleThemeClick" Content="CAD" FontSize="11" ToolTip="Toggle Blueprint CAD / Native Theme (Ctrl+Alt+T)" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="2" Background="{DynamicResource HairlineBrush}" />
+
+        <!-- Breadcrumb Navigation Bar -->
+        <Border Grid.Row="3" Background="{DynamicResource StatusBarBgBrush}" Height="26" Padding="12,0">
+            <DockPanel>
+                <Button x:Name="QuickOpenButton"
+                        DockPanel.Dock="Right"
+                        Style="{StaticResource BlueprintButtonStyle}"
+                        Padding="8,1"
+                        VerticalAlignment="Center"
+                        Click="OnMenuQuickOpenClick"
+                        ToolTip="Quick Open file (Ctrl+P)">
+                    <TextBlock Text="Quick Open  Ctrl+P" FontFamily="Cascadia Mono, Consolas" FontSize="10" />
+                </Button>
+                <ItemsControl x:Name="BreadcrumbsHost" VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </DockPanel>
+        </Border>
+
+        <Border Grid.Row="4" Background="{DynamicResource HairlineBrush}" />
+
+        <!-- 4-Pane Workspace Grid -->
+        <Grid x:Name="WorkspaceGrid" Grid.Row="5">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarCol" Width="264" MinWidth="220" />
+                <ColumnDefinition x:Name="Splitter1Col" Width="5" />
+                <ColumnDefinition x:Name="TextCol" Width="1*" MinWidth="200" />
+                <ColumnDefinition x:Name="Splitter2Col" Width="5" />
+                <ColumnDefinition x:Name="DiagramCol" Width="1.25*" MinWidth="200" />
+                <ColumnDefinition x:Name="Splitter3Col" Width="5" />
+                <ColumnDefinition x:Name="InspectorCol" Width="290" MinWidth="240" />
+            </Grid.ColumnDefinitions>
+
+            <controls:FolderSidebarControl x:Name="SidebarControl" Grid.Column="0" />
+
+            <GridSplitter x:Name="Splitter1" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <!-- Editor Pane with Error Banner -->
+            <Grid x:Name="EditorContainer" Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border x:Name="SyntaxErrorBanner"
+                        Grid.Row="0"
+                        Visibility="Collapsed"
+                        Background="#28F59E0B"
+                        BorderBrush="{DynamicResource AccentAmberBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="10,6">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource BlueprintButtonStyle}" Click="OnJumpToErrorClick" Content="Jump" Padding="8,2" />
+                            <Button x:Name="ToggleErrorDiagramButton" Style="{StaticResource BlueprintButtonStyle}" Margin="6,0,0,0" Click="OnToggleErrorViewClick" Content="Error View" Padding="8,2" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock x:Name="SyntaxErrorDetailText" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AccentAmberBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="Showing last valid diagram while you edit" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <controls:CodeEditorControl x:Name="CodeEditor" Grid.Row="1" />
+            </Grid>
+
+            <GridSplitter x:Name="Splitter2" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <!-- Diagram / BPMN Preview Host -->
+            <Grid x:Name="PreviewContainer" Grid.Column="4">
+                <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
+                <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
+            </Grid>
+
+            <GridSplitter x:Name="Splitter3" Grid.Column="5" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+
+            <controls:InspectorPanelControl x:Name="InspectorControl" Grid.Column="6" />
+        </Grid>
+
+        <Border Grid.Row="6" Background="{DynamicResource HairlineBrush}" />
+
+        <!-- Bottom Blueprint Telemetry Bar -->
+        <Border Grid.Row="7" Background="{DynamicResource StatusBarBgBrush}" Height="24" Padding="12,0">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="TelemetryDot" Width="6" Height="6" Fill="{DynamicResource AccentNominalBrush}" Margin="0,0,6,0" />
+                    <TextBlock x:Name="TelemetryHealthText" Text="NOMINAL" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource AccentNominalBrush}" />
+                    <TextBlock Text="  |  " FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource HairlineBrush}" />
+                    <TextBlock x:Name="TelemetryModeText" Text="MODE:PLANTUML" FontFamily="Cascadia Mono, Consolas" FontWeight="SemiBold" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" />
+                    <TextBlock Text="  |  " FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource HairlineBrush}" />
+                    <TextBlock x:Name="TelemetryPathText" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource TertiaryTextBrush}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock x:Name="TelemetryMetricsText" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,10,0" />
+                    <Button Style="{StaticResource FlatIconButtonStyle}" Padding="6,1" Click="OnToggleThemeClick">
+                        <TextBlock x:Name="TelemetryThemeText" Text="UI:BLUEPRINT" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
+                    </Button>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

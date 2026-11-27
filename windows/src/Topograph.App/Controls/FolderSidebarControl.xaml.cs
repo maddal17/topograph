@@ -1,0 +1,282 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Topograph.App.ViewModels;
+using Topograph.Core;
+
+namespace Topograph.App.Controls;
+
+public partial class FolderSidebarControl : UserControl
+{
+    private StudioViewModel? _vm;
+    private bool _isUpdatingSelection;
+
+    public FolderSidebarControl()
+    {
+        InitializeComponent();
+    }
+
+    public void Bind(StudioViewModel viewModel)
+    {
+        _vm = viewModel;
+        _vm.VisibleWorkspaceEntries.CollectionChanged += (_, _) => RebuildRows();
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(StudioViewModel.WorkspaceFolderPath)
+                or nameof(StudioViewModel.WorkspaceScanResult)
+                or nameof(StudioViewModel.HasAnyUnsavedChanges)
+                or nameof(StudioViewModel.UnsavedBufferCount)
+                or nameof(StudioViewModel.FocusedTreeEntryId)
+                or nameof(StudioViewModel.FilterPlantUmlOnly))
+            {
+                RefreshHeaderAndRows();
+            }
+        };
+        RefreshHeaderAndRows();
+    }
+
+    private void RefreshHeaderAndRows()
+    {
+        if (_vm is null) return;
+
+        bool hasFolder = _vm.WorkspaceFolderPath is not null;
+        WorkspacePanel.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
+        EmptyStatePanel.Visibility = hasFolder ? Visibility.Collapsed : Visibility.Visible;
+
+        SaveButton.IsEnabled = _vm.HasAnyUnsavedChanges;
+        SaveButtonLabel.Text = _vm.UnsavedBufferCount > 1 ? $"Save All ({_vm.UnsavedBufferCount})" : "Save";
+
+        if (hasFolder && _vm.WorkspaceFolderPath is { } wsPath)
+        {
+            WorkspaceNameText.Text = Path.GetFileName(wsPath);
+            if (_vm.WorkspaceScanResult is { } scan)
+            {
+                FooterStatsText.Text = $"{scan.PlantUmlFiles} diagrams • {scan.TotalFiles} files";
+            }
+        }
+        FilterDiagramsToggle.IsChecked = _vm.FilterPlantUmlOnly;
+        RebuildRows();
+    }
+
+    private void RebuildRows()
+    {
+        if (_vm is null) return;
+        _isUpdatingSelection = true;
+        TreeListBox.Items.Clear();
+
+        foreach (var entry in _vm.VisibleWorkspaceEntries)
+        {
+            var item = CreateRowItem(entry);
+            TreeListBox.Items.Add(item);
+            if (_vm.FocusedTreeEntryId == entry.Id)
+            {
+                TreeListBox.SelectedItem = item;
+                TreeListBox.ScrollIntoView(item);
+            }
+        }
+        _isUpdatingSelection = false;
+    }
+
+    private ListBoxItem CreateRowItem(FlatTreeEntry entry)
+    {
+        var panel = new DockPanel
+        {
+            Margin = new Thickness(8 + entry.Depth * 14, 2, 8, 2)
+        };
+
+        var node = entry.Node;
+        bool isDirty = _vm is not null && (node.IsDirectory
+            ? _vm.DirectoryHasUnsavedChanges(node)
+            : _vm.HasUnsavedChanges(node.Id));
+
+        if (isDirty)
+        {
+            var dot = new Border
+            {
+                Width = 7,
+                Height = 7,
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dot.SetResourceReference(Border.BackgroundProperty, "AccentAmberBrush");
+            DockPanel.SetDock(dot, Dock.Right);
+            panel.Children.Add(dot);
+        }
+
+        string badge = node.Kind switch
+        {
+            WorkspaceFileKind.Directory => entry.IsExpanded ? "▾ 📁" : "▸ 📁",
+            WorkspaceFileKind.PlantUML => "◈",
+            WorkspaceFileKind.Bpmn => "⬡",
+            WorkspaceFileKind.TextDocument => "▤",
+            _ => "·"
+        };
+
+        var iconText = new TextBlock
+        {
+            Text = badge,
+            FontFamily = new FontFamily("Segoe UI Symbol, Cascadia Mono"),
+            FontSize = 11.5,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        iconText.SetResourceReference(TextBlock.ForegroundProperty, node.IsPlantUmlFile
+            ? "AccentBrush"
+            : (node.IsBpmnFile ? "AccentAmberBrush" : "SecondaryTextBrush"));
+        DockPanel.SetDock(iconText, Dock.Left);
+        panel.Children.Add(iconText);
+
+        var nameText = new TextBlock
+        {
+            Text = node.Name,
+            FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        nameText.SetResourceReference(TextBlock.ForegroundProperty, node.IsEditableText || node.IsDirectory
+            ? "PrimaryTextBrush"
+            : "TertiaryTextBrush");
+        panel.Children.Add(nameText);
+
+        var lbi = new ListBoxItem
+        {
+            Content = panel,
+            Tag = entry,
+            ContextMenu = BuildContextMenu(node)
+        };
+        return lbi;
+    }
+
+    private ContextMenu BuildContextMenu(FileTreeNode node)
+    {
+        var menu = new ContextMenu();
+        if (node.IsDirectory)
+        {
+            var newHere = new MenuItem { Header = "New Diagram Here…" };
+            newHere.Click += (_, _) => _vm?.CreateNewDiagramInFolder(targetDirectory: node.FullPath);
+            menu.Items.Add(newHere);
+        }
+        else if (node.IsPlantUmlFile)
+        {
+            var copyInc = new MenuItem { Header = "Copy !include Directive" };
+            copyInc.Click += (_, _) =>
+            {
+                if (_vm is null) return;
+                var inc = _vm.BuildIncludeDirective(node.FullPath);
+                Clipboard.SetText(inc);
+                _vm.ShowTransientStatus($"Copied: {inc}");
+            };
+            menu.Items.Add(copyInc);
+        }
+
+        var reveal = new MenuItem { Header = "Reveal in Explorer" };
+        reveal.Click += (_, _) => _vm?.OpenInExplorer(node.FullPath);
+        menu.Items.Add(reveal);
+        return menu;
+    }
+
+    private void OnNewMenuButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var menu = new ContextMenu();
+
+        foreach (var tpl in _vm.BuiltInTemplates)
+        {
+            var item = new MenuItem { Header = tpl.Name };
+            item.Click += (_, _) => _vm.CreateFromTemplate(tpl);
+            menu.Items.Add(item);
+        }
+
+        var customs = _vm.CustomTemplates.ToList();
+        if (customs.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+            foreach (var tpl in customs)
+            {
+                var item = new MenuItem { Header = tpl.Name };
+                item.Click += (_, _) => _vm.CreateFromTemplate(tpl);
+                menu.Items.Add(item);
+            }
+        }
+
+        menu.Items.Add(new Separator());
+        var blankPuml = new MenuItem { Header = "Blank PlantUML Diagram" };
+        blankPuml.Click += (_, _) => _vm.CreateBlankDiagram();
+        menu.Items.Add(blankPuml);
+
+        var blankBpmn = new MenuItem { Header = "Blank BPMN 2.0 Diagram" };
+        blankBpmn.Click += (_, _) => _vm.CreateBlankBpmnDiagram();
+        menu.Items.Add(blankBpmn);
+
+        if (_vm.WorkspaceFolderPath is not null)
+        {
+            var inFolder = new MenuItem { Header = "New Diagram in Folder…" };
+            inFolder.Click += (_, _) => _vm.CreateNewDiagramInFolder();
+            menu.Items.Add(inFolder);
+        }
+
+        menu.Items.Add(new Separator());
+        var saveCurTpl = new MenuItem { Header = "Save Current as Template…" };
+        saveCurTpl.Click += (_, _) => _vm.CreateNewTemplateInManager(fromCurrentEditor: true);
+        menu.Items.Add(saveCurTpl);
+
+        var manage = new MenuItem { Header = "Manage Templates…" };
+        manage.Click += (_, _) => _vm.OpenTemplateManager();
+        menu.Items.Add(manage);
+
+        menu.PlacementTarget = NewMenuButton;
+        menu.IsOpen = true;
+    }
+
+    private void OnOpenFolderClick(object sender, RoutedEventArgs e) => _vm?.OpenFolderPanel();
+
+    private void OnSaveClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (_vm.UnsavedBufferCount > 1) _vm.SaveAllDocuments();
+        else _vm.SaveDocument();
+    }
+
+    private void OnExpandAllClick(object sender, RoutedEventArgs e) => _vm?.ExpandAllFolders();
+    private void OnCollapseAllClick(object sender, RoutedEventArgs e) => _vm?.CollapseAllFolders();
+    private void OnRefreshClick(object sender, RoutedEventArgs e) => _vm?.RefreshWorkspaceTree(silent: false);
+
+    private void OnFilterDiagramsToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.FilterPlantUmlOnly = FilterDiagramsToggle.IsChecked == true;
+    }
+
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_vm is not null) _vm.SidebarSearchQuery = SearchBox.Text;
+    }
+
+    private void OnTreeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isUpdatingSelection || _vm is null) return;
+        if (TreeListBox.SelectedItem is ListBoxItem lbi && lbi.Tag is FlatTreeEntry entry)
+        {
+            if (!entry.Node.IsDirectory && entry.Node.IsEditableText)
+            {
+                _vm.SelectTreeNode(entry.Node);
+            }
+            else
+            {
+                _vm.FocusedTreeEntryId = entry.Id;
+            }
+        }
+    }
+
+    private void OnTreeDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_vm is null) return;
+        if (TreeListBox.SelectedItem is ListBoxItem lbi && lbi.Tag is FlatTreeEntry entry)
+        {
+            _vm.SelectTreeNode(entry.Node);
+        }
+    }
+}
