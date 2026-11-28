@@ -83,16 +83,47 @@
     color: rgba(203, 213, 225, 0.82);
     background: rgba(15, 23, 42, 0.72);
   }
+  .topograph-call-drilldown {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    margin-left: -22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 5px;
+    background-color: #0284c7;
+    color: #ffffff;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+    transition: transform 0.12s ease, background-color 0.12s ease;
+  }
+  .topograph-call-drilldown:hover {
+    background-color: #0369a1;
+    transform: scale(1.08);
+  }
+  body.backdrop-dark .topograph-call-drilldown {
+    background-color: #0ea5e9;
+    color: #082f49;
+    border-color: rgba(186, 230, 253, 0.45);
+  }
+  body.backdrop-dark .topograph-call-drilldown:hover {
+    background-color: #38bdf8;
+  }
+  .bjs-container.simulation .topograph-call-drilldown {
+    display: none !important;
+  }
 </style>
 </head>
 <body class="bio-theme-parent backdrop-light">
   <div id="canvas"></div>
-  <div id="hint">Drag from palette to model • Toggle Token Simulation (top-left) to run marbles • Right-click for Go to XML</div>
+  <div id="hint">Drag from palette to model • Double-click Call Activity to drill down • Toggle Token Simulation (top-left) • Right-click for options</div>
   <script src="bpmn-modeler-bundle.min.js"></script>
   <script>
     const canvasHost = document.getElementById('canvas');
     const hintEl = document.getElementById('hint');
-    const MODELING_HINT = 'Drag from palette to model • Toggle Token Simulation (top-left) to run marbles • Right-click for Go to XML';
+    const MODELING_HINT = 'Drag from palette to model • Double-click Call Activity to drill down • Toggle Token Simulation (top-left) • Right-click for options';
     const SIMULATION_HINT = 'Simulation active: Click Start Event play icon to launch marbles • Click gateways to switch paths';
 
     const modeler = new BpmnJS({
@@ -166,6 +197,106 @@
       return { line, message: msg };
     }
 
+    function getCallActivityInfo(element) {
+      if (!element) return null;
+      const shape = element.labelTarget || element;
+      const bo = shape && shape.businessObject;
+      if (!bo || bo.$type !== 'bpmn:CallActivity') return null;
+
+      let raw = bo.calledElement;
+      if ((!raw || typeof raw !== 'string') && typeof bo.get === 'function') {
+        raw = bo.get('calledElement');
+      }
+      if ((!raw || typeof raw !== 'string') && bo.$attrs) {
+        raw = bo.$attrs.calledElement || bo.$attrs['bpmn:calledElement'];
+      }
+      const calledElement = typeof raw === 'string' ? raw.trim() : '';
+      if (!calledElement) return null;
+
+      return {
+        elementId: shape.id || '',
+        elementName: typeof bo.name === 'string' ? bo.name.trim() : '',
+        calledElement
+      };
+    }
+
+    function refreshCallActivityDrilldowns() {
+      let overlays;
+      let registry;
+      try {
+        overlays = modeler.get('overlays');
+        registry = modeler.get('elementRegistry');
+      } catch (_) {
+        return;
+      }
+      if (!overlays || !registry) return;
+
+      overlays.remove({ type: 'topograph-call-drilldown' });
+
+      for (const el of registry.getAll()) {
+        if (!el || el.labelTarget) continue;
+        const info = getCallActivityInfo(el);
+        if (!info) continue;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'topograph-call-drilldown';
+        btn.setAttribute('data-element-id', info.elementId);
+        btn.setAttribute('data-called-element', info.calledElement);
+        btn.title = `Open called process: ${info.calledElement} (Double-click)`;
+        btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11L11 5"/><path d="M6 5h5v5"/></svg>';
+
+        btn.addEventListener('mousedown', (ev) => {
+          ev.stopPropagation();
+        });
+        btn.addEventListener('dblclick', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          if (isSimulationActive) return;
+          postToHost('bpmnOpenCalledProcess', info);
+        });
+
+        overlays.add(el, 'topograph-call-drilldown', {
+          position: { bottom: -7, right: -8 },
+          html: btn
+        });
+      }
+    }
+
+    modeler.on('elements.changed', () => {
+      try {
+        refreshCallActivityDrilldowns();
+      } catch (_) {}
+    });
+
+    try {
+      const eventBus = modeler.get('eventBus');
+      if (eventBus) {
+        eventBus.on('element.dblclick', 2000, (event) => {
+          if (isSimulationActive) return;
+          const info = getCallActivityInfo(event && event.element);
+          if (!info) return;
+
+          try {
+            const directEditing = modeler.get('directEditing', false);
+            if (directEditing && typeof directEditing.isActive === 'function' && directEditing.isActive()) {
+              directEditing.cancel();
+            }
+          } catch (_) {}
+
+          if (event && typeof event.stopPropagation === 'function') {
+            event.stopPropagation();
+          }
+          postToHost('bpmnOpenCalledProcess', info);
+          return false;
+        });
+      }
+    } catch (_) {}
+
     modeler.on('tokenSimulation.toggleMode', (event) => {
       isSimulationActive = !!(event && event.active);
       if (hintEl) {
@@ -225,6 +356,7 @@
           await modeler.importXML(xml);
           lastSyncedXML = xml;
           activeDocKey = docKey;
+          refreshCallActivityDrilldowns();
 
           if (savedViewbox && savedViewbox.width > 0 && savedViewbox.height > 0) {
             canvas.viewbox({
@@ -325,8 +457,18 @@
       e.stopPropagation();
       const el = e.target && e.target.closest ? e.target.closest('[data-element-id]') : null;
       const elementId = el ? (el.getAttribute('data-element-id') || '') : '';
+      let callInfo = null;
+      if (elementId) {
+        try {
+          const shape = modeler.get('elementRegistry').get(elementId);
+          callInfo = getCallActivityInfo(shape);
+        } catch (_) {}
+      }
       postToSwift('bpmnContextMenuRequested', {
         elementId,
+        calledElement: callInfo ? callInfo.calledElement : '',
+        elementName: callInfo ? callInfo.elementName : '',
+        isSimulationActive,
         clientX: e.clientX,
         clientY: e.clientY
       });
@@ -464,6 +606,27 @@
         logEntries,
         tokenEls
       });
+    };
+
+    window.bpmnTestInspectCallActivities = function() {
+      const registry = modeler.get('elementRegistry');
+      const items = [];
+      for (const el of registry.getAll()) {
+        if (!el || el.labelTarget) continue;
+        const info = getCallActivityInfo(el);
+        if (info) items.push(info);
+      }
+      const overlayCount = document.querySelectorAll('.topograph-call-drilldown').length;
+      return JSON.stringify({ overlayCount, callActivities: items });
+    };
+
+    window.bpmnTestTriggerCallActivity = function(elementId) {
+      const registry = modeler.get('elementRegistry');
+      const eventBus = modeler.get('eventBus');
+      const element = registry.get(elementId);
+      if (!element) return false;
+      eventBus.fire('element.dblclick', { element });
+      return true;
     };
 
     window.bpmnInspectState = function() {

@@ -208,6 +208,51 @@ public class TopographCoreTests
         var line = BpmnSourceNavigator.ResolveLine("Activity_ReviewOrder", bpmnProc);
         Assert.NotNull(line);
         Assert.True(line > 5);
+
+        // Process indexer & cross-file resolution
+        var commentXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+          <!-- <bpmn:process id="CommentedOut" name="Ignored" /> -->
+          <bpmn:process id="Process_OrderApproval" name="Order &amp; Pay" isExecutable="false" />
+        </bpmn:definitions>
+        """;
+        var extracted = BpmnProcessIndexer.ExtractProcesses(commentXml);
+        Assert.Single(extracted);
+        Assert.Equal("Process_OrderApproval", extracted[0].Id);
+        Assert.Equal("Order & Pay", extracted[0].Name);
+
+        var idxRoot = Path.Combine(Path.GetTempPath(), $"TopographBpmnIndex-{Guid.NewGuid()}");
+        var subDir = Path.Combine(idxRoot, "sub");
+        Directory.CreateDirectory(subDir);
+        try
+        {
+            var parentFile = Path.Combine(idxRoot, "parent.bpmn");
+            var childFile = Path.Combine(subDir, "child.bpmn");
+            File.WriteAllText(parentFile, commentXml);
+            File.WriteAllText(childFile, TemplateStore.BlankBpmnTemplateCode.Replace("id=\"Process_1\"", "id=\"Process_ChildSubflow\""));
+
+            var scan = WorkspaceScanner.Scan(idxRoot);
+            Assert.NotNull(scan.BpmnProcessIndex);
+            var resolved = BpmnProcessIndexer.Resolve("Process_ChildSubflow", scan.BpmnProcessIndex);
+            Assert.NotNull(resolved);
+            Assert.Equal(WorkspaceScanner.CanonicalPath(childFile), resolved!.CanonicalPath);
+
+            var tieBucket = new Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>
+            {
+                ["Dup_Proc"] =
+                [
+                    new BpmnProcessIndexEntry("Dup_Proc", null, parentFile, WorkspaceScanner.CanonicalPath(parentFile)),
+                    new BpmnProcessIndexEntry("Dup_Proc", null, Path.Combine(subDir, "local.bpmn"), WorkspaceScanner.CanonicalPath(Path.Combine(subDir, "local.bpmn")))
+                ]
+            };
+            var localHit = BpmnProcessIndexer.Resolve("Dup_Proc", tieBucket, subDir);
+            Assert.Equal("local.bpmn", Path.GetFileName(localHit?.FilePath));
+        }
+        finally
+        {
+            Directory.Delete(idxRoot, recursive: true);
+        }
     }
 
     [Fact]

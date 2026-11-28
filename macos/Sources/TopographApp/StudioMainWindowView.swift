@@ -516,9 +516,12 @@ struct StudioMainWindowView: View {
                 .buttonStyle(.plain)
                 .help("Open code editor and jump to line \(err.line)")
             } else if let transient = viewModel.statusMessage {
-                Label(transient, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
+                Label(
+                    transient,
+                    systemImage: viewModel.statusIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(viewModel.statusIsWarning ? theme.accentAmber : .green)
             } else {
                 HStack(spacing: 6) {
                     Circle()
@@ -593,6 +596,61 @@ struct StudioMainWindowView: View {
 
     private var breadcrumbBar: some View {
         HStack(spacing: 6) {
+            if viewModel.canNavigateBack || viewModel.canNavigateForward {
+                HStack(spacing: 4) {
+                    if let backEntry = viewModel.navigationBackEntry {
+                        Button {
+                            viewModel.navigateBack()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(backEntry.displayName)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 170, alignment: .leading)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(theme.accent.opacity(0.16))
+                            .foregroundStyle(theme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                    .stroke(theme.accent.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(viewModel.navigationBackTooltip)
+                    }
+
+                    if let forwardEntry = viewModel.navigationForwardEntry {
+                        Button {
+                            viewModel.navigateForward()
+                        } label: {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(theme.controlBackground)
+                                .foregroundStyle(theme.secondaryText)
+                                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                        .stroke(theme.hairline, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Forward to \(forwardEntry.fileName) (⌘])")
+                    }
+                }
+
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(width: 1, height: 12)
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(viewModel.activeFileBreadcrumbs.enumerated()), id: \.element.id) { idx, segment in
@@ -852,57 +910,114 @@ struct StudioMainWindowView: View {
             )
 
         case .bpmn:
-            BPMNPreviewWebView(
-                xmlSource: viewModel.bpmnCanvasXML,
-                importRevision: viewModel.bpmnImportRevision,
-                documentIdentity: viewModel.activeDocumentIdentity,
-                zoomPercent: viewModel.zoomPercent,
-                backdrop: viewModel.canvasBackdrop,
-                zoomFitNonce: viewModel.zoomFitNonce,
-                reloadNonce: viewModel.previewReloadNonce,
-                isSimulationActive: viewModel.isBPMNSimulationActive,
-                simulationToggleNonce: viewModel.bpmnSimulationToggleNonce,
-                simulationResetNonce: viewModel.bpmnSimulationResetNonce,
-                onAttachBridge: { bridge in
-                    viewModel.attachBPMNBridge(bridge)
-                },
-                onXMLChangedFromCanvas: { xml, size, elementCount in
-                    viewModel.updateCodeFromBPMNCanvas(xml, diagramSize: size, elementCount: elementCount)
-                },
-                onRendered: { size, durationMs, zoomPct, elementCount in
-                    viewModel.handleBPMNRendered(size: size, durationMs: durationMs, zoomPercent: zoomPct, elementCount: elementCount)
-                },
-                onImportError: { err in
-                    viewModel.handleBPMNImportError(err)
-                },
-                onZoomChangedFromViewport: { newZoom in
-                    viewModel.zoomPercent = newZoom
-                },
-                onSimulationChanged: { active in
-                    viewModel.handleBPMNSimulationStateChanged(active)
-                },
-                resolveElementLine: { elementID in
-                    viewModel.resolveBPMNElementLine(elementID)
-                },
-                onNavigateToLine: { line, label in
-                    viewModel.navigateToSourceLine(line, label: label)
-                },
-                onReloadRequested: {
-                    viewModel.reloadDiagramPreview()
-                },
-                onZoomToFitRequested: {
-                    viewModel.zoomToFit()
-                },
-                onResetZoomRequested: {
-                    viewModel.resetZoom()
-                },
-                onCopyJPEGRequested: {
-                    viewModel.copyJPEGToClipboard()
-                },
-                onExportJPEGRequested: {
-                    viewModel.openExportJPEGSheet()
+            VStack(spacing: 0) {
+                if let navErr = viewModel.callActivityNavigationError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(theme.accentAmber)
+
+                        Text(navErr.message)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(2)
+
+                        Spacer(minLength: 8)
+
+                        if navErr.needsWorkspaceFolder {
+                            Button("Open Folder…") {
+                                viewModel.openFolderPanel()
+                            }
+                            .controlSize(.small)
+                        } else if let sourceID = navErr.sourceElementID,
+                                  let line = viewModel.resolveBPMNElementLine(sourceID) {
+                            Button("Inspect XML") {
+                                viewModel.navigateToSourceLine(line, label: sourceID)
+                            }
+                            .controlSize(.small)
+                        }
+
+                        Button {
+                            viewModel.dismissCallActivityNavigationError()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Dismiss")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(theme.accentAmber.opacity(0.14))
+
+                    Rectangle()
+                        .fill(theme.accentAmber.opacity(0.45))
+                        .frame(height: 1)
                 }
-            )
+
+                BPMNPreviewWebView(
+                    xmlSource: viewModel.bpmnCanvasXML,
+                    importRevision: viewModel.bpmnImportRevision,
+                    documentIdentity: viewModel.activeDocumentIdentity,
+                    zoomPercent: viewModel.zoomPercent,
+                    backdrop: viewModel.canvasBackdrop,
+                    zoomFitNonce: viewModel.zoomFitNonce,
+                    reloadNonce: viewModel.previewReloadNonce,
+                    isSimulationActive: viewModel.isBPMNSimulationActive,
+                    simulationToggleNonce: viewModel.bpmnSimulationToggleNonce,
+                    simulationResetNonce: viewModel.bpmnSimulationResetNonce,
+                    onAttachBridge: { bridge in
+                        viewModel.attachBPMNBridge(bridge)
+                    },
+                    onXMLChangedFromCanvas: { xml, size, elementCount in
+                        viewModel.updateCodeFromBPMNCanvas(xml, diagramSize: size, elementCount: elementCount)
+                    },
+                    onRendered: { size, durationMs, zoomPct, elementCount in
+                        viewModel.handleBPMNRendered(size: size, durationMs: durationMs, zoomPercent: zoomPct, elementCount: elementCount)
+                    },
+                    onImportError: { err in
+                        viewModel.handleBPMNImportError(err)
+                    },
+                    onZoomChangedFromViewport: { newZoom in
+                        viewModel.zoomPercent = newZoom
+                    },
+                    onSimulationChanged: { active in
+                        viewModel.handleBPMNSimulationStateChanged(active)
+                    },
+                    resolveElementLine: { elementID in
+                        viewModel.resolveBPMNElementLine(elementID)
+                    },
+                    resolveCalledProcessLabel: { processID in
+                        viewModel.resolveCalledBPMNProcess(processID)?.fileURL.lastPathComponent
+                    },
+                    onOpenCalledProcess: { calledElement, sourceID, elementName in
+                        viewModel.openCalledBPMNProcess(
+                            calledElement: calledElement,
+                            sourceElementID: sourceID,
+                            elementName: elementName
+                        )
+                    },
+                    onNavigateToLine: { line, label in
+                        viewModel.navigateToSourceLine(line, label: label)
+                    },
+                    onReloadRequested: {
+                        viewModel.reloadDiagramPreview()
+                    },
+                    onZoomToFitRequested: {
+                        viewModel.zoomToFit()
+                    },
+                    onResetZoomRequested: {
+                        viewModel.resetZoom()
+                    },
+                    onCopyJPEGRequested: {
+                        viewModel.copyJPEGToClipboard()
+                    },
+                    onExportJPEGRequested: {
+                        viewModel.openExportJPEGSheet()
+                    }
+                )
+            }
         }
     }
 

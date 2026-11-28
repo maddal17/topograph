@@ -36,6 +36,8 @@ public partial class BpmnPreviewControl : UserControl, IBpmnCanvasBridge
     public event Action<int>? ZoomChangedFromViewport;
     public event Action<bool>? SimulationChanged;
     public Func<string, int?>? ResolveElementLine { get; set; }
+    public Func<string, string?>? ResolveCalledProcessLabel { get; set; }
+    public event Action<string, string?, string?>? OpenCalledProcessRequested;
     public event Action<int, string>? NavigateToLineRequested;
     public event Action? ReloadRequested;
     public event Action? ZoomToFitRequested;
@@ -261,16 +263,57 @@ public partial class BpmnPreviewControl : UserControl, IBpmnCanvasBridge
 
                 case "bpmnContextMenuRequested":
                     var elementId = payload.TryGetProperty("elementId", out var eid) ? (eid.GetString() ?? string.Empty) : string.Empty;
-                    ShowNativeContextMenu(elementId);
+                    var calledEl = payload.TryGetProperty("calledElement", out var cep) ? (cep.GetString() ?? string.Empty) : string.Empty;
+                    var elName = payload.TryGetProperty("elementName", out var enp) ? (enp.GetString() ?? string.Empty) : string.Empty;
+                    bool simActive = payload.TryGetProperty("isSimulationActive", out var sap) && sap.ValueKind == JsonValueKind.True;
+                    ShowNativeContextMenu(elementId, calledEl, elName, simActive);
+                    break;
+
+                case "bpmnOpenCalledProcess":
+                    var targetProcess = payload.TryGetProperty("calledElement", out var tpp) ? (tpp.GetString() ?? string.Empty).Trim() : string.Empty;
+                    if (!string.IsNullOrEmpty(targetProcess))
+                    {
+                        var srcId = payload.TryGetProperty("elementId", out var sep) ? (sep.GetString() ?? string.Empty).Trim() : null;
+                        var srcName = payload.TryGetProperty("elementName", out var snp) ? (snp.GetString() ?? string.Empty).Trim() : null;
+                        OpenCalledProcessRequested?.Invoke(
+                            targetProcess,
+                            string.IsNullOrEmpty(srcId) ? null : srcId,
+                            string.IsNullOrEmpty(srcName) ? null : srcName);
+                    }
                     break;
             }
         }
         catch { }
     }
 
-    private void ShowNativeContextMenu(string elementId)
+    private void ShowNativeContextMenu(string elementId, string calledElement, string elementName, bool isSimulationActive)
     {
         var menu = new ContextMenu();
+        var trimmedCalled = (calledElement ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(trimmedCalled))
+        {
+            var targetFile = ResolveCalledProcessLabel?.Invoke(trimmedCalled);
+            string header = isSimulationActive
+                ? $"Open Called Process \u201C{trimmedCalled}\u201D (Stop Simulation First)"
+                : (targetFile is not null
+                    ? $"Open Called Process \u201C{trimmedCalled}\u201D \u2192 {targetFile}"
+                    : $"Open Called Process \u201C{trimmedCalled}\u201D");
+            var openCalled = new MenuItem
+            {
+                Header = header,
+                IsEnabled = !isSimulationActive
+            };
+            if (!isSimulationActive)
+            {
+                openCalled.Click += (_, _) => OpenCalledProcessRequested?.Invoke(
+                    trimmedCalled,
+                    string.IsNullOrEmpty(elementId) ? null : elementId,
+                    string.IsNullOrEmpty(elementName) ? null : elementName);
+            }
+            menu.Items.Add(openCalled);
+            menu.Items.Add(new Separator());
+        }
+
         if (!string.IsNullOrEmpty(elementId) && ResolveElementLine?.Invoke(elementId) is int line)
         {
             var go = new MenuItem { Header = $"Go to \u201C{elementId}\u201D (Line {line})" };

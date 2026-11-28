@@ -177,6 +177,8 @@ struct BPMNPreviewWebView: NSViewRepresentable {
     var onZoomChangedFromViewport: (Int) -> Void
     var onSimulationChanged: (Bool) -> Void
     var resolveElementLine: (String) -> Int?
+    var resolveCalledProcessLabel: (String) -> String?
+    var onOpenCalledProcess: (String, String?, String?) -> Void
     var onNavigateToLine: (Int, String) -> Void
     var onReloadRequested: () -> Void
     var onZoomToFitRequested: () -> Void
@@ -190,7 +192,8 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         "bpmnImportError",
         "zoomChanged",
         "bpmnSimulationChanged",
-        "bpmnContextMenuRequested"
+        "bpmnContextMenuRequested",
+        "bpmnOpenCalledProcess"
     ]
 
     func makeCoordinator() -> Coordinator {
@@ -315,6 +318,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         var pendingBackdrop: CanvasBackdrop = .light
 
         private var pendingMenuElement: (line: Int, label: String)?
+        private var pendingCallActivity: (calledElement: String, elementID: String, elementName: String?)?
 
         init(parent: BPMNPreviewWebView) {
             self.parent = parent
@@ -433,6 +437,19 @@ struct BPMNPreviewWebView: NSViewRepresentable {
                     handleContextMenuRequest(payload: payload)
                 }
 
+            case "bpmnOpenCalledProcess":
+                guard let payload = message.body as? [String: Any],
+                      let calledElement = payload["calledElement"] as? String else { return }
+                let trimmed = calledElement.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                let elementID = (payload["elementId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let elementName = (payload["elementName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                parent.onOpenCalledProcess(
+                    trimmed,
+                    elementID?.isEmpty == true ? nil : elementID,
+                    elementName?.isEmpty == true ? nil : elementName
+                )
+
             default:
                 break
             }
@@ -441,6 +458,9 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         private func handleContextMenuRequest(payload: [String: Any]) {
             guard let webView else { return }
             let elementID = (payload["elementId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let calledElement = (payload["calledElement"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let elementName = (payload["elementName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let simActive = (payload["isSimulationActive"] as? NSNumber)?.boolValue ?? (payload["isSimulationActive"] as? Bool ?? false)
             let resolvedLine = elementID.isEmpty ? nil : parent.resolveElementLine(elementID)
 
             if let line = resolvedLine {
@@ -451,6 +471,30 @@ struct BPMNPreviewWebView: NSViewRepresentable {
 
             let menu = StudioDiagramContextMenu(title: "BPMN Context Menu")
             menu.autoenablesItems = false
+
+            if !calledElement.isEmpty {
+                pendingCallActivity = (calledElement, elementID, elementName.isEmpty ? nil : elementName)
+                let targetFile = parent.resolveCalledProcessLabel(calledElement)
+                let title: String
+                if simActive {
+                    title = "Open Called Process “\(calledElement)” (Stop Simulation First)"
+                } else if let targetFile {
+                    title = "Open Called Process “\(calledElement)” → \(targetFile)"
+                } else {
+                    title = "Open Called Process “\(calledElement)”"
+                }
+                let openItem = NSMenuItem(
+                    title: title,
+                    action: simActive ? nil : #selector(handleOpenCalledProcessAction(_:)),
+                    keyEquivalent: ""
+                )
+                openItem.target = simActive ? nil : self
+                openItem.isEnabled = !simActive
+                menu.addItem(openItem)
+                menu.addItem(.separator())
+            } else {
+                pendingCallActivity = nil
+            }
 
             if let line = resolvedLine {
                 let goToItem = NSMenuItem(
@@ -518,6 +562,16 @@ struct BPMNPreviewWebView: NSViewRepresentable {
             }
 
             menu.popUp(positioning: nil, at: popupPoint, in: webView)
+        }
+
+        @objc private func handleOpenCalledProcessAction(_ sender: NSMenuItem) {
+            guard let target = pendingCallActivity else { return }
+            pendingCallActivity = nil
+            parent.onOpenCalledProcess(
+                target.calledElement,
+                target.elementID.isEmpty ? nil : target.elementID,
+                target.elementName
+            )
         }
 
         @objc private func handleGoToAction(_ sender: NSMenuItem) {

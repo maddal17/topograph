@@ -47,12 +47,20 @@ public struct WorkspaceScanResult: Sendable, Equatable {
     public let totalFiles: Int
     public let plantUMLFiles: Int
     public let isTruncated: Bool
+    public let bpmnProcessIndex: [String: [BPMNProcessIndexEntry]]
 
-    public init(rootNode: FileTreeNode, totalFiles: Int, plantUMLFiles: Int, isTruncated: Bool) {
+    public init(
+        rootNode: FileTreeNode,
+        totalFiles: Int,
+        plantUMLFiles: Int,
+        isTruncated: Bool,
+        bpmnProcessIndex: [String: [BPMNProcessIndexEntry]] = [:]
+    ) {
         self.rootNode = rootNode
         self.totalFiles = totalFiles
         self.plantUMLFiles = plantUMLFiles
         self.isTruncated = isTruncated
+        self.bpmnProcessIndex = bpmnProcessIndex
     }
 }
 
@@ -144,7 +152,10 @@ public enum WorkspaceScanner {
             rootNode: rootBuild.node,
             totalFiles: state.totalFiles,
             plantUMLFiles: rootBuild.node.plantUMLDescendantCount,
-            isTruncated: state.isTruncated
+            isTruncated: state.isTruncated,
+            bpmnProcessIndex: state.bpmnProcessIndex.mapValues { bucket in
+                bucket.sorted { $0.canonicalPath < $1.canonicalPath }
+            }
         )
     }
 
@@ -336,6 +347,7 @@ public enum WorkspaceScanner {
         var visitedEntries: Int = 0
         var totalFiles: Int = 0
         var isTruncated: Bool = false
+        var bpmnProcessIndex: [String: [BPMNProcessIndexEntry]] = [:]
     }
 
     private struct DirectoryBuild {
@@ -356,7 +368,7 @@ public enum WorkspaceScanner {
             return DirectoryBuild(node: FileTreeNode(id: canonical, url: url, name: name, kind: .directory))
         }
 
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey]
         let contents = (try? FileManager.default.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: keys,
@@ -405,9 +417,25 @@ public enum WorkspaceScanner {
                 let kind = classifyFile(url: childURL, isDirectory: false)
                 let leafCount = (kind == .plantUML || kind == .bpmn) ? 1 : 0
                 pumlCount += leafCount
+                let standardizedFileURL = childURL.standardizedFileURL
+                let canonicalFilePath = canonicalPath(for: childURL)
+                if kind == .bpmn,
+                   (values?.fileSize ?? 0) <= 2_000_000,
+                   let xml = try? String(contentsOf: standardizedFileURL, encoding: .utf8) {
+                    for def in BPMNProcessIndexer.extractProcesses(from: xml) {
+                        state.bpmnProcessIndex[def.id, default: []].append(
+                            BPMNProcessIndexEntry(
+                                processID: def.id,
+                                processName: def.name,
+                                fileURL: standardizedFileURL,
+                                canonicalPath: canonicalFilePath
+                            )
+                        )
+                    }
+                }
                 let node = FileTreeNode(
-                    id: canonicalPath(for: childURL),
-                    url: childURL.standardizedFileURL,
+                    id: canonicalFilePath,
+                    url: standardizedFileURL,
                     name: childName,
                     kind: kind,
                     children: [],

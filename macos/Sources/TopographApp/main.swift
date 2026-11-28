@@ -142,6 +142,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuOpenFolder(_ sender: Any?) { viewModel.openFolderPanel() }
     @objc private func menuNewFolder(_ sender: Any?) { viewModel.promptNewFolder() }
     @objc private func menuLocateActiveFile(_ sender: Any?) { viewModel.locateActiveFileInSidebar() }
+    @objc private func menuNavigateBack(_ sender: Any?) { viewModel.navigateBack() }
+    @objc private func menuNavigateForward(_ sender: Any?) { viewModel.navigateForward() }
     @objc private func menuCloseFolder(_ sender: Any?) { viewModel.closeWorkspaceFolder() }
     @objc private func menuSaveDocument(_ sender: Any?) { viewModel.saveDocument() }
     @objc private func menuSaveDocumentAs(_ sender: Any?) { viewModel.saveDocumentAs() }
@@ -176,6 +178,10 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.workspaceFolderURL != nil
         case #selector(menuLocateActiveFile(_:)):
             return viewModel.workspaceFolderURL != nil && viewModel.currentFileURL != nil
+        case #selector(menuNavigateBack(_:)):
+            return viewModel.canNavigateBack
+        case #selector(menuNavigateForward(_:)):
+            return viewModel.canNavigateForward
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
         default:
@@ -267,6 +273,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         themeItem.keyEquivalentModifierMask = [.command, .option]
         let locateItem = viewMenu.addItem(withTitle: "Locate Active File in Sidebar", action: #selector(menuLocateActiveFile(_:)), keyEquivalent: "l")
         locateItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Navigate Back", action: #selector(menuNavigateBack(_:)), keyEquivalent: "[")
+        viewMenu.addItem(withTitle: "Navigate Forward", action: #selector(menuNavigateForward(_:)), keyEquivalent: "]")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Zoom In", action: #selector(menuZoomIn(_:)), keyEquivalent: "+")
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(menuZoomOut(_:)), keyEquivalent: "-")
@@ -1026,6 +1034,155 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         guard viewModel.documentMode == .plantUML else {
             await failSelfTest("Switching back to alpha.puml did not restore .plantUML mode")
         }
+
+        // 13h. BPMN <callActivity> cross-file drill-down navigation, simulation guard, back/forward history & missing target banner
+        let callParentURL = tempWorkspace.appendingPathComponent("parent-call.bpmn")
+        let callChildURL = tempWorkspace.appendingPathComponent("sub/child-target.bpmn")
+        let callParentXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                          xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                          xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                          xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                          id="Defs_CallParent"
+                          targetNamespace="http://topograph.app/bpmn">
+          <bpmn:process id="Process_CallParent" name="Parent Flow" isExecutable="false">
+            <bpmn:startEvent id="Start_CallParent">
+              <bpmn:outgoing>Flow_P1</bpmn:outgoing>
+            </bpmn:startEvent>
+            <bpmn:callActivity id="Call_Valid" name="Run Child Flow" calledElement="Process_ChildTarget">
+              <bpmn:incoming>Flow_P1</bpmn:incoming>
+              <bpmn:outgoing>Flow_P2</bpmn:outgoing>
+            </bpmn:callActivity>
+            <bpmn:callActivity id="Call_Missing" name="Broken Call" calledElement="Process_DoesNotExist">
+              <bpmn:incoming>Flow_P2</bpmn:incoming>
+              <bpmn:outgoing>Flow_P3</bpmn:outgoing>
+            </bpmn:callActivity>
+            <bpmn:endEvent id="End_CallParent">
+              <bpmn:incoming>Flow_P3</bpmn:incoming>
+            </bpmn:endEvent>
+            <bpmn:sequenceFlow id="Flow_P1" sourceRef="Start_CallParent" targetRef="Call_Valid" />
+            <bpmn:sequenceFlow id="Flow_P2" sourceRef="Call_Valid" targetRef="Call_Missing" />
+            <bpmn:sequenceFlow id="Flow_P3" sourceRef="Call_Missing" targetRef="End_CallParent" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="BPMNDiagram_CallParent">
+            <bpmndi:BPMNPlane id="BPMNPlane_CallParent" bpmnElement="Process_CallParent">
+              <bpmndi:BPMNShape id="Start_CallParent_di" bpmnElement="Start_CallParent">
+                <dc:Bounds x="140" y="102" width="36" height="36" />
+              </bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="Call_Valid_di" bpmnElement="Call_Valid">
+                <dc:Bounds x="230" y="80" width="120" height="80" />
+              </bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="Call_Missing_di" bpmnElement="Call_Missing">
+                <dc:Bounds x="400" y="80" width="120" height="80" />
+              </bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="End_CallParent_di" bpmnElement="End_CallParent">
+                <dc:Bounds x="572" y="102" width="36" height="36" />
+              </bpmndi:BPMNShape>
+              <bpmndi:BPMNEdge id="Flow_P1_di" bpmnElement="Flow_P1">
+                <di:waypoint x="176" y="120" />
+                <di:waypoint x="230" y="120" />
+              </bpmndi:BPMNEdge>
+              <bpmndi:BPMNEdge id="Flow_P2_di" bpmnElement="Flow_P2">
+                <di:waypoint x="350" y="120" />
+                <di:waypoint x="400" y="120" />
+              </bpmndi:BPMNEdge>
+              <bpmndi:BPMNEdge id="Flow_P3_di" bpmnElement="Flow_P3">
+                <di:waypoint x="520" y="120" />
+                <di:waypoint x="572" y="120" />
+              </bpmndi:BPMNEdge>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """
+        let callChildXML = TemplateStore.blankBPMNTemplateCode
+            .replacingOccurrences(of: "id=\"Process_1\"", with: "id=\"Process_ChildTarget\" name=\"Child Target Process\"")
+
+        do {
+            try callParentXML.write(to: callParentURL, atomically: true, encoding: .utf8)
+            try callChildXML.write(to: callChildURL, atomically: true, encoding: .utf8)
+        } catch {
+            await failSelfTest("Failed writing BPMN callActivity test files: \(error.localizedDescription)")
+        }
+
+        viewModel.refreshWorkspaceTree(silent: true)
+        try? await Task.sleep(nanoseconds: 450_000_000)
+
+        guard let indexedChild = viewModel.workspaceScanResult?.bpmnProcessIndex["Process_ChildTarget"]?.first,
+              indexedChild.canonicalPath == WorkspaceScanner.canonicalPath(for: callChildURL) else {
+            await failSelfTest("Workspace BPMN process index missed Process_ChildTarget")
+        }
+
+        viewModel.openFile(at: callParentURL)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        guard let callWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+            await failSelfTest("BPMN WebView missing during callActivity test")
+        }
+
+        do {
+            let inspectRaw = try await callWebView.evaluateJavaScript("window.bpmnTestInspectCallActivities()")
+            guard let inspectStr = inspectRaw as? String,
+                  let inspectData = inspectStr.data(using: .utf8),
+                  let inspectObj = try JSONSerialization.jsonObject(with: inspectData) as? [String: Any],
+                  let overlayCount = inspectObj["overlayCount"] as? Int, overlayCount == 2 else {
+                await failSelfTest("Expected 2 callActivity drill-down overlays, got: \(String(describing: inspectRaw))")
+            }
+
+            // While Token Simulation is active, double-clicking Call_Valid must stay in simulator
+            viewModel.toggleBPMNSimulation()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = try await callWebView.evaluateJavaScript("window.bpmnTestTriggerCallActivity('Call_Valid')")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.currentFileURL?.lastPathComponent == "parent-call.bpmn",
+                  !viewModel.canNavigateBack else {
+                await failSelfTest("CallActivity double-click navigated away while Token Simulation was active")
+            }
+
+            // Stop simulation -> double-click Call_Valid navigates to sub/child-target.bpmn
+            viewModel.toggleBPMNSimulation()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = try await callWebView.evaluateJavaScript("window.bpmnTestTriggerCallActivity('Call_Valid')")
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard viewModel.currentFileURL?.lastPathComponent == "child-target.bpmn",
+                  viewModel.canNavigateBack,
+                  viewModel.navigationBackEntry?.fileName == "parent-call.bpmn" else {
+                await failSelfTest("CallActivity double-click did not navigate to child-target.bpmn (current=\(String(describing: viewModel.currentFileURL?.lastPathComponent)))")
+            }
+
+            // Navigate Back & Forward
+            viewModel.navigateBack()
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard viewModel.currentFileURL?.lastPathComponent == "parent-call.bpmn",
+                  viewModel.canNavigateForward,
+                  !viewModel.canNavigateBack else {
+                await failSelfTest("navigateBack did not return to parent-call.bpmn")
+            }
+
+            viewModel.navigateForward()
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard viewModel.currentFileURL?.lastPathComponent == "child-target.bpmn" else {
+                await failSelfTest("navigateForward did not return to child-target.bpmn")
+            }
+
+            viewModel.navigateBack()
+            try? await Task.sleep(nanoseconds: 650_000_000)
+
+            // Trigger missing calledElement -> stay on file & show clean error state
+            _ = try await callWebView.evaluateJavaScript("window.bpmnTestTriggerCallActivity('Call_Missing')")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.currentFileURL?.lastPathComponent == "parent-call.bpmn",
+                  viewModel.callActivityNavigationError?.calledElement == "Process_DoesNotExist" else {
+                await failSelfTest("Missing calledElement did not surface callActivityNavigationError")
+            }
+            viewModel.dismissCallActivityNavigationError()
+        } catch {
+            await failSelfTest("CallActivity self-test JS evaluation threw: \(error.localizedDescription)")
+        }
+
+        viewModel.isDirty = false
+        viewModel.openFile(at: alphaEntry.node.url)
+        try? await Task.sleep(nanoseconds: 500_000_000)
 
         // 14. Verify appearance theme toggle (Blueprint <-> Native)
         viewModel.toggleAppearanceTheme()

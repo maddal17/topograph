@@ -28,7 +28,8 @@ public sealed record WorkspaceScanResult(
     FileTreeNode RootNode,
     int TotalFiles,
     int PlantUmlFiles,
-    bool IsTruncated);
+    bool IsTruncated,
+    IReadOnlyDictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>? BpmnProcessIndex = null);
 
 public sealed record FlatTreeEntry(
     FileTreeNode Node,
@@ -98,7 +99,11 @@ public static class WorkspaceScanner
         var fullRoot = Path.GetFullPath(rootPath);
         var state = new ScanState(maxEntries);
         var rootNode = ScanDirectory(fullRoot, 0, maxDepth, state);
-        return new WorkspaceScanResult(rootNode, state.TotalFiles, rootNode.PlantUmlDescendantCount, state.IsTruncated);
+        var processIndex = state.BpmnProcessIndex.ToDictionary(
+            kvp => kvp.Key,
+            kvp => (IReadOnlyList<BpmnProcessIndexEntry>)kvp.Value.OrderBy(e => e.CanonicalPath, StringComparer.Ordinal).ToList(),
+            StringComparer.Ordinal);
+        return new WorkspaceScanResult(rootNode, state.TotalFiles, rootNode.PlantUmlDescendantCount, state.IsTruncated, processIndex);
     }
 
     public static List<FlatTreeEntry> FlattenVisible(
@@ -265,6 +270,7 @@ public static class WorkspaceScanner
         public int VisitedEntries { get; set; }
         public int TotalFiles { get; set; }
         public bool IsTruncated { get; set; }
+        public Dictionary<string, List<BpmnProcessIndexEntry>> BpmnProcessIndex { get; } = new(StringComparer.Ordinal);
     }
 
     private static FileTreeNode ScanDirectory(string dirPath, int depth, int maxDepth, ScanState state)
@@ -323,9 +329,28 @@ public static class WorkspaceScanner
                 var kind = ClassifyFile(entry.FullName, false);
                 int leafCount = (kind is WorkspaceFileKind.PlantUML or WorkspaceFileKind.Bpmn) ? 1 : 0;
                 pumlCount += leafCount;
+                var fullFilePath = Path.GetFullPath(entry.FullName);
+                var canonicalFilePath = CanonicalPath(fullFilePath);
+                if (kind == WorkspaceFileKind.Bpmn && entry is FileInfo fileInfo && fileInfo.Length <= 2_000_000)
+                {
+                    try
+                    {
+                        var xml = File.ReadAllText(fullFilePath, System.Text.Encoding.UTF8);
+                        foreach (var def in BpmnProcessIndexer.ExtractProcesses(xml))
+                        {
+                            if (!state.BpmnProcessIndex.TryGetValue(def.Id, out var list))
+                            {
+                                list = [];
+                                state.BpmnProcessIndex[def.Id] = list;
+                            }
+                            list.Add(new BpmnProcessIndexEntry(def.Id, def.Name, fullFilePath, canonicalFilePath));
+                        }
+                    }
+                    catch { }
+                }
                 builtChildren.Add(new FileTreeNode(
-                    CanonicalPath(entry.FullName),
-                    Path.GetFullPath(entry.FullName),
+                    canonicalFilePath,
+                    fullFilePath,
                     entry.Name,
                     kind,
                     [],

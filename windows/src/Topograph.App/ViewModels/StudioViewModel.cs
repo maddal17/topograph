@@ -23,6 +23,20 @@ public sealed record PathBreadcrumbSegment(
     bool IsDirectory,
     bool IsActiveFile);
 
+public sealed record NavigationHistoryEntry(
+    string FilePath,
+    string CanonicalPath,
+    string DisplayName,
+    string FileName,
+    string? SourceElementId = null,
+    string? CalledElement = null);
+
+public sealed record CallActivityNavigationError(
+    string CalledElement,
+    string? SourceElementId,
+    string Message,
+    bool NeedsWorkspaceFolder);
+
 public interface IBpmnCanvasBridge
 {
     Task<(string Svg, int Width, int Height)> ExportSvgAsync();
@@ -101,6 +115,10 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     private bool _filterPlantUmlOnly;
     private bool _isExporting;
     private string? _statusMessage;
+    private bool _statusIsWarning;
+    private readonly List<NavigationHistoryEntry> _navigationBackStack = [];
+    private readonly List<NavigationHistoryEntry> _navigationForwardStack = [];
+    private CallActivityNavigationError? _callActivityNavigationError;
     private Guid _zoomFitNonce = Guid.NewGuid();
     private Guid _previewReloadNonce = Guid.NewGuid();
     private string? _focusedTreeEntryId;
@@ -224,6 +242,21 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     }
     public bool IsExporting => _isExporting;
     public string? StatusMessage => _statusMessage;
+    public bool StatusIsWarning => _statusIsWarning;
+    public bool CanNavigateBack => _navigationBackStack.Count > 0;
+    public bool CanNavigateForward => _navigationForwardStack.Count > 0;
+    public NavigationHistoryEntry? NavigationBackEntry => _navigationBackStack.Count > 0 ? _navigationBackStack[^1] : null;
+    public NavigationHistoryEntry? NavigationForwardEntry => _navigationForwardStack.Count > 0 ? _navigationForwardStack[^1] : null;
+    public CallActivityNavigationError? CallActivityNavigationError => _callActivityNavigationError;
+    public string NavigationBackTooltip
+    {
+        get
+        {
+            if (NavigationBackEntry is not { } back) return "Navigate Back";
+            var chain = string.Join(" \u2192 ", _navigationBackStack.Select(e => e.DisplayName).Append(DocumentBaseName));
+            return $"Back to {back.FileName} (Alt+Left)\nHistory: {chain}";
+        }
+    }
     public Guid ZoomFitNonce => _zoomFitNonce;
     public Guid PreviewReloadNonce => _previewReloadNonce;
     public string? FocusedTreeEntryId
@@ -418,6 +451,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     public void NewDocument()
     {
         if (!ConfirmDiscardIfDirty()) return;
+        ClearNavigationHistory();
         var tpl = Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
         _suggestedUntitledStem = tpl.Kind.SuggestedFileStem();
         LoadFreshContent(tpl.Code, null, tpl.Code, dirty: false);
@@ -427,6 +461,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     public void CreateFromTemplate(DiagramTemplate template)
     {
         if (!ConfirmDiscardIfDirty()) return;
+        ClearNavigationHistory();
         _suggestedUntitledStem = template.Kind.SuggestedFileStem();
         LoadFreshContent(template.Code, null, template.Code, dirty: false);
         ShowTransientStatus($"New {template.Name} diagram");
@@ -435,6 +470,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     public void CreateBlankDiagram()
     {
         if (!ConfirmDiscardIfDirty()) return;
+        ClearNavigationHistory();
         _suggestedUntitledStem = "diagram";
         LoadFreshContent(TemplateStore.BlankTemplateCode, null, TemplateStore.BlankTemplateCode, dirty: false);
         ShowTransientStatus("New blank PlantUML diagram");
@@ -443,6 +479,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     public void CreateBlankBpmnDiagram()
     {
         if (!ConfirmDiscardIfDirty()) return;
+        ClearNavigationHistory();
         _suggestedUntitledStem = "bpmn-process";
         LoadFreshContent(TemplateStore.BlankBpmnTemplateCode, null, TemplateStore.BlankBpmnTemplateCode, dirty: false);
         ShowTransientStatus("New blank BPMN 2.0 diagram");
@@ -520,6 +557,10 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     {
         if (!Directory.Exists(folderPath)) return;
         var fullPath = Path.GetFullPath(folderPath);
+        if (_workspaceFolderPath is null || !string.Equals(WorkspaceScanner.CanonicalPath(_workspaceFolderPath), WorkspaceScanner.CanonicalPath(fullPath), StringComparison.Ordinal))
+        {
+            ClearNavigationHistory();
+        }
         _workspaceFolderPath = fullPath;
         if (!preserveExpanded) _expandedFolderPaths.Clear();
 
@@ -550,6 +591,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     public void CloseWorkspaceFolder()
     {
         StopWatchingFolder();
+        ClearNavigationHistory();
         _workspaceFolderPath = null;
         _workspaceScanResult = null;
         _expandedFolderPaths.Clear();
@@ -561,15 +603,30 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         SaveSettings();
     }
 
-    public void OpenFile(string filePath)
+    public void OpenFile(string filePath, bool preserveNavigationHistory = false)
     {
         if (!File.Exists(filePath)) return;
+        if (!preserveNavigationHistory)
+        {
+            ClearNavigationHistory();
+        }
+        else if (_callActivityNavigationError is not null)
+        {
+            _callActivityNavigationError = null;
+            OnPropertyChanged(nameof(CallActivityNavigationError));
+        }
+
         var fullPath = Path.GetFullPath(filePath);
         var canonical = WorkspaceScanner.CanonicalPath(fullPath);
 
         if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == canonical)
         {
             return;
+        }
+
+        if (_currentFilePath is not null)
+        {
+            SyncActiveBufferDirtyState();
         }
 
         if (_unsavedBuffers.TryGetValue(canonical, out var buffered))
@@ -1112,6 +1169,227 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         NavigateToSourceLine(_syntaxError.Line, "Syntax Error");
     }
 
+    public BpmnProcessIndexEntry? ResolveCalledBpmnProcess(string calledElement)
+    {
+        var trimmed = (calledElement ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return null;
+
+        var activeCanonical = _currentFilePath is not null ? WorkspaceScanner.CanonicalPath(_currentFilePath) : null;
+        var preferredDir = _currentFilePath is not null ? Path.GetDirectoryName(_currentFilePath) : null;
+
+        // 1. Check unsaved BPMN buffers
+        var bufferMatches = new List<BpmnProcessIndexEntry>();
+        foreach (var kvp in _unsavedBuffers)
+        {
+            if (kvp.Key == activeCanonical) continue;
+            var buf = kvp.Value;
+            if (BpmnSupport.DetectMode(buf.FilePath, buf.Content) != DiagramDocumentMode.Bpmn) continue;
+            foreach (var def in BpmnProcessIndexer.ExtractProcesses(buf.Content))
+            {
+                if (def.Id == trimmed)
+                {
+                    bufferMatches.Add(new BpmnProcessIndexEntry(def.Id, def.Name, buf.FilePath, kvp.Key));
+                }
+            }
+        }
+        if (bufferMatches.Count > 0)
+        {
+            return BpmnProcessIndexer.Resolve(
+                trimmed,
+                new Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>(StringComparer.Ordinal) { [trimmed] = bufferMatches },
+                preferredDir);
+        }
+
+        // 2. Check workspace index
+        if (_workspaceScanResult?.BpmnProcessIndex is { } index
+            && index.TryGetValue(trimmed, out var rawBucket)
+            && rawBucket.Count > 0)
+        {
+            var liveBucket = rawBucket.Where(entry =>
+            {
+                if (entry.CanonicalPath == activeCanonical) return false;
+                if (_unsavedBuffers.TryGetValue(entry.CanonicalPath, out var dirtyBuf))
+                {
+                    return BpmnProcessIndexer.ExtractProcesses(dirtyBuf.Content).Any(p => p.Id == trimmed);
+                }
+                return true;
+            }).ToList();
+
+            if (liveBucket.Count > 0)
+            {
+                return BpmnProcessIndexer.Resolve(
+                    trimmed,
+                    new Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>(StringComparer.Ordinal) { [trimmed] = liveBucket },
+                    preferredDir);
+            }
+        }
+
+        // 3. Fallback when opened without workspace folder
+        if (_workspaceScanResult is null && !string.IsNullOrEmpty(preferredDir))
+        {
+            var siblingIndex = BpmnProcessIndexer.IndexDirectory(preferredDir);
+            var hit = BpmnProcessIndexer.Resolve(trimmed, siblingIndex, preferredDir);
+            if (hit is not null && hit.CanonicalPath != activeCanonical)
+            {
+                return hit;
+            }
+        }
+
+        return null;
+    }
+
+    public void OpenCalledBpmnProcess(string calledElement, string? sourceElementId = null, string? elementName = null)
+    {
+        if (_isBpmnSimulationActive) return;
+        var trimmed = (calledElement ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return;
+
+        if (_callActivityNavigationError is not null)
+        {
+            _callActivityNavigationError = null;
+            OnPropertyChanged(nameof(CallActivityNavigationError));
+        }
+
+        if (BpmnProcessIndexer.ExtractProcesses(_sourceCode).Any(p => p.Id == trimmed))
+        {
+            if (!string.IsNullOrEmpty(sourceElementId) && ResolveBpmnElementLine(sourceElementId) is int line)
+            {
+                JumpToLineRequested?.Invoke(line);
+            }
+            ShowTransientStatus($"Process \u201C{trimmed}\u201D is defined in this file");
+            return;
+        }
+
+        var target = ResolveCalledBpmnProcess(trimmed);
+        if (target is null)
+        {
+            bool needsWorkspace = _workspaceFolderPath is null;
+            var msg = needsWorkspace
+                ? $"Process \u201C{trimmed}\u201D not found in this folder \u2014 open a workspace folder to resolve cross-file Call Activities."
+                : $"Called process \u201C{trimmed}\u201D was not found in any .bpmn file in this workspace.";
+            _callActivityNavigationError = new CallActivityNavigationError(trimmed, sourceElementId, msg, needsWorkspace);
+            OnPropertyChanged(nameof(CallActivityNavigationError));
+            ShowTransientStatus($"Missing target process \u201C{trimmed}\u201D", isWarning: true);
+            return;
+        }
+
+        if (!File.Exists(target.FilePath))
+        {
+            _callActivityNavigationError = new CallActivityNavigationError(
+                trimmed,
+                sourceElementId,
+                $"Target file \u201C{Path.GetFileName(target.FilePath)}\u201D for process \u201C{trimmed}\u201D no longer exists on disk.",
+                false);
+            OnPropertyChanged(nameof(CallActivityNavigationError));
+            RefreshWorkspaceTree(silent: true);
+            ShowTransientStatus($"Target file missing for \u201C{trimmed}\u201D", isWarning: true);
+            return;
+        }
+
+        if (_currentFilePath is null && _isDirty && !ConfirmDiscardIfDirty()) return;
+
+        if (_currentFilePath is not null)
+        {
+            _navigationBackStack.Add(MakeHistoryEntry(_currentFilePath, sourceElementId, trimmed));
+            if (_navigationBackStack.Count > 40)
+            {
+                _navigationBackStack.RemoveRange(0, _navigationBackStack.Count - 40);
+            }
+        }
+        _navigationForwardStack.Clear();
+        NotifyNavigationChanged();
+
+        OpenFile(target.FilePath, preserveNavigationHistory: true);
+        ShowTransientStatus($"Opened \u201C{trimmed}\u201D \u2192 {Path.GetFileName(target.FilePath)}");
+    }
+
+    public void NavigateBack()
+    {
+        if (_navigationBackStack.Count == 0) return;
+        var target = _navigationBackStack[^1];
+        if (_currentFilePath is null && _isDirty && !ConfirmDiscardIfDirty()) return;
+        if (!File.Exists(target.FilePath))
+        {
+            _navigationBackStack.RemoveAt(_navigationBackStack.Count - 1);
+            NotifyNavigationChanged();
+            ShowTransientStatus($"Previous file \u201C{target.FileName}\u201D no longer exists", isWarning: true);
+            return;
+        }
+
+        if (_currentFilePath is not null)
+        {
+            _navigationForwardStack.Add(MakeHistoryEntry(_currentFilePath));
+        }
+        _navigationBackStack.RemoveAt(_navigationBackStack.Count - 1);
+        NotifyNavigationChanged();
+
+        OpenFile(target.FilePath, preserveNavigationHistory: true);
+        ShowTransientStatus($"Returned to {target.FileName}");
+    }
+
+    public void NavigateForward()
+    {
+        if (_navigationForwardStack.Count == 0) return;
+        var target = _navigationForwardStack[^1];
+        if (_currentFilePath is null && _isDirty && !ConfirmDiscardIfDirty()) return;
+        if (!File.Exists(target.FilePath))
+        {
+            _navigationForwardStack.RemoveAt(_navigationForwardStack.Count - 1);
+            NotifyNavigationChanged();
+            ShowTransientStatus($"Forward file \u201C{target.FileName}\u201D no longer exists", isWarning: true);
+            return;
+        }
+
+        if (_currentFilePath is not null)
+        {
+            _navigationBackStack.Add(MakeHistoryEntry(_currentFilePath));
+        }
+        _navigationForwardStack.RemoveAt(_navigationForwardStack.Count - 1);
+        NotifyNavigationChanged();
+
+        OpenFile(target.FilePath, preserveNavigationHistory: true);
+        ShowTransientStatus($"Opened {target.FileName}");
+    }
+
+    public void DismissCallActivityNavigationError()
+    {
+        if (_callActivityNavigationError is null) return;
+        _callActivityNavigationError = null;
+        OnPropertyChanged(nameof(CallActivityNavigationError));
+    }
+
+    private void ClearNavigationHistory()
+    {
+        bool hadHistory = _navigationBackStack.Count > 0 || _navigationForwardStack.Count > 0;
+        bool hadError = _callActivityNavigationError is not null;
+        _navigationBackStack.Clear();
+        _navigationForwardStack.Clear();
+        _callActivityNavigationError = null;
+        if (hadHistory) NotifyNavigationChanged();
+        if (hadError) OnPropertyChanged(nameof(CallActivityNavigationError));
+    }
+
+    private void NotifyNavigationChanged()
+    {
+        OnPropertyChanged(nameof(CanNavigateBack));
+        OnPropertyChanged(nameof(CanNavigateForward));
+        OnPropertyChanged(nameof(NavigationBackEntry));
+        OnPropertyChanged(nameof(NavigationForwardEntry));
+        OnPropertyChanged(nameof(NavigationBackTooltip));
+    }
+
+    private static NavigationHistoryEntry MakeHistoryEntry(string filePath, string? sourceElementId = null, string? calledElement = null)
+    {
+        var full = Path.GetFullPath(filePath);
+        return new NavigationHistoryEntry(
+            full,
+            WorkspaceScanner.CanonicalPath(full),
+            Path.GetFileNameWithoutExtension(full),
+            Path.GetFileName(full),
+            sourceElementId,
+            calledElement);
+    }
+
     public DiagramSourceLocation? ResolveDiagramHit(DiagramHitContext hit) =>
         DiagramSourceNavigator.Resolve(hit, _sourceCode, _lastValidSourceLineOffset);
 
@@ -1186,24 +1464,29 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         catch { }
     }
 
-    public void ShowTransientStatus(string msg)
+    public void ShowTransientStatus(string msg, bool isWarning = false)
     {
+        _statusIsWarning = isWarning;
         _statusMessage = msg;
+        OnPropertyChanged(nameof(StatusIsWarning));
         OnPropertyChanged(nameof(StatusMessage));
         _statusClearCts?.Cancel();
         _statusClearCts = new CancellationTokenSource();
         var token = _statusClearCts.Token;
+        int delayMs = isWarning ? 6000 : 4000;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(4000, token);
+                await Task.Delay(delayMs, token);
                 Application.Current?.Dispatcher.Invoke(() =>
                 {
                     if (!token.IsCancellationRequested)
                     {
                         _statusMessage = null;
+                        _statusIsWarning = false;
                         OnPropertyChanged(nameof(StatusMessage));
+                        OnPropertyChanged(nameof(StatusIsWarning));
                     }
                 });
             }

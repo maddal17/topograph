@@ -196,3 +196,155 @@ public static class BpmnSourceNavigator
         return fallbackLine;
     }
 }
+
+public sealed record BpmnProcessDefinition(string Id, string? Name = null);
+
+public sealed record BpmnProcessIndexEntry(
+    string ProcessId,
+    string? ProcessName,
+    string FilePath,
+    string CanonicalPath);
+
+public static partial class BpmnProcessIndexer
+{
+    public static List<BpmnProcessDefinition> ExtractProcesses(string xml)
+    {
+        if (string.IsNullOrEmpty(xml)) return [];
+
+        var stripped = CommentRegex().Replace(xml, string.Empty);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var results = new List<BpmnProcessDefinition>();
+
+        foreach (Match match in ProcessTagRegex().Matches(stripped))
+        {
+            var attrs = match.Groups[1].Value;
+            string? id = null;
+            string? name = null;
+
+            foreach (Match attrMatch in AttrRegex().Matches(attrs))
+            {
+                var key = attrMatch.Groups[1].Value;
+                var rawVal = attrMatch.Groups[2].Success ? attrMatch.Groups[2].Value : attrMatch.Groups[3].Value;
+                var decoded = DecodeEntities(rawVal).Trim();
+
+                if (key == "id" && decoded.Length > 0)
+                {
+                    id = decoded;
+                }
+                else if (key == "name" && decoded.Length > 0)
+                {
+                    name = decoded;
+                }
+            }
+
+            if (id is not null && seen.Add(id))
+            {
+                results.Add(new BpmnProcessDefinition(id, name));
+            }
+        }
+
+        return results;
+    }
+
+    public static Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>> IndexDirectory(string directoryPath)
+    {
+        if (string.IsNullOrEmpty(directoryPath) || !Directory.Exists(directoryPath))
+            return new Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>(StringComparer.Ordinal);
+
+        var buckets = new Dictionary<string, List<BpmnProcessIndexEntry>>(StringComparer.Ordinal);
+        IEnumerable<FileInfo> files;
+        try
+        {
+            files = new DirectoryInfo(directoryPath).EnumerateFiles();
+        }
+        catch
+        {
+            return new Dictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>(StringComparer.Ordinal);
+        }
+
+        foreach (var file in files)
+        {
+            if (file.Name.StartsWith('.')) continue;
+            var ext = file.Extension.TrimStart('.').ToLowerInvariant();
+            if (!BpmnSupport.BpmnExtensions.Contains(ext)) continue;
+            if (file.Length > 2_000_000) continue;
+
+            string xml;
+            try
+            {
+                xml = File.ReadAllText(file.FullName);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var fullPath = Path.GetFullPath(file.FullName);
+            var canonical = WorkspaceScanner.CanonicalPath(fullPath);
+            foreach (var def in ExtractProcesses(xml))
+            {
+                if (!buckets.TryGetValue(def.Id, out var list))
+                {
+                    list = [];
+                    buckets[def.Id] = list;
+                }
+                list.Add(new BpmnProcessIndexEntry(def.Id, def.Name, fullPath, canonical));
+            }
+        }
+
+        return buckets.ToDictionary(
+            kvp => kvp.Key,
+            kvp => (IReadOnlyList<BpmnProcessIndexEntry>)kvp.Value.OrderBy(e => e.CanonicalPath, StringComparer.Ordinal).ToList(),
+            StringComparer.Ordinal);
+    }
+
+    public static BpmnProcessIndexEntry? Resolve(
+        string processId,
+        IReadOnlyDictionary<string, IReadOnlyList<BpmnProcessIndexEntry>>? index,
+        string? preferredDirectory = null)
+    {
+        var trimmed = (processId ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || index is null || !index.TryGetValue(trimmed, out var candidates) || candidates.Count == 0)
+            return null;
+
+        if (candidates.Count == 1)
+            return candidates[0];
+
+        if (!string.IsNullOrEmpty(preferredDirectory))
+        {
+            var preferredCanonical = WorkspaceScanner.CanonicalPath(preferredDirectory);
+            var local = candidates.FirstOrDefault(c =>
+            {
+                var dir = Path.GetDirectoryName(c.FilePath);
+                return !string.IsNullOrEmpty(dir)
+                    && string.Equals(WorkspaceScanner.CanonicalPath(dir), preferredCanonical, StringComparison.Ordinal);
+            });
+            if (local is not null)
+                return local;
+        }
+
+        return candidates.OrderBy(c => c.CanonicalPath, StringComparer.Ordinal).First();
+    }
+
+    private static string DecodeEntities(string text)
+    {
+        if (!text.Contains('&', StringComparison.Ordinal)) return text;
+        return text
+            .Replace("&amp;", "&", StringComparison.Ordinal)
+            .Replace("&lt;", "<", StringComparison.Ordinal)
+            .Replace("&gt;", ">", StringComparison.Ordinal)
+            .Replace("&quot;", "\"", StringComparison.Ordinal)
+            .Replace("&apos;", "'", StringComparison.Ordinal)
+            .Replace("&#10;", "\n", StringComparison.Ordinal)
+            .Replace("&#xA;", "\n", StringComparison.Ordinal);
+    }
+
+    [GeneratedRegex(@"<!--[\s\S]*?-->")]
+    private static partial Regex CommentRegex();
+
+    [GeneratedRegex(@"<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?process\b([^>]*)/?>")]
+    private static partial Regex ProcessTagRegex();
+
+    [GeneratedRegex(@"\b([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:""([^""]*)""|'([^']*)')")]
+    private static partial Regex AttrRegex();
+}

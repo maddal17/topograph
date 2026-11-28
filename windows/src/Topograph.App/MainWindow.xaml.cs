@@ -119,6 +119,8 @@ public partial class MainWindow : Window
         BpmnPreview.ZoomChangedFromViewport += z => _vm.ZoomPercent = z;
         BpmnPreview.SimulationChanged += active => _vm.HandleBpmnSimulationStateChanged(active);
         BpmnPreview.ResolveElementLine = id => _vm.ResolveBpmnElementLine(id);
+        BpmnPreview.ResolveCalledProcessLabel = pid => _vm.ResolveCalledBpmnProcess(pid) is { } entry ? Path.GetFileName(entry.FilePath) : null;
+        BpmnPreview.OpenCalledProcessRequested += (called, srcId, name) => _vm.OpenCalledBpmnProcess(called, srcId, name);
         BpmnPreview.NavigateToLineRequested += (line, label) => _vm.NavigateToSourceLine(line, label);
         BpmnPreview.ReloadRequested += () => _vm.ReloadDiagramPreview();
         BpmnPreview.ZoomToFitRequested += () => _vm.ZoomToFit();
@@ -152,6 +154,8 @@ public partial class MainWindow : Window
         AddShortcut(Key.D3, ModifierKeys.Control, () => _vm.ToggleParamsPane());
         AddShortcut(Key.T, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.ToggleAppearanceTheme());
         AddShortcut(Key.L, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.LocateActiveFileInSidebar());
+        AddShortcut(Key.Left, ModifierKeys.Alt, () => _vm.NavigateBack());
+        AddShortcut(Key.Right, ModifierKeys.Alt, () => _vm.NavigateForward());
         AddShortcut(Key.OemPlus, ModifierKeys.Control, () => _vm.ZoomIn());
         AddShortcut(Key.OemMinus, ModifierKeys.Control, () => _vm.ZoomOut());
         AddShortcut(Key.D0, ModifierKeys.Control, () => _vm.ResetZoom());
@@ -201,7 +205,7 @@ public partial class MainWindow : Window
         else if (_vm.StatusMessage is { } transient)
         {
             RenderStatusText.Text = transient;
-            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, _vm.StatusIsWarning ? "AccentAmberBrush" : "AccentNominalBrush");
         }
         else
         {
@@ -221,6 +225,55 @@ public partial class MainWindow : Window
         else
         {
             SyntaxErrorBanner.Visibility = Visibility.Collapsed;
+        }
+
+        // CallActivity Navigation History & Missing Target Banner
+        bool hasHistory = _vm.CanNavigateBack || _vm.CanNavigateForward;
+        NavHistoryPanel.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+        if (_vm.NavigationBackEntry is { } backEntry)
+        {
+            NavBackButton.Visibility = Visibility.Visible;
+            NavBackText.Text = $"\u2190 {backEntry.DisplayName}";
+            NavBackButton.ToolTip = _vm.NavigationBackTooltip;
+        }
+        else
+        {
+            NavBackButton.Visibility = Visibility.Collapsed;
+        }
+        if (_vm.NavigationForwardEntry is { } fwdEntry)
+        {
+            NavForwardButton.Visibility = Visibility.Visible;
+            NavForwardButton.ToolTip = $"Forward to {fwdEntry.FileName} (Alt+Right)";
+        }
+        else
+        {
+            NavForwardButton.Visibility = Visibility.Collapsed;
+        }
+        MenuNavigateBack.IsEnabled = _vm.CanNavigateBack;
+        MenuNavigateForward.IsEnabled = _vm.CanNavigateForward;
+
+        if (isBpmn && _vm.CallActivityNavigationError is { } navErr)
+        {
+            CallNavErrorBanner.Visibility = Visibility.Visible;
+            CallNavErrorText.Text = navErr.Message;
+            if (navErr.NeedsWorkspaceFolder)
+            {
+                CallNavErrorActionButton.Content = "Open Folder\u2026";
+                CallNavErrorActionButton.Visibility = Visibility.Visible;
+            }
+            else if (!string.IsNullOrEmpty(navErr.SourceElementId) && _vm.ResolveBpmnElementLine(navErr.SourceElementId) is not null)
+            {
+                CallNavErrorActionButton.Content = "Inspect XML";
+                CallNavErrorActionButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                CallNavErrorActionButton.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            CallNavErrorBanner.Visibility = Visibility.Collapsed;
         }
 
         // Pane Visibility & Column Widths
@@ -441,6 +494,21 @@ public partial class MainWindow : Window
     private void OnToggleParamsClick(object sender, RoutedEventArgs e) => _vm.ToggleParamsPane();
     private void OnToggleThemeClick(object sender, RoutedEventArgs e) => _vm.ToggleAppearanceTheme();
     private void OnLocateActiveClick(object sender, RoutedEventArgs e) => _vm.LocateActiveFileInSidebar();
+    private void OnNavigateBackClick(object sender, RoutedEventArgs e) => _vm.NavigateBack();
+    private void OnNavigateForwardClick(object sender, RoutedEventArgs e) => _vm.NavigateForward();
+    private void OnDismissCallNavErrorClick(object sender, RoutedEventArgs e) => _vm.DismissCallActivityNavigationError();
+    private void OnCallNavErrorActionClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.CallActivityNavigationError is not { } err) return;
+        if (err.NeedsWorkspaceFolder)
+        {
+            _vm.OpenFolderPanel();
+        }
+        else if (!string.IsNullOrEmpty(err.SourceElementId) && _vm.ResolveBpmnElementLine(err.SourceElementId) is int line)
+        {
+            _vm.NavigateToSourceLine(line, err.SourceElementId);
+        }
+    }
 
     private void OnZoomInClick(object sender, RoutedEventArgs e) => _vm.ZoomIn();
     private void OnZoomOutClick(object sender, RoutedEventArgs e) => _vm.ZoomOut();

@@ -511,6 +511,40 @@ struct TestRunner {
         try assertTrue(names.contains("approval.bpmn") && names.contains("legacy.bpmn2") && names.contains("arch.puml"), "Diagram filter must keep .bpmn, .bpmn2, and .puml")
         try assertTrue(!names.contains("notes.md"), "Diagram filter must hide non-diagram .md")
 
+        // 6b. BPMN process indexing & <callActivity> target lookup
+        let sampleWithComments = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+          <!-- <bpmn:process id="CommentedOutProcess" name="Ignored" /> -->
+          <bpmn:process id="Process_OrderApproval" name="Order &amp; Pay" isExecutable="false" />
+        </bpmn:definitions>
+        """
+        let extracted = BPMNProcessIndexer.extractProcesses(from: sampleWithComments)
+        try assertEqual(extracted.count, 1, "Must ignore commented-out process elements")
+        try assertEqual(extracted.first?.id, "Process_OrderApproval", "Must extract BPMN process ID")
+        try assertEqual(extracted.first?.name, "Order & Pay", "Must decode XML entities in process name")
+
+        let nestedSubDir = flowsDir.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedSubDir, withIntermediateDirectories: true)
+        let approvalURL = flowsDir.appendingPathComponent("approval.bpmn")
+        let childURL = nestedSubDir.appendingPathComponent("child.bpmn")
+        try sampleWithComments.write(to: approvalURL, atomically: true, encoding: .utf8)
+        let childXML = TemplateStore.blankBPMNTemplateCode.replacingOccurrences(of: "id=\"Process_1\"", with: "id=\"Process_ChildSubflow\"")
+        try childXML.write(to: childURL, atomically: true, encoding: .utf8)
+
+        let indexedScan = WorkspaceScanner.scan(rootURL: root)
+        let resolvedChild = BPMNProcessIndexer.resolve(processID: "Process_ChildSubflow", in: indexedScan.bpmnProcessIndex)
+        try assertEqual(resolvedChild?.canonicalPath, WorkspaceScanner.canonicalPath(for: childURL), "Workspace scan must index nested BPMN process IDs")
+
+        let tieBreakIndex: [String: [BPMNProcessIndexEntry]] = [
+            "Shared_Proc": [
+                BPMNProcessIndexEntry(processID: "Shared_Proc", processName: nil, fileURL: flowsDir.appendingPathComponent("a.bpmn"), canonicalPath: WorkspaceScanner.canonicalPath(for: flowsDir.appendingPathComponent("a.bpmn"))),
+                BPMNProcessIndexEntry(processID: "Shared_Proc", processName: nil, fileURL: nestedSubDir.appendingPathComponent("b.bpmn"), canonicalPath: WorkspaceScanner.canonicalPath(for: nestedSubDir.appendingPathComponent("b.bpmn")))
+            ]
+        ]
+        let preferredHit = BPMNProcessIndexer.resolve(processID: "Shared_Proc", in: tieBreakIndex, preferredDirectory: nestedSubDir)
+        try assertEqual(preferredHit?.fileURL.lastPathComponent, "b.bpmn", "Resolver must prefer same directory when duplicate process IDs exist")
+
         // 7. Export metrics & PNG-to-JPEG compositing
         let metrics = PlantUMLRenderService.computeExportMetrics(baseWidth: 800, baseHeight: 400, sizingMode: .customPixelWidth(2400))
         try assertEqual(metrics.pixelWidth, 2400, "Custom pixel width mismatch")

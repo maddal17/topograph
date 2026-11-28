@@ -179,3 +179,156 @@ public enum BPMNSourceNavigator {
         return fallbackLine
     }
 }
+
+/// Process definition extracted from a BPMN 2.0 XML file.
+public struct BPMNProcessDefinition: Sendable, Equatable {
+    public let id: String
+    public let name: String?
+
+    public init(id: String, name: String? = nil) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// Workspace index record mapping a `<bpmn:process id="...">` to its owning file.
+public struct BPMNProcessIndexEntry: Sendable, Equatable {
+    public let processID: String
+    public let processName: String?
+    public let fileURL: URL
+    public let canonicalPath: String
+
+    public init(processID: String, processName: String?, fileURL: URL, canonicalPath: String) {
+        self.processID = processID
+        self.processName = processName
+        self.fileURL = fileURL
+        self.canonicalPath = canonicalPath
+    }
+}
+
+/// Indexes `<bpmn:process id="...">` declarations across BPMN 2.0 XML documents for `<callActivity>` drill-down.
+public enum BPMNProcessIndexer {
+    private static let commentRegex = try! NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#, options: [])
+    private static let processTagRegex = try! NSRegularExpression(
+        pattern: #"<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?process\b([^>]*)/?>"#,
+        options: []
+    )
+    private static let attrRegex = try! NSRegularExpression(
+        pattern: #"\b([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: []
+    )
+
+    public static func extractProcesses(from xml: String) -> [BPMNProcessDefinition] {
+        guard !xml.isEmpty else { return [] }
+        let fullRange = NSRange(location: 0, length: (xml as NSString).length)
+        let stripped = commentRegex.stringByReplacingMatches(in: xml, options: [], range: fullRange, withTemplate: "")
+        let strippedNS = stripped as NSString
+        let strippedRange = NSRange(location: 0, length: strippedNS.length)
+
+        var seen = Set<String>()
+        var results: [BPMNProcessDefinition] = []
+
+        for match in processTagRegex.matches(in: stripped, range: strippedRange) {
+            guard match.numberOfRanges >= 2 else { continue }
+            let attrsRange = match.range(at: 1)
+            guard attrsRange.location != NSNotFound else { continue }
+            let attrsStr = strippedNS.substring(with: attrsRange)
+            let attrsNS = attrsStr as NSString
+            let attrsScanRange = NSRange(location: 0, length: attrsNS.length)
+
+            var processID: String?
+            var processName: String?
+
+            for attrMatch in attrRegex.matches(in: attrsStr, range: attrsScanRange) {
+                guard attrMatch.numberOfRanges >= 4 else { continue }
+                let key = attrsNS.substring(with: attrMatch.range(at: 1))
+                let valRange = attrMatch.range(at: 2).location != NSNotFound ? attrMatch.range(at: 2) : attrMatch.range(at: 3)
+                guard valRange.location != NSNotFound else { continue }
+                let rawVal = attrsNS.substring(with: valRange)
+                let decoded = decodeEntities(rawVal).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if key == "id", !decoded.isEmpty {
+                    processID = decoded
+                } else if key == "name", !decoded.isEmpty {
+                    processName = decoded
+                }
+            }
+
+            if let id = processID, seen.insert(id).inserted {
+                results.append(BPMNProcessDefinition(id: id, name: processName))
+            }
+        }
+
+        return results
+    }
+
+    public static func indexDirectory(at directoryURL: URL) -> [String: [BPMNProcessIndexEntry]] {
+        let fm = FileManager.default
+        let contents = (try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        var index: [String: [BPMNProcessIndexEntry]] = [:]
+        for fileURL in contents {
+            let ext = fileURL.pathExtension.lowercased()
+            guard BPMNSupport.bpmnExtensions.contains(ext) else { continue }
+            let values = try? fileURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            if values?.isDirectory == true { continue }
+            if let size = values?.fileSize, size > 2_000_000 { continue }
+            guard let xml = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
+
+            let standardized = fileURL.standardizedFileURL
+            let canonical = WorkspaceScanner.canonicalPath(for: standardized)
+            for def in extractProcesses(from: xml) {
+                index[def.id, default: []].append(
+                    BPMNProcessIndexEntry(
+                        processID: def.id,
+                        processName: def.name,
+                        fileURL: standardized,
+                        canonicalPath: canonical
+                    )
+                )
+            }
+        }
+        return index.mapValues { bucket in
+            bucket.sorted { $0.canonicalPath < $1.canonicalPath }
+        }
+    }
+
+    public static func resolve(
+        processID: String,
+        in index: [String: [BPMNProcessIndexEntry]],
+        preferredDirectory: URL? = nil
+    ) -> BPMNProcessIndexEntry? {
+        let trimmed = processID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let candidates = index[trimmed], !candidates.isEmpty else {
+            return nil
+        }
+        if candidates.count == 1 {
+            return candidates[0]
+        }
+        if let preferredDirectory {
+            let preferredDirCanonical = WorkspaceScanner.canonicalPath(for: preferredDirectory)
+            if let local = candidates.first(where: {
+                WorkspaceScanner.canonicalPath(for: $0.fileURL.deletingLastPathComponent()) == preferredDirCanonical
+            }) {
+                return local
+            }
+        }
+        return candidates.sorted { $0.canonicalPath < $1.canonicalPath }.first
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        return text
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#10;", with: "\n")
+            .replacingOccurrences(of: "&#xA;", with: "\n")
+    }
+}

@@ -21,6 +21,53 @@ public struct PathBreadcrumbSegment: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct NavigationHistoryEntry: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let fileURL: URL
+    public let canonicalPath: String
+    public let displayName: String
+    public let fileName: String
+    public let sourceElementID: String?
+    public let calledElement: String?
+
+    public init(
+        id: UUID = UUID(),
+        fileURL: URL,
+        canonicalPath: String,
+        displayName: String,
+        fileName: String,
+        sourceElementID: String? = nil,
+        calledElement: String? = nil
+    ) {
+        self.id = id
+        self.fileURL = fileURL
+        self.canonicalPath = canonicalPath
+        self.displayName = displayName
+        self.fileName = fileName
+        self.sourceElementID = sourceElementID
+        self.calledElement = calledElement
+    }
+}
+
+public struct CallActivityNavigationError: Sendable, Equatable {
+    public let calledElement: String
+    public let sourceElementID: String?
+    public let message: String
+    public let needsWorkspaceFolder: Bool
+
+    public init(calledElement: String, sourceElementID: String?, message: String, needsWorkspaceFolder: Bool) {
+        self.calledElement = calledElement
+        self.sourceElementID = sourceElementID
+        self.message = message
+        self.needsWorkspaceFolder = needsWorkspaceFolder
+    }
+}
+
+public enum NavigationHistoryBehavior {
+    case clear
+    case preserve
+}
+
 public enum CanvasBackdrop: String, CaseIterable, Identifiable, Sendable {
     case light = "Light"
     case grid = "Grid"
@@ -75,6 +122,10 @@ public final class StudioViewModel: ObservableObject {
     @Published public var exportOptions: JPEGExportOptions = JPEGExportOptions()
     @Published public var isExporting: Bool = false
     @Published public var statusMessage: String?
+    @Published public private(set) var statusIsWarning: Bool = false
+    @Published public private(set) var navigationBackStack: [NavigationHistoryEntry] = []
+    @Published public private(set) var navigationForwardStack: [NavigationHistoryEntry] = []
+    @Published public var callActivityNavigationError: CallActivityNavigationError?
     @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
     @Published public var zoomFitNonce: UUID = UUID()
     @Published public var previewReloadNonce: UUID = UUID()
@@ -528,6 +579,7 @@ public final class StudioViewModel: ObservableObject {
     public func createFromTemplate(_ template: DiagramTemplate) {
         guard confirmDiscardUntitledIfDirty() else { return }
         syncActiveBufferDirtyState()
+        clearNavigationHistory()
         suggestedUntitledStem = template.kind.suggestedFileStem
         loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
         if !isTextVisible && !isDiagramVisible {
@@ -543,6 +595,7 @@ public final class StudioViewModel: ObservableObject {
     public func createBlankDiagram() {
         guard confirmDiscardUntitledIfDirty() else { return }
         syncActiveBufferDirtyState()
+        clearNavigationHistory()
         let code = TemplateStore.blankTemplateCode
         suggestedUntitledStem = "diagram"
         loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
@@ -555,6 +608,7 @@ public final class StudioViewModel: ObservableObject {
     public func createBlankBPMNDiagram() {
         guard confirmDiscardUntitledIfDirty() else { return }
         syncActiveBufferDirtyState()
+        clearNavigationHistory()
         let code = TemplateStore.blankBPMNTemplateCode
         suggestedUntitledStem = "bpmn-process"
         loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
@@ -626,7 +680,12 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    public func openFile(at url: URL) {
+    public func openFile(at url: URL, historyBehavior: NavigationHistoryBehavior = .clear) {
+        if historyBehavior == .clear {
+            clearNavigationHistory()
+        } else {
+            callActivityNavigationError = nil
+        }
         syncActiveBufferDirtyState()
         let standardized = url.standardizedFileURL
         let key = WorkspaceScanner.canonicalPath(for: standardized)
@@ -823,6 +882,9 @@ public final class StudioViewModel: ObservableObject {
         restoreSavedExpansion: Bool = false
     ) {
         let standardizedURL = url.standardizedFileURL
+        if workspaceFolderURL.map(WorkspaceScanner.canonicalPath(for:)) != WorkspaceScanner.canonicalPath(for: standardizedURL) {
+            clearNavigationHistory()
+        }
         workspaceFolderURL = standardizedURL
         isSidebarVisible = true
         sidebarSearchQuery = ""
@@ -902,6 +964,7 @@ public final class StudioViewModel: ObservableObject {
         guard confirmDiscardIfDirty() else { return }
         stopWatchingFolder()
         workspaceScanTask?.cancel()
+        clearNavigationHistory()
         workspaceFolderURL = nil
         workspaceScanResult = nil
         expandedFolderPaths.removeAll()
@@ -1173,6 +1236,14 @@ public final class StudioViewModel: ObservableObject {
         }
         expandedFolderPaths = updatedExpanded
         persistExpandedFolders()
+
+        // Migrate navigation history entries for renamed file or folder
+        navigationBackStack = navigationBackStack.map {
+            Self.migratedNavigationEntry($0, oldCanonical: oldCanonical, oldPrefix: oldPrefix, destURL: destURL, newCanonical: newCanonical)
+        }
+        navigationForwardStack = navigationForwardStack.map {
+            Self.migratedNavigationEntry($0, oldCanonical: oldCanonical, oldPrefix: oldPrefix, destURL: destURL, newCanonical: newCanonical)
+        }
 
         // Migrate active document URL & mode if renamed directly or via ancestor folder
         if let activeCanonical = activeCanonicalFilePath {
@@ -1951,6 +2022,242 @@ public final class StudioViewModel: ObservableObject {
         jumpToLineTrigger = (line, UUID())
     }
 
+    // MARK: - BPMN CallActivity Cross-File Navigation
+
+    public var canNavigateBack: Bool {
+        !navigationBackStack.isEmpty
+    }
+
+    public var canNavigateForward: Bool {
+        !navigationForwardStack.isEmpty
+    }
+
+    public var navigationBackEntry: NavigationHistoryEntry? {
+        navigationBackStack.last
+    }
+
+    public var navigationForwardEntry: NavigationHistoryEntry? {
+        navigationForwardStack.last
+    }
+
+    public var navigationBackTooltip: String {
+        guard let back = navigationBackStack.last else { return "Navigate Back" }
+        let chain = (navigationBackStack.map(\.displayName) + [documentBaseName]).joined(separator: " → ")
+        return "Back to \(back.fileName) (⌘[)\nHistory: \(chain)"
+    }
+
+    public func resolveCalledBPMNProcess(_ calledElement: String) -> BPMNProcessIndexEntry? {
+        let trimmed = calledElement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let activeCanonical = activeCanonicalFilePath
+        let preferredDir = currentFileURL?.deletingLastPathComponent()
+
+        // 1. Check unsaved BPMN buffers first (live edits)
+        var bufferMatches: [BPMNProcessIndexEntry] = []
+        for (path, buffer) in unsavedBuffers {
+            if path == activeCanonical { continue }
+            guard BPMNSupport.detectMode(for: buffer.url, content: buffer.content) == .bpmn else { continue }
+            for def in BPMNProcessIndexer.extractProcesses(from: buffer.content) where def.id == trimmed {
+                bufferMatches.append(
+                    BPMNProcessIndexEntry(
+                        processID: def.id,
+                        processName: def.name,
+                        fileURL: buffer.url.standardizedFileURL,
+                        canonicalPath: path
+                    )
+                )
+            }
+        }
+        if !bufferMatches.isEmpty {
+            return BPMNProcessIndexer.resolve(
+                processID: trimmed,
+                in: [trimmed: bufferMatches],
+                preferredDirectory: preferredDir
+            )
+        }
+
+        // 2. Check workspace scan index (skipping dirty files whose in-memory XML removed this process ID)
+        if let index = workspaceScanResult?.bpmnProcessIndex, let rawBucket = index[trimmed], !rawBucket.isEmpty {
+            let liveBucket = rawBucket.filter { entry in
+                guard entry.canonicalPath != activeCanonical else { return false }
+                if let dirtyBuf = unsavedBuffers[entry.canonicalPath] {
+                    return BPMNProcessIndexer.extractProcesses(from: dirtyBuf.content).contains(where: { $0.id == trimmed })
+                }
+                return true
+            }
+            if let hit = BPMNProcessIndexer.resolve(
+                processID: trimmed,
+                in: [trimmed: liveBucket],
+                preferredDirectory: preferredDir
+            ) {
+                return hit
+            }
+        }
+
+        // 3. Fallback when single file opened without a workspace folder: check sibling BPMN files
+        if workspaceScanResult == nil, let siblingDir = preferredDir {
+            let siblingIndex = BPMNProcessIndexer.indexDirectory(at: siblingDir)
+            if let hit = BPMNProcessIndexer.resolve(processID: trimmed, in: siblingIndex, preferredDirectory: siblingDir),
+               hit.canonicalPath != activeCanonical {
+                return hit
+            }
+        }
+
+        return nil
+    }
+
+    public func openCalledBPMNProcess(calledElement: String, sourceElementID: String? = nil, elementName: String? = nil) {
+        guard !isBPMNSimulationActive else { return }
+        let trimmed = calledElement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        callActivityNavigationError = nil
+
+        if BPMNProcessIndexer.extractProcesses(from: sourceCode).contains(where: { $0.id == trimmed }) {
+            if let sourceElementID, let line = resolveBPMNElementLine(sourceElementID) {
+                jumpToLineTrigger = (line, UUID())
+            }
+            showTransientStatus("Process “\(trimmed)” is defined in this file")
+            return
+        }
+
+        guard let target = resolveCalledBPMNProcess(trimmed) else {
+            let needsWorkspace = workspaceFolderURL == nil
+            let msg = needsWorkspace
+                ? "Process “\(trimmed)” not found in this folder — open a workspace folder to resolve cross-file Call Activities."
+                : "Called process “\(trimmed)” was not found in any .bpmn file in this workspace."
+            callActivityNavigationError = CallActivityNavigationError(
+                calledElement: trimmed,
+                sourceElementID: sourceElementID,
+                message: msg,
+                needsWorkspaceFolder: needsWorkspace
+            )
+            showTransientStatus("Missing target process “\(trimmed)”", isWarning: true)
+            return
+        }
+
+        guard FileManager.default.fileExists(atPath: target.fileURL.path) else {
+            callActivityNavigationError = CallActivityNavigationError(
+                calledElement: trimmed,
+                sourceElementID: sourceElementID,
+                message: "Target file “\(target.fileURL.lastPathComponent)” for process “\(trimmed)” no longer exists on disk.",
+                needsWorkspaceFolder: false
+            )
+            refreshWorkspaceTree(silent: true)
+            showTransientStatus("Target file missing for “\(trimmed)”", isWarning: true)
+            return
+        }
+
+        guard confirmDiscardUntitledIfDirty() else { return }
+
+        if let currentURL = currentFileURL {
+            navigationBackStack.append(makeHistoryEntry(for: currentURL, sourceElementID: sourceElementID, calledElement: trimmed))
+            if navigationBackStack.count > 40 {
+                navigationBackStack.removeFirst(navigationBackStack.count - 40)
+            }
+        }
+        navigationForwardStack.removeAll()
+
+        openFile(at: target.fileURL, historyBehavior: .preserve)
+        focusedTreeEntryID = target.canonicalPath
+        sidebarScrollToEntryRequest = (target.canonicalPath, UUID())
+        showTransientStatus("Opened “\(trimmed)” → \(target.fileURL.lastPathComponent)")
+    }
+
+    public func navigateBack() {
+        guard let target = navigationBackStack.last else { return }
+        guard confirmDiscardUntitledIfDirty() else { return }
+        guard FileManager.default.fileExists(atPath: target.fileURL.path) else {
+            navigationBackStack.removeLast()
+            showTransientStatus("Previous file “\(target.fileName)” no longer exists", isWarning: true)
+            return
+        }
+
+        if let currentURL = currentFileURL {
+            navigationForwardStack.append(makeHistoryEntry(for: currentURL))
+        }
+        navigationBackStack.removeLast()
+
+        openFile(at: target.fileURL, historyBehavior: .preserve)
+        focusedTreeEntryID = target.canonicalPath
+        sidebarScrollToEntryRequest = (target.canonicalPath, UUID())
+        showTransientStatus("Returned to \(target.fileName)")
+    }
+
+    public func navigateForward() {
+        guard let target = navigationForwardStack.last else { return }
+        guard confirmDiscardUntitledIfDirty() else { return }
+        guard FileManager.default.fileExists(atPath: target.fileURL.path) else {
+            navigationForwardStack.removeLast()
+            showTransientStatus("Forward file “\(target.fileName)” no longer exists", isWarning: true)
+            return
+        }
+
+        if let currentURL = currentFileURL {
+            navigationBackStack.append(makeHistoryEntry(for: currentURL))
+        }
+        navigationForwardStack.removeLast()
+
+        openFile(at: target.fileURL, historyBehavior: .preserve)
+        focusedTreeEntryID = target.canonicalPath
+        sidebarScrollToEntryRequest = (target.canonicalPath, UUID())
+        showTransientStatus("Opened \(target.fileName)")
+    }
+
+    public func dismissCallActivityNavigationError() {
+        callActivityNavigationError = nil
+    }
+
+    private func clearNavigationHistory() {
+        navigationBackStack.removeAll()
+        navigationForwardStack.removeAll()
+        callActivityNavigationError = nil
+    }
+
+    private func makeHistoryEntry(
+        for url: URL,
+        sourceElementID: String? = nil,
+        calledElement: String? = nil
+    ) -> NavigationHistoryEntry {
+        let standardized = url.standardizedFileURL
+        return NavigationHistoryEntry(
+            fileURL: standardized,
+            canonicalPath: WorkspaceScanner.canonicalPath(for: standardized),
+            displayName: standardized.deletingPathExtension().lastPathComponent,
+            fileName: standardized.lastPathComponent,
+            sourceElementID: sourceElementID,
+            calledElement: calledElement
+        )
+    }
+
+    private static func migratedNavigationEntry(
+        _ entry: NavigationHistoryEntry,
+        oldCanonical: String,
+        oldPrefix: String,
+        destURL: URL,
+        newCanonical: String
+    ) -> NavigationHistoryEntry {
+        let updatedURL: URL?
+        if entry.canonicalPath == oldCanonical {
+            updatedURL = destURL
+        } else if entry.canonicalPath.hasPrefix(oldPrefix) {
+            let suffix = String(entry.canonicalPath.dropFirst(oldPrefix.count))
+            updatedURL = destURL.appendingPathComponent(suffix).standardizedFileURL
+        } else {
+            updatedURL = nil
+        }
+        guard let updatedURL else { return entry }
+        return NavigationHistoryEntry(
+            id: entry.id,
+            fileURL: updatedURL,
+            canonicalPath: WorkspaceScanner.canonicalPath(for: updatedURL),
+            displayName: updatedURL.deletingPathExtension().lastPathComponent,
+            fileName: updatedURL.lastPathComponent,
+            sourceElementID: entry.sourceElementID,
+            calledElement: entry.calledElement
+        )
+    }
+
     public func resolveDiagramHit(_ hit: DiagramHitContext) -> DiagramSourceLocation? {
         DiagramSourceNavigator.resolve(
             hit: hit,
@@ -2046,13 +2353,16 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func showTransientStatus(_ msg: String) {
+    private func showTransientStatus(_ msg: String, isWarning: Bool = false) {
+        statusIsWarning = isWarning
         statusMessage = msg
         statusClearTask?.cancel()
+        let timeoutNs: UInt64 = isWarning ? 6_000_000_000 : 4_000_000_000
         statusClearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
             self?.statusMessage = nil
+            self?.statusIsWarning = false
         }
     }
 

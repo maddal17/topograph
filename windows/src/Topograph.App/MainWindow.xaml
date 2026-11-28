@@ -57,6 +57,8 @@
                 <Separator />
                 <MenuItem x:Name="MenuBlueprintTheme" Header="_Blueprint CAD Theme" InputGestureText="Ctrl+Alt+T" IsCheckable="True" Click="OnToggleThemeClick" />
                 <MenuItem Header="_Locate Active File in Sidebar" InputGestureText="Ctrl+Shift+L" Click="OnLocateActiveClick" />
+                <MenuItem x:Name="MenuNavigateBack" Header="Navigate _Back" InputGestureText="Alt+Left" IsEnabled="False" Click="OnNavigateBackClick" />
+                <MenuItem x:Name="MenuNavigateForward" Header="Navigate _Forward" InputGestureText="Alt+Right" IsEnabled="False" Click="OnNavigateForwardClick" />
                 <Separator />
                 <MenuItem Header="Zoom _In" InputGestureText="Ctrl++" Click="OnZoomInClick" />
                 <MenuItem Header="Zoom _Out" InputGestureText="Ctrl+-" Click="OnZoomOutClick" />
@@ -163,6 +165,33 @@
                         ToolTip="Quick Open file (Ctrl+P)">
                     <TextBlock Text="Quick Open  Ctrl+P" FontFamily="Cascadia Mono, Consolas" FontSize="10" />
                 </Button>
+                <StackPanel x:Name="NavHistoryPanel"
+                            DockPanel.Dock="Left"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="0,0,6,0"
+                            Visibility="Collapsed">
+                    <Button x:Name="NavBackButton"
+                            Style="{StaticResource BlueprintButtonStyle}"
+                            Padding="7,1"
+                            Margin="0,0,4,0"
+                            Click="OnNavigateBackClick">
+                        <TextBlock x:Name="NavBackText"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   MaxWidth="170"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource AccentBrush}" />
+                    </Button>
+                    <Button x:Name="NavForwardButton"
+                            Style="{StaticResource BlueprintButtonStyle}"
+                            Padding="6,1"
+                            Visibility="Collapsed"
+                            Click="OnNavigateForwardClick">
+                        <TextBlock Text="→" FontSize="10.5" FontWeight="Bold" />
+                    </Button>
+                    <Border Width="1" Height="12" Background="{DynamicResource HairlineBrush}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
                 <ItemsControl x:Name="BreadcrumbsHost" VerticalAlignment="Center">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -222,8 +251,43 @@
 
             <!-- Diagram / BPMN Preview Host -->
             <Grid x:Name="PreviewContainer" Grid.Column="4">
-                <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
-                <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border x:Name="CallNavErrorBanner"
+                        Grid.Row="0"
+                        Visibility="Collapsed"
+                        Background="#28F59E0B"
+                        BorderBrush="{DynamicResource AccentAmberBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="10,6">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="CallNavErrorActionButton"
+                                    Style="{StaticResource BlueprintButtonStyle}"
+                                    Padding="8,2"
+                                    Margin="8,0,4,0"
+                                    Click="OnCallNavErrorActionClick" />
+                            <Button Style="{StaticResource FlatIconButtonStyle}"
+                                    Content="✕"
+                                    FontSize="11"
+                                    Padding="5,1"
+                                    ToolTip="Dismiss"
+                                    Click="OnDismissCallNavErrorClick" />
+                        </StackPanel>
+                        <TextBlock x:Name="CallNavErrorText"
+                                   FontWeight="SemiBold"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource AccentAmberBrush}"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                    </DockPanel>
+                </Border>
+                <Grid Grid.Row="1">
+                    <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
+                    <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
+                </Grid>
             </Grid>
 
             <GridSplitter x:Name="Splitter3" Grid.Column="5" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
