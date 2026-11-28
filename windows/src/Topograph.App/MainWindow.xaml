@@ -79,17 +79,6 @@
                            FontSize="12.5"
                            Foreground="{DynamicResource PrimaryTextBrush}"
                            VerticalAlignment="Center" />
-                <Border x:Name="ModeBadgeBorder"
-                        Margin="8,0,0,0"
-                        Padding="6,2"
-                        CornerRadius="3"
-                        BorderThickness="1"
-                        VerticalAlignment="Center">
-                    <TextBlock x:Name="ModeBadgeText"
-                               FontFamily="Cascadia Mono, Consolas"
-                               FontWeight="Bold"
-                               FontSize="9.5" />
-                </Border>
                 <Ellipse x:Name="DirtyDot"
                          Width="7"
                          Height="7"
@@ -189,7 +178,7 @@
         <!-- 4-Pane Workspace Grid -->
         <Grid x:Name="WorkspaceGrid" Grid.Row="5">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="SidebarCol" Width="264" MinWidth="220" />
+                <ColumnDefinition x:Name="SidebarCol" Width="272" MinWidth="220" />
                 <ColumnDefinition x:Name="Splitter1Col" Width="5" />
                 <ColumnDefinition x:Name="TextCol" Width="1*" MinWidth="200" />
                 <ColumnDefinition x:Name="Splitter2Col" Width="5" />

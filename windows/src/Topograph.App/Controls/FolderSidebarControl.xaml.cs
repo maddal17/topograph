@@ -66,9 +66,10 @@ public partial class FolderSidebarControl : UserControl
         _isUpdatingSelection = true;
         TreeListBox.Items.Clear();
 
+        var collidingPaths = CollidingStemPaths(_vm.WorkspaceScanResult?.RootNode);
         foreach (var entry in _vm.VisibleWorkspaceEntries)
         {
-            var item = CreateRowItem(entry);
+            var item = CreateRowItem(entry, collidingPaths);
             TreeListBox.Items.Add(item);
             if (_vm.FocusedTreeEntryId == entry.Id)
             {
@@ -79,17 +80,71 @@ public partial class FolderSidebarControl : UserControl
         _isUpdatingSelection = false;
     }
 
-    private ListBoxItem CreateRowItem(FlatTreeEntry entry)
+    private static HashSet<string> CollidingStemPaths(FileTreeNode? root)
+    {
+        var collisions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root is null) return collisions;
+
+        void Visit(FileTreeNode dir)
+        {
+            var groups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var child in dir.Children)
+            {
+                if (child.IsDirectory)
+                {
+                    Visit(child);
+                }
+                else if (child.IsDiagramFile)
+                {
+                    var stem = Path.GetFileNameWithoutExtension(child.Name);
+                    if (!groups.TryGetValue(stem, out var list))
+                    {
+                        list = [];
+                        groups[stem] = list;
+                    }
+                    list.Add(child.Id);
+                }
+            }
+
+            foreach (var ids in groups.Values)
+            {
+                if (ids.Count > 1)
+                {
+                    foreach (var id in ids) collisions.Add(id);
+                }
+            }
+        }
+
+        Visit(root);
+        return collisions;
+    }
+
+    private ListBoxItem CreateRowItem(FlatTreeEntry entry, HashSet<string> collidingPaths)
     {
         var panel = new DockPanel
         {
-            Margin = new Thickness(8 + entry.Depth * 14, 2, 8, 2)
+            Margin = new Thickness(5 + entry.Depth * 10, 2, 4, 2)
         };
 
         var node = entry.Node;
         bool isDirty = _vm is not null && (node.IsDirectory
-            ? _vm.DirectoryHasUnsavedChanges(node)
+            ? (!entry.IsExpanded && _vm.DirectoryHasUnsavedChanges(node))
             : _vm.HasUnsavedChanges(node.Id));
+
+        if (node.IsDirectory && !entry.IsExpanded && node.PlantUmlDescendantCount > 0)
+        {
+            var countText = new TextBlock
+            {
+                Text = node.PlantUmlDescendantCount.ToString(),
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 10,
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            countText.SetResourceReference(TextBlock.ForegroundProperty, "TertiaryTextBrush");
+            DockPanel.SetDock(countText, Dock.Right);
+            panel.Children.Add(countText);
+        }
 
         if (isDirty)
         {
@@ -98,7 +153,7 @@ public partial class FolderSidebarControl : UserControl
                 Width = 7,
                 Height = 7,
                 CornerRadius = new CornerRadius(4),
-                Margin = new Thickness(6, 0, 0, 0),
+                Margin = new Thickness(4, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             dot.SetResourceReference(Border.BackgroundProperty, "AccentAmberBrush");
@@ -120,7 +175,7 @@ public partial class FolderSidebarControl : UserControl
             Text = badge,
             FontFamily = new FontFamily("Segoe UI Symbol, Cascadia Mono"),
             FontSize = 11.5,
-            Margin = new Thickness(0, 0, 6, 0),
+            Margin = new Thickness(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
         iconText.SetResourceReference(TextBlock.ForegroundProperty, node.IsPlantUmlFile
@@ -129,9 +184,14 @@ public partial class FolderSidebarControl : UserControl
         DockPanel.SetDock(iconText, Dock.Left);
         panel.Children.Add(iconText);
 
+        bool showExtension = node.IsDirectory || !node.IsDiagramFile || collidingPaths.Contains(node.Id);
+        var displayName = showExtension ? node.Name : Path.GetFileNameWithoutExtension(node.Name);
+
         var nameText = new TextBlock
         {
-            Text = node.Name,
+            Text = displayName,
+            FontFamily = new FontFamily("Segoe UI, Sans-Serif"),
+            FontWeight = node.IsDirectory ? FontWeights.SemiBold : FontWeights.Normal,
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
@@ -145,6 +205,7 @@ public partial class FolderSidebarControl : UserControl
         {
             Content = panel,
             Tag = entry,
+            ToolTip = node.Name,
             ContextMenu = BuildContextMenu(node)
         };
         return lbi;
@@ -240,9 +301,39 @@ public partial class FolderSidebarControl : UserControl
         else _vm.SaveDocument();
     }
 
-    private void OnExpandAllClick(object sender, RoutedEventArgs e) => _vm?.ExpandAllFolders();
-    private void OnCollapseAllClick(object sender, RoutedEventArgs e) => _vm?.CollapseAllFolders();
-    private void OnRefreshClick(object sender, RoutedEventArgs e) => _vm?.RefreshWorkspaceTree(silent: false);
+    private void OnWorkspaceMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var menu = new ContextMenu();
+
+        var expandAll = new MenuItem { Header = "Expand All Folders" };
+        expandAll.Click += (_, _) => _vm.ExpandAllFolders();
+        menu.Items.Add(expandAll);
+
+        var collapseAll = new MenuItem { Header = "Collapse All Folders" };
+        collapseAll.Click += (_, _) => _vm.CollapseAllFolders();
+        menu.Items.Add(collapseAll);
+
+        var refresh = new MenuItem { Header = "Refresh Workspace" };
+        refresh.Click += (_, _) => _vm.RefreshWorkspaceTree(silent: false);
+        menu.Items.Add(refresh);
+
+        if (_vm.WorkspaceFolderPath is { } wsPath)
+        {
+            menu.Items.Add(new Separator());
+            var reveal = new MenuItem { Header = "Reveal Folder in Explorer" };
+            reveal.Click += (_, _) => _vm.OpenInExplorer(wsPath);
+            menu.Items.Add(reveal);
+        }
+
+        menu.Items.Add(new Separator());
+        var closeFolder = new MenuItem { Header = "Close Folder" };
+        closeFolder.Click += (_, _) => _vm.CloseWorkspaceFolder();
+        menu.Items.Add(closeFolder);
+
+        menu.PlacementTarget = WorkspaceMenuButton;
+        menu.IsOpen = true;
+    }
 
     private void OnFilterDiagramsToggleClick(object sender, RoutedEventArgs e)
     {

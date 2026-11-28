@@ -172,9 +172,6 @@ public partial class MainWindow : Window
         DirtyDot.Visibility = _vm.IsDirty ? Visibility.Visible : Visibility.Collapsed;
 
         bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
-        ModeBadgeText.Text = isBpmn ? "BPMN 2.0" : "PUML";
-        ModeBadgeBorder.SetResourceReference(Border.BorderBrushProperty, isBpmn ? "AccentBrush" : "AccentNominalBrush");
-        ModeBadgeText.SetResourceReference(TextBlock.ForegroundProperty, isBpmn ? "AccentBrush" : "AccentNominalBrush");
 
         BpmnSimToolbarPanel.Visibility = (_vm.IsDiagramVisible && isBpmn) ? Visibility.Visible : Visibility.Collapsed;
         SimToggleButton.Content = _vm.IsBpmnSimulationActive ? "■ Stop" : "▶ Simulate";
@@ -322,7 +319,7 @@ public partial class MainWindow : Window
 
         SidebarControl.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
         SidebarCol.MinWidth = s ? 220 : 0;
-        SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(264)) : new GridLength(0);
+        SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
         bool showS1 = s && (t || d || p);
         Splitter1.Visibility = showS1 ? Visibility.Visible : Visibility.Collapsed;
         Splitter1Col.Width = showS1 ? new GridLength(5) : new GridLength(0);

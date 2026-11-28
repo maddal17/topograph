@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 struct StudioMainWindowView: View {
     @ObservedObject var viewModel: StudioViewModel
 
-    @State private var sidebarWidth: CGFloat = 264
+    @State private var sidebarWidth: CGFloat = 272
     @State private var textSplitRatio: CGFloat = 0.44
     @State private var inspectorWidth: CGFloat = 290
     @State private var dragStartSidebarWidth: CGFloat?
@@ -63,8 +63,8 @@ struct StudioMainWindowView: View {
     private func splitContent(totalWidth: CGFloat) -> some View {
         let dividerWidth: CGFloat = 7
         if viewModel.isSidebarVisible {
-            let maxSidebar = max(252, min(380, totalWidth * 0.32))
-            let clampedSidebar = min(max(252, sidebarWidth), maxSidebar)
+            let maxSidebar = max(220, min(500, totalWidth * 0.42))
+            let clampedSidebar = min(max(220, sidebarWidth), maxSidebar)
             let contentWidth = max(320, totalWidth - clampedSidebar - dividerWidth)
 
             HStack(spacing: 0) {
@@ -78,7 +78,7 @@ struct StudioMainWindowView: View {
                             dragStartSidebarWidth = clampedSidebar
                         }
                         let base = dragStartSidebarWidth ?? clampedSidebar
-                        sidebarWidth = min(max(base + delta, 252), maxSidebar)
+                        sidebarWidth = min(max(base + delta, 220), maxSidebar)
                     },
                     onEnded: {
                         dragStartSidebarWidth = nil
@@ -261,32 +261,7 @@ struct StudioMainWindowView: View {
                     .foregroundStyle(theme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
-
-                if viewModel.documentMode == .bpmn {
-                    Text(theme.isBlueprint ? "BPMN 2.0" : "BPMN")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.accent.opacity(0.16))
-                        .foregroundStyle(theme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.cornerRadius)
-                                .stroke(theme.accent.opacity(0.35), lineWidth: 1)
-                        )
-                } else if theme.isBlueprint {
-                    Text("PUML")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.accentNominal.opacity(0.14))
-                        .foregroundStyle(theme.accentNominal)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.cornerRadius)
-                                .stroke(theme.accentNominal.opacity(0.35), lineWidth: 1)
-                        )
-                }
+                    .layoutPriority(1)
 
                 if viewModel.isDirty {
                     Circle()

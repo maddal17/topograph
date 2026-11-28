@@ -48,23 +48,19 @@
                 </Grid.RowDefinitions>
 
                 <!-- Workspace Folder Header -->
-                <DockPanel Grid.Row="0" Margin="10,7">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button Style="{StaticResource FlatIconButtonStyle}" Click="OnExpandAllClick" ToolTip="Expand All Folders">
-                            <TextBlock Text="⊞" FontSize="12" />
-                        </Button>
-                        <Button Style="{StaticResource FlatIconButtonStyle}" Click="OnCollapseAllClick" ToolTip="Collapse All Folders">
-                            <TextBlock Text="⊟" FontSize="12" />
-                        </Button>
-                        <Button Style="{StaticResource FlatIconButtonStyle}" Click="OnRefreshClick" ToolTip="Refresh Workspace">
-                            <TextBlock Text="↻" FontSize="12" />
-                        </Button>
-                    </StackPanel>
+                <DockPanel Grid.Row="0" Margin="8,6">
+                    <Button x:Name="WorkspaceMenuButton"
+                            DockPanel.Dock="Right"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Click="OnWorkspaceMenuClick"
+                            ToolTip="Folder Options">
+                        <TextBlock Text="⋯" FontSize="13" FontWeight="Bold" />
+                    </Button>
                     <TextBlock x:Name="WorkspaceNameText"
                                VerticalAlignment="Center"
-                               FontFamily="Cascadia Mono, Consolas"
-                               FontWeight="Bold"
-                               FontSize="11.5"
+                               FontFamily="Segoe UI, Sans-Serif"
+                               FontWeight="SemiBold"
+                               FontSize="12"
                                TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource PrimaryTextBrush}" />
                 </DockPanel>

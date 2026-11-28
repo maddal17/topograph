@@ -172,17 +172,16 @@ struct FolderSidebarView: View {
                 .font(.caption)
                 .foregroundStyle(theme.isBlueprint ? theme.accent : theme.secondaryText)
 
-            Text(theme.isBlueprint
-                 ? "WS // \((viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer").uppercased())"
-                 : (viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer"))
-                .font(theme.isBlueprint ? .system(size: 11, weight: .bold, design: .monospaced) : .caption.weight(.semibold))
+            Text(viewModel.workspaceFolderURL?.lastPathComponent ?? "Explorer")
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(theme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 if !viewModel.unsavedBuffers.isEmpty {
                     Button {
                         viewModel.saveAllDocuments()
@@ -196,15 +195,6 @@ struct FolderSidebarView: View {
                 }
 
                 Button {
-                    viewModel.promptNewFolder()
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("New Folder…")
-
-                Button {
                     viewModel.locateActiveFileInSidebar()
                 } label: {
                     Image(systemName: "scope")
@@ -214,39 +204,22 @@ struct FolderSidebarView: View {
                 .disabled(viewModel.currentFileURL == nil)
                 .help("Locate Active File in Sidebar (⇧⌘L)")
 
-                Button {
-                    viewModel.expandAllFolders()
-                } label: {
-                    Image(systemName: "rectangle.expand.vertical")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Expand All Folders")
-
-                Button {
-                    viewModel.collapseAllFolders()
-                } label: {
-                    Image(systemName: "rectangle.compress.vertical")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Collapse All Folders")
-
-                Button {
-                    viewModel.refreshWorkspaceTree()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Refresh Folder Tree")
-
                 Menu {
                     Button("Quick Open… (⌘P)") {
                         viewModel.openQuickOpen()
                     }
                     Button("New Folder…") {
                         viewModel.promptNewFolder()
+                    }
+                    Divider()
+                    Button("Expand All Folders") {
+                        viewModel.expandAllFolders()
+                    }
+                    Button("Collapse All Folders") {
+                        viewModel.collapseAllFolders()
+                    }
+                    Button("Refresh Folder Tree") {
+                        viewModel.refreshWorkspaceTree()
                     }
                     Divider()
                     if let rootURL = viewModel.workspaceFolderURL {
@@ -271,7 +244,7 @@ struct FolderSidebarView: View {
                 .help("Folder Options")
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(theme.cardHeaderBackground)
     }
@@ -379,6 +352,7 @@ struct FolderSidebarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()
         } else {
+            let collidingPaths = Self.collidingStemPaths(in: viewModel.workspaceScanResult?.rootNode)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
@@ -394,6 +368,7 @@ struct FolderSidebarView: View {
                                 isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
                                 isFocused: isTreeFocused && entry.id == viewModel.focusedTreeEntryID,
                                 hasUnsavedChanges: rowUnsaved,
+                                showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
                                 onSelect: {
                                     isTreeFocused = true
                                     viewModel.focusedTreeEntryID = entry.id
@@ -525,6 +500,27 @@ struct FolderSidebarView: View {
         .background(theme.statusBarBackground)
     }
 
+    private static func collidingStemPaths(in root: FileTreeNode?) -> Set<String> {
+        guard let root else { return [] }
+        var collisions = Set<String>()
+        func visit(_ dir: FileTreeNode) {
+            var groups: [String: [String]] = [:]
+            for child in dir.children {
+                if child.isDirectory {
+                    visit(child)
+                } else if child.isDiagramFile {
+                    let stem = child.url.deletingPathExtension().lastPathComponent.lowercased()
+                    groups[stem, default: []].append(child.id)
+                }
+            }
+            for ids in groups.values where ids.count > 1 {
+                collisions.formUnion(ids)
+            }
+        }
+        visit(root)
+        return collisions
+    }
+
     private func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -593,6 +589,7 @@ private struct FileTreeRowView: View {
     let isSelected: Bool
     let isFocused: Bool
     let hasUnsavedChanges: Bool
+    let showFileExtension: Bool
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
     let onNewDiagramHere: (DiagramTemplate?) -> Void
@@ -608,37 +605,41 @@ private struct FileTreeRowView: View {
 
     @State private var isHovering = false
 
+    private var displayName: String {
+        if entry.node.isDirectory || showFileExtension {
+            return entry.node.name
+        }
+        return entry.node.url.deletingPathExtension().lastPathComponent
+    }
+
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             if entry.node.isDirectory {
                 Image(systemName: entry.isExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(theme.secondaryText)
-                    .frame(width: 11, height: 11)
-            } else {
-                Spacer()
-                    .frame(width: 11)
+                    .frame(width: 9, height: 10)
             }
 
             Image(systemName: iconName)
                 .font(.system(size: 12))
                 .foregroundStyle(iconColor)
-                .frame(width: 14)
+                .frame(width: 13)
 
-            Text(entry.node.name)
+            Text(displayName)
                 .font(.system(
-                    size: theme.isBlueprint ? 12 : 12.5,
-                    weight: (isSelected || entry.node.isDirectory) ? .semibold : .regular,
-                    design: theme.isBlueprint ? .monospaced : .default
+                    size: 12.5,
+                    weight: (isSelected || entry.node.isDirectory) ? .semibold : .regular
                 ))
                 .foregroundStyle(rowTextColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 3)
 
             if entry.node.isDirectory {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if hasUnsavedChanges {
                         Circle()
                             .fill(theme.accentAmber)
@@ -646,34 +647,21 @@ private struct FileTreeRowView: View {
                             .help("Contains files with unsaved edits")
                     }
                     if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
-                        Text(theme.isBlueprint ? "[\(entry.node.plantUMLDescendantCount)]" : "\(entry.node.plantUMLDescendantCount)")
+                        Text("\(entry.node.plantUMLDescendantCount)")
                             .font(.system(size: 10, design: .monospaced).monospacedDigit())
                             .foregroundStyle(theme.tertiaryText)
                     }
                 }
-            } else {
-                HStack(spacing: 5) {
-                    if theme.isBlueprint, let tag = blueprintFormatTag {
-                        Text(tag)
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(iconColor.opacity(0.14))
-                            .foregroundStyle(iconColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                    }
-                    if hasUnsavedChanges {
-                        Circle()
-                            .fill(theme.accentAmber)
-                            .frame(width: 7, height: 7)
-                            .help("Unsaved changes — press ⌘S or right-click to save")
-                    }
-                }
+            } else if hasUnsavedChanges {
+                Circle()
+                    .fill(theme.accentAmber)
+                    .frame(width: 7, height: 7)
+                    .help("Unsaved changes — press ⌘S or right-click to save")
             }
         }
-        .padding(.leading, CGFloat(entry.depth) * 14 + 8)
-        .padding(.trailing, 8)
-        .padding(.vertical, 4)
+        .padding(.leading, CGFloat(entry.depth) * 10 + 6)
+        .padding(.trailing, 5)
+        .padding(.vertical, 3.5)
         .background(rowBackground)
         .overlay(alignment: .leading) {
             ZStack(alignment: .leading) {
@@ -682,7 +670,7 @@ private struct FileTreeRowView: View {
                         Rectangle()
                             .fill(theme.hairline.opacity(theme.isBlueprint ? 0.85 : 0.45))
                             .frame(width: 1)
-                            .padding(.leading, CGFloat(level) * 14 + 13)
+                            .padding(.leading, CGFloat(level) * 10 + 10)
                     }
                 }
                 if theme.isBlueprint && isSelected {
@@ -697,8 +685,9 @@ private struct FileTreeRowView: View {
             RoundedRectangle(cornerRadius: theme.cornerRadius)
                 .stroke(isFocused ? theme.accent.opacity(0.65) : Color.clear, lineWidth: 1)
         )
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 2)
         .contentShape(Rectangle())
+        .help(entry.node.name)
         .onHover { hovering in
             isHovering = hovering
         }
@@ -776,14 +765,6 @@ private struct FileTreeRowView: View {
                     onCopyPath()
                 }
             }
-        }
-    }
-
-    private var blueprintFormatTag: String? {
-        switch entry.node.kind {
-        case .plantUML: return "PUML"
-        case .bpmn: return "BPMN"
-        default: return nil
         }
     }
 
