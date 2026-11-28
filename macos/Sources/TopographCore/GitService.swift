@@ -1,0 +1,555 @@
+import Foundation
+
+public enum GitChangeStatus: String, Sendable, Equatable, Codable {
+    case modified
+    case added
+    case deleted
+    case renamed
+    case untracked
+    case conflicted
+
+    public var badgeLetter: String {
+        switch self {
+        case .modified: return "M"
+        case .added: return "A"
+        case .deleted: return "D"
+        case .renamed: return "R"
+        case .untracked: return "U"
+        case .conflicted: return "!"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .modified: return "Modified"
+        case .added: return "Added"
+        case .deleted: return "Deleted"
+        case .renamed: return "Renamed"
+        case .untracked: return "Untracked"
+        case .conflicted: return "Conflicted"
+        }
+    }
+}
+
+public struct GitChangedFile: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let relativePath: String
+    public let originalRelativePath: String?
+    public let fullURL: URL
+    public let canonicalPath: String
+    public let stagedStatus: GitChangeStatus?
+    public let unstagedStatus: GitChangeStatus?
+    public let effectiveStatus: GitChangeStatus
+    public let isDiagramFile: Bool
+    public let isBPMNFile: Bool
+    public let isPlantUMLFile: Bool
+
+    public var isStaged: Bool { stagedStatus != nil }
+
+    public var fileName: String {
+        (relativePath as NSString).lastPathComponent
+    }
+
+    public var directoryPath: String {
+        let dir = (relativePath as NSString).deletingLastPathComponent
+        return dir == "." ? "" : dir
+    }
+
+    public init(
+        relativePath: String,
+        originalRelativePath: String? = nil,
+        fullURL: URL,
+        canonicalPath: String,
+        stagedStatus: GitChangeStatus?,
+        unstagedStatus: GitChangeStatus?,
+        effectiveStatus: GitChangeStatus,
+        isPlantUMLFile: Bool,
+        isBPMNFile: Bool
+    ) {
+        self.id = canonicalPath
+        self.relativePath = relativePath
+        self.originalRelativePath = originalRelativePath
+        self.fullURL = fullURL
+        self.canonicalPath = canonicalPath
+        self.stagedStatus = stagedStatus
+        self.unstagedStatus = unstagedStatus
+        self.effectiveStatus = effectiveStatus
+        self.isPlantUMLFile = isPlantUMLFile
+        self.isBPMNFile = isBPMNFile
+        self.isDiagramFile = isPlantUMLFile || isBPMNFile
+    }
+}
+
+public struct GitCommitEntry: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let hash: String
+    public let shortHash: String
+    public let authorName: String
+    public let timestamp: Int64
+    public let relativeDate: String
+    public let subject: String
+    public let refs: [String]
+
+    public init(
+        hash: String,
+        shortHash: String,
+        authorName: String,
+        timestamp: Int64,
+        relativeDate: String,
+        subject: String,
+        refs: [String]
+    ) {
+        self.id = hash
+        self.hash = hash
+        self.shortHash = shortHash
+        self.authorName = authorName
+        self.timestamp = timestamp
+        self.relativeDate = relativeDate
+        self.subject = subject
+        self.refs = refs
+    }
+}
+
+public struct GitCommitFileChange: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let status: GitChangeStatus
+    public let relativePath: String
+    public let originalRelativePath: String?
+    public let fullURL: URL
+    public let isDiagramFile: Bool
+    public let isBPMNFile: Bool
+    public let isPlantUMLFile: Bool
+
+    public var fileName: String {
+        (relativePath as NSString).lastPathComponent
+    }
+
+    public var directoryPath: String {
+        let dir = (relativePath as NSString).deletingLastPathComponent
+        return dir == "." ? "" : dir
+    }
+
+    public init(
+        status: GitChangeStatus,
+        relativePath: String,
+        originalRelativePath: String? = nil,
+        fullURL: URL,
+        isPlantUMLFile: Bool,
+        isBPMNFile: Bool
+    ) {
+        self.id = "\(status.rawValue):\(relativePath)"
+        self.status = status
+        self.relativePath = relativePath
+        self.originalRelativePath = originalRelativePath
+        self.fullURL = fullURL
+        self.isPlantUMLFile = isPlantUMLFile
+        self.isBPMNFile = isBPMNFile
+        self.isDiagramFile = isPlantUMLFile || isBPMNFile
+    }
+}
+
+public struct GitRepositorySnapshot: Sendable, Equatable {
+    public let isGitRepo: Bool
+    public let repoRootURL: URL?
+    public let branchName: String
+    public let isDetachedHead: Bool
+    public let aheadCount: Int
+    public let behindCount: Int
+    public let changes: [GitChangedFile]
+    public let statusByCanonicalPath: [String: GitChangeStatus]
+    public let recentCommits: [GitCommitEntry]
+
+    public static let notAGitRepo = GitRepositorySnapshot(
+        isGitRepo: false,
+        repoRootURL: nil,
+        branchName: "",
+        isDetachedHead: false,
+        aheadCount: 0,
+        behindCount: 0,
+        changes: [],
+        statusByCanonicalPath: [:],
+        recentCommits: []
+    )
+
+    public init(
+        isGitRepo: Bool,
+        repoRootURL: URL?,
+        branchName: String,
+        isDetachedHead: Bool,
+        aheadCount: Int,
+        behindCount: Int,
+        changes: [GitChangedFile],
+        statusByCanonicalPath: [String: GitChangeStatus],
+        recentCommits: [GitCommitEntry]
+    ) {
+        self.isGitRepo = isGitRepo
+        self.repoRootURL = repoRootURL
+        self.branchName = branchName
+        self.isDetachedHead = isDetachedHead
+        self.aheadCount = aheadCount
+        self.behindCount = behindCount
+        self.changes = changes
+        self.statusByCanonicalPath = statusByCanonicalPath
+        self.recentCommits = recentCommits
+    }
+}
+
+public enum GitService {
+    private static let logFormat = "%H%x1f%h%x1f%an%x1f%at%x1f%ar%x1f%D%x1f%s"
+
+    public static func inspectRepository(workspaceURL: URL, maxCommits: Int = 40) -> GitRepositorySnapshot {
+        let topResult = runGit(["rev-parse", "--show-toplevel"], workingDirectory: workspaceURL)
+        guard topResult.exitCode == 0,
+              let rootRaw = String(data: topResult.stdout, encoding: .utf8)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rootRaw.isEmpty else {
+            return .notAGitRepo
+        }
+
+        let repoRootURL = URL(fileURLWithPath: rootRaw, isDirectory: true).standardizedFileURL
+
+        // Branch name / detached state
+        var branchName = "main"
+        var isDetachedHead = false
+        let symRes = runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], workingDirectory: repoRootURL)
+        if symRes.exitCode == 0,
+           let branch = String(data: symRes.stdout, encoding: .utf8)?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !branch.isEmpty {
+            branchName = branch
+        } else {
+            let headRes = runGit(["rev-parse", "--short", "HEAD"], workingDirectory: repoRootURL)
+            if headRes.exitCode == 0,
+               let sha = String(data: headRes.stdout, encoding: .utf8)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !sha.isEmpty {
+                branchName = sha
+                isDetachedHead = true
+            }
+        }
+
+        // Upstream ahead/behind (optional, fails gracefully if no upstream)
+        var aheadCount = 0
+        var behindCount = 0
+        let abRes = runGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], workingDirectory: repoRootURL)
+        if abRes.exitCode == 0,
+           let abStr = String(data: abRes.stdout, encoding: .utf8)?
+               .trimmingCharacters(in: .whitespacesAndNewlines) {
+            let parts = abStr.split(whereSeparator: \.isWhitespace)
+            if parts.count >= 2 {
+                aheadCount = Int(parts[0]) ?? 0
+                behindCount = Int(parts[1]) ?? 0
+            }
+        }
+
+        // Working tree changes
+        let statusRes = runGit(["status", "--porcelain=v1", "-z", "-uall"], workingDirectory: repoRootURL)
+        let changes = parsePorcelainStatus(statusRes.stdout, repoRootURL: repoRootURL)
+        var statusMap: [String: GitChangeStatus] = [:]
+        statusMap.reserveCapacity(changes.count)
+        for item in changes {
+            statusMap[item.canonicalPath] = item.effectiveStatus
+        }
+
+        // Recent repository commits
+        let logRes = runGit(["log", "-n", "\(maxCommits)", "--format=\(logFormat)"], workingDirectory: repoRootURL)
+        let recentCommits = logRes.exitCode == 0 ? parseCommitLog(logRes.stdout) : []
+
+        return GitRepositorySnapshot(
+            isGitRepo: true,
+            repoRootURL: repoRootURL,
+            branchName: branchName,
+            isDetachedHead: isDetachedHead,
+            aheadCount: aheadCount,
+            behindCount: behindCount,
+            changes: changes,
+            statusByCanonicalPath: statusMap,
+            recentCommits: recentCommits
+        )
+    }
+
+    public static func fileCommits(fileURL: URL, repoRootURL: URL, maxCommits: Int = 30) -> [GitCommitEntry] {
+        guard let relPath = relativePath(for: fileURL, repoRootURL: repoRootURL), !relPath.isEmpty else {
+            return []
+        }
+        let logRes = runGit(
+            ["log", "--follow", "-n", "\(maxCommits)", "--format=\(logFormat)", "--", relPath],
+            workingDirectory: repoRootURL
+        )
+        guard logRes.exitCode == 0 else { return [] }
+        return parseCommitLog(logRes.stdout)
+    }
+
+    public static func commitFiles(hash: String, repoRootURL: URL) -> [GitCommitFileChange] {
+        let res = runGit(
+            ["diff-tree", "--no-commit-id", "--name-status", "-r", "-M", "-m", "--first-parent", "-z", "--root", hash],
+            workingDirectory: repoRootURL
+        )
+        guard res.exitCode == 0 else { return [] }
+        return parseDiffTree(res.stdout, repoRootURL: repoRootURL)
+    }
+
+    public static func fileContentAtRevision(revision: String, relativePath: String, repoRootURL: URL) -> String? {
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let res = runGit(["show", "\(revision):\(normalized)"], workingDirectory: repoRootURL)
+        guard res.exitCode == 0 else { return nil }
+        return String(data: res.stdout, encoding: .utf8) ?? String(decoding: res.stdout, as: UTF8.self)
+    }
+
+    public static func parentRevision(for hash: String, repoRootURL: URL) -> String? {
+        let res = runGit(["rev-parse", "--verify", "--quiet", "\(hash)^"], workingDirectory: repoRootURL)
+        guard res.exitCode == 0 else { return nil }
+        let trimmed = String(data: res.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func relativePath(for fileURL: URL, repoRootURL: URL) -> String? {
+        let canonicalFile = WorkspaceScanner.canonicalPath(for: fileURL)
+        let canonicalRoot = WorkspaceScanner.canonicalPath(for: repoRootURL)
+        let prefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        guard canonicalFile.hasPrefix(prefix) else { return nil }
+        let rel = String(canonicalFile.dropFirst(prefix.count))
+        return rel.isEmpty ? nil : rel
+    }
+
+    // MARK: - Parsers
+
+    private static func classifyExtension(_ relativePath: String) -> (isPlantUML: Bool, isBPMN: Bool) {
+        let ext = ((relativePath as NSString).pathExtension).lowercased()
+        let isPlant = WorkspaceScanner.plantUMLExtensions.contains(ext)
+        let isBpmn = WorkspaceScanner.bpmnExtensions.contains(ext)
+        return (isPlant, isBpmn)
+    }
+
+    private static func parsePorcelainStatus(_ data: Data, repoRootURL: URL) -> [GitChangedFile] {
+        guard !data.isEmpty else { return [] }
+        let tokens = splitNullTerminated(data)
+        var results: [GitChangedFile] = []
+        var i = 0
+        while i < tokens.count {
+            let token = tokens[i]
+            guard token.count >= 4 else {
+                i += 1
+                continue
+            }
+            let xChar = token[token.startIndex]
+            let yChar = token[token.index(after: token.startIndex)]
+            let pathStart = token.index(token.startIndex, offsetBy: 3)
+            let relPath = String(token[pathStart...])
+
+            var origPath: String?
+            if xChar == "R" || xChar == "C" || yChar == "R" || yChar == "C" {
+                if i + 1 < tokens.count {
+                    origPath = tokens[i + 1]
+                    i += 2
+                } else {
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+
+            guard let mapped = mapPorcelainCodes(x: xChar, y: yChar) else { continue }
+            let fullURL = repoRootURL.appendingPathComponent(relPath).standardizedFileURL
+            let canonical = WorkspaceScanner.canonicalPath(for: fullURL)
+            let (isPuml, isBpmn) = classifyExtension(relPath)
+
+            results.append(GitChangedFile(
+                relativePath: relPath,
+                originalRelativePath: origPath,
+                fullURL: fullURL,
+                canonicalPath: canonical,
+                stagedStatus: mapped.staged,
+                unstagedStatus: mapped.unstaged,
+                effectiveStatus: mapped.effective,
+                isPlantUMLFile: isPuml,
+                isBPMNFile: isBpmn
+            ))
+        }
+
+        return results.sorted { lhs, rhs in
+            if lhs.isDiagramFile != rhs.isDiagramFile {
+                return lhs.isDiagramFile && !rhs.isDiagramFile
+            }
+            return lhs.relativePath.localizedStandardCompare(rhs.relativePath) == .orderedAscending
+        }
+    }
+
+    private static func mapPorcelainCodes(
+        x: Character,
+        y: Character
+    ) -> (staged: GitChangeStatus?, unstaged: GitChangeStatus?, effective: GitChangeStatus)? {
+        if x == "?" && y == "?" {
+            return (nil, .untracked, .untracked)
+        }
+        if x == "!" && y == "!" {
+            return nil
+        }
+        if x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D") {
+            return (.conflicted, .conflicted, .conflicted)
+        }
+        let staged = singleCodeStatus(x)
+        let unstaged = singleCodeStatus(y)
+        guard let effective = unstaged ?? staged else { return nil }
+        return (staged, unstaged, effective)
+    }
+
+    private static func singleCodeStatus(_ code: Character) -> GitChangeStatus? {
+        switch code {
+        case "M", "T": return .modified
+        case "A": return .added
+        case "D": return .deleted
+        case "R", "C": return .renamed
+        case "U": return .conflicted
+        case "?": return .untracked
+        default: return nil
+        }
+    }
+
+    private static func parseDiffTree(_ data: Data, repoRootURL: URL) -> [GitCommitFileChange] {
+        guard !data.isEmpty else { return [] }
+        let tokens = splitNullTerminated(data)
+        var results: [GitCommitFileChange] = []
+        var i = 0
+        while i < tokens.count {
+            let statusToken = tokens[i]
+            guard let first = statusToken.first else {
+                i += 1
+                continue
+            }
+            if first == "R" || first == "C" {
+                guard i + 2 < tokens.count else { break }
+                let oldPath = tokens[i + 1]
+                let newPath = tokens[i + 2]
+                i += 3
+                let fullURL = repoRootURL.appendingPathComponent(newPath).standardizedFileURL
+                let (isPuml, isBpmn) = classifyExtension(newPath)
+                results.append(GitCommitFileChange(
+                    status: .renamed,
+                    relativePath: newPath,
+                    originalRelativePath: oldPath,
+                    fullURL: fullURL,
+                    isPlantUMLFile: isPuml,
+                    isBPMNFile: isBpmn
+                ))
+            } else {
+                guard i + 1 < tokens.count else { break }
+                let path = tokens[i + 1]
+                i += 2
+                let status = singleCodeStatus(first) ?? .modified
+                let fullURL = repoRootURL.appendingPathComponent(path).standardizedFileURL
+                let (isPuml, isBpmn) = classifyExtension(path)
+                results.append(GitCommitFileChange(
+                    status: status,
+                    relativePath: path,
+                    originalRelativePath: nil,
+                    fullURL: fullURL,
+                    isPlantUMLFile: isPuml,
+                    isBPMNFile: isBpmn
+                ))
+            }
+        }
+
+        // Deduplicate paths (e.g., from multi-parent diff-tree) while prioritizing diagram files
+        var seen = Set<String>()
+        var unique: [GitCommitFileChange] = []
+        for item in results where seen.insert(item.relativePath).inserted {
+            unique.append(item)
+        }
+        return unique.sorted { lhs, rhs in
+            if lhs.isDiagramFile != rhs.isDiagramFile {
+                return lhs.isDiagramFile && !rhs.isDiagramFile
+            }
+            return lhs.relativePath.localizedStandardCompare(rhs.relativePath) == .orderedAscending
+        }
+    }
+
+    private static func parseCommitLog(_ data: Data) -> [GitCommitEntry] {
+        guard let raw = String(data: data, encoding: .utf8), !raw.isEmpty else { return [] }
+        var entries: [GitCommitEntry] = []
+        for line in raw.components(separatedBy: .newlines) where !line.isEmpty {
+            let fields = line.split(separator: "\u{001F}", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 7 else { continue }
+            let refs = fields[5]
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            entries.append(GitCommitEntry(
+                hash: fields[0],
+                shortHash: fields[1],
+                authorName: fields[2],
+                timestamp: Int64(fields[3]) ?? 0,
+                relativeDate: fields[4],
+                subject: fields[6],
+                refs: refs
+            ))
+        }
+        return entries
+    }
+
+    private static func splitNullTerminated(_ data: Data) -> [String] {
+        data.split(separator: 0, omittingEmptySubsequences: false)
+            .dropLast(data.last == 0 ? 1 : 0)
+            .compactMap { String(data: Data($0), encoding: .utf8) }
+    }
+
+    // MARK: - Process Runner
+
+    private static func resolveGitExecutableURL() -> URL? {
+        let candidates = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private static func runGit(_ arguments: [String], workingDirectory: URL) -> (exitCode: Int32, stdout: Data, stderr: Data) {
+        let process = Process()
+        if let gitURL = resolveGitExecutableURL() {
+            process.executableURL = gitURL
+            process.arguments = ["-c", "core.quotepath=false"] + arguments
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git", "-c", "core.quotepath=false"] + arguments
+        }
+        process.currentDirectoryURL = workingDirectory
+
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        process.environment = env
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+        } catch {
+            return (-1, Data(), Data())
+        }
+
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.wait()
+        process.waitUntilExit()
+        return (process.terminationStatus, outBox.data, errBox.data)
+    }
+}

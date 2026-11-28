@@ -46,7 +46,9 @@ struct InspectorPanelView: View {
 
     var body: some View {
         Group {
-            if viewModel.documentMode == .bpmn {
+            if viewModel.isCompareModeActive {
+                CompareDiffInspectorView(viewModel: viewModel)
+            } else if viewModel.documentMode == .bpmn {
                 bpmnInspectorView
             } else {
                 plantUMLInspectorView

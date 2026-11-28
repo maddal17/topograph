@@ -96,6 +96,12 @@ if [ -d "$REPO_ROOT/shared/plantuml" ]; then
     echo "  Bundled shared PlantUML viewport resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/compare" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/compare"
+    cp -R "$REPO_ROOT/shared/compare" "$DIST_APP/Contents/Resources/compare"
+    echo "  Bundled shared Compare overlay resources."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

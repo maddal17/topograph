@@ -39,6 +39,9 @@ struct TestRunner {
             try await testLiveRenderAndJPEGExport()
             try testCLIArgumentParsing()
             try await testHeadlessCLIRenderAndValidate()
+            try testBPMNDiffEngine()
+            try await testPlantUMLDiffEngine()
+            try testGitService()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -846,5 +849,298 @@ struct TestRunner {
         try assertTrue(!migratedSource.contains("PlantUML Studio Parameters"), "Legacy marker must be replaced cleanly")
         try assertTrue(migratedSource.contains(DiagramParamsSyncEngine.startMarker), "New Topograph marker must be emitted")
         print("  PASS testHeadlessCLIRenderAndValidate")
+    }
+
+    static func testBPMNDiffEngine() throws {
+        print("Running testBPMNDiffEngine...")
+        let baseXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                          xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                          xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                          id="Defs_1">
+          <bpmn:process id="Proc_1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_Keep" name="Validate Order" />
+            <bpmn:task id="Task_Rename" name="Check Stock" />
+            <bpmn:task id="Task_Move" name="Pack Box" />
+            <bpmn:task id="Task_Old" name="Legacy Audit" />
+            <bpmn:endEvent id="End_1" name="Done" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="Diag_1">
+            <bpmndi:BPMNPlane id="Plane_1" bpmnElement="Proc_1">
+              <bpmndi:BPMNShape id="S_Start" bpmnElement="Start_1"><dc:Bounds x="100" y="100" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Keep" bpmnElement="Task_Keep"><dc:Bounds x="200" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Rename" bpmnElement="Task_Rename"><dc:Bounds x="340" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Move" bpmnElement="Task_Move"><dc:Bounds x="480" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Old" bpmnElement="Task_Old"><dc:Bounds x="620" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_End" bpmnElement="End_1"><dc:Bounds x="760" y="100" width="36" height="36" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """
+
+        // Shift all coordinates globally by (+150, +80), rename Task_Rename, move Task_Move by extra (+40, 0), remove Task_Old, add Task_New
+        let targetXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                          xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                          xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                          id="Defs_1">
+          <bpmn:process id="Proc_1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_Keep" name="Validate Order" />
+            <bpmn:task id="Task_Rename" name="Verify Inventory" />
+            <bpmn:task id="Task_Move" name="Pack Box" />
+            <bpmn:serviceTask id="Task_New" name="Notify Carrier" />
+            <bpmn:endEvent id="End_1" name="Done" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="Diag_1">
+            <bpmndi:BPMNPlane id="Plane_1" bpmnElement="Proc_1">
+              <bpmndi:BPMNShape id="S_Start" bpmnElement="Start_1"><dc:Bounds x="250" y="180" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Keep" bpmnElement="Task_Keep"><dc:Bounds x="350" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Rename" bpmnElement="Task_Rename"><dc:Bounds x="490" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Move" bpmnElement="Task_Move"><dc:Bounds x="670" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_New" bpmnElement="Task_New"><dc:Bounds x="810" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_End" bpmnElement="End_1"><dc:Bounds x="910" y="180" width="36" height="36" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """
+
+        let report = BPMNDiffEngine.diff(baseXML: baseXML, targetXML: targetXML)
+        try assertEqual(report.alignOffsetX, 150.0, "Global median alignOffsetX must be 150")
+        try assertEqual(report.alignOffsetY, 80.0, "Global median alignOffsetY must be 80")
+        try assertEqual(report.counts.added, 1, "Added count")
+        try assertEqual(report.counts.removed, 1, "Removed count")
+        try assertEqual(report.counts.modified, 1, "Modified count")
+        try assertEqual(report.counts.moved, 1, "Moved count")
+        try assertEqual(report.counts.unchanged, 3, "Start, Validate Order, Done should remain unchanged after global alignment")
+
+        // Pass 2 structural fallback when IDs are regenerated
+        let regenXML = baseXML
+            .replacingOccurrences(of: "Task_Keep", with: "Task_Keep_Regen")
+            .replacingOccurrences(of: "Task_Old", with: "Task_Old_Regen")
+        let regenReport = BPMNDiffEngine.diff(baseXML: baseXML, targetXML: regenXML)
+        try assertEqual(regenReport.counts.totalChanges, 0, "Regenerated IDs with same name/type/bounds must still match via Pass 2")
+        print("  PASS testBPMNDiffEngine")
+    }
+
+    static func testPlantUMLDiffEngine() async throws {
+        print("Running testPlantUMLDiffEngine...")
+        let seqBase = """
+        @startuml
+        participant Client
+        participant Gateway
+        Client -> Gateway : POST /orders
+        Gateway --> Client : 202 Accepted
+        @enduml
+        """
+        let seqTarget = """
+        @startuml
+        participant Client
+        participant Gateway
+        participant Billing
+        Client -> Gateway : POST /orders (v2)
+        Gateway -> Billing : Reserve Funds
+        Gateway --> Client : 202 Accepted
+        @enduml
+        """
+        let seqMerge = PlantUMLDiffEngine.analyzeAndMerge(baseSource: seqBase, targetSource: seqTarget)
+        try assertTrue(seqMerge.canUseUnifiedGraph, "Sequence diff should produce unified graph")
+        try assertEqual(seqMerge.report.counts.added, 2, "Billing participant + Reserve Funds message added")
+        try assertEqual(seqMerge.report.counts.modified, 1, "POST /orders message modified")
+
+        let classBase = """
+        @startuml
+        class Order {
+          +id: UUID
+          +legacyFlag: Bool
+        }
+        class OldAudit
+        Order --> OldAudit : logs
+        @enduml
+        """
+        let classTarget = """
+        @startuml
+        class Order {
+          +id: UUID
+          +totalCents: Int
+        }
+        class Payment
+        Order --> Payment : charges
+        @enduml
+        """
+        let classMerge = PlantUMLDiffEngine.analyzeAndMerge(baseSource: classBase, targetSource: classTarget)
+        try assertTrue(classMerge.canUseUnifiedGraph, "Class diff should produce unified graph")
+        try assertTrue(classMerge.report.counts.added >= 2 && classMerge.report.counts.removed >= 2 && classMerge.report.counts.modified >= 1,
+                       "Class diff counts mismatch: \(classMerge.report.counts)")
+
+        // Render both synthesized merged sources through live PlantUML to ensure 0 syntax errors
+        let service = PlantUMLRenderService()
+        let seqRender = try await service.renderSVG(source: seqMerge.mergedSource!)
+        try assertTrue(seqRender.syntaxError == nil, "Merged sequence diagram must render without syntax errors: \(String(describing: seqRender.syntaxError))")
+        try assertTrue(seqRender.svgString.contains("<svg"), "Merged sequence SVG must be non-empty")
+
+        let classRender = try await service.renderSVG(source: classMerge.mergedSource!)
+        try assertTrue(classRender.syntaxError == nil, "Merged class diagram must render without syntax errors: \(String(describing: classRender.syntaxError))")
+        try assertTrue(classRender.svgString.contains("<svg"), "Merged class SVG must be non-empty")
+        await service.shutdown()
+
+        // Safety gate fallback checks
+        let mindmap = "@startmindmap\n* Root\n** Child\n@endmindmap"
+        let mmRes = PlantUMLDiffEngine.analyzeAndMerge(baseSource: mindmap, targetSource: mindmap + "\n** Extra")
+        try assertTrue(!mmRes.canUseUnifiedGraph, "Mindmap must fall back to SVG overlay")
+        try assertEqual(mmRes.report.strategy, .plantUmlSvgOverlay, "Fallback strategy must be plantUmlSvgOverlay")
+        try assertTrue(mmRes.report.counts.added >= 1, "Fallback report must still record added line")
+
+        // Enterprise sequence diagram with database participants, autonumber, dividers, multiline labels, alt/else/end, and end note
+        let enterpriseBase = """
+        @startuml
+        autonumber
+        title mfb-back (Accounts)
+        actor "Клиент" as Client
+        participant "mfb-back" as Back
+        database "Oracle" as Oracle
+        database "Redis" as Redis
+        == 1. Основные счета ==
+        Client -> Back : POST /v2/api/Accounts/GetAccounts\\n[Authorize]
+        Back -> Redis : Чтение GetAccounts_*
+        Back -> Oracle : Чтение MOBILE.ACCOUNTS\\n(+ филиал 00444)
+        alt Cache Hit
+          Back --> Client : 200 OK
+        else Fallback
+          Back --> Client : 200 Empty
+        end
+        note over Client, Redis #FEF9C3
+          Δ Дефекты кода:
+          • Старый пункт 1
+          • Неизменный пункт 2
+        end note
+        @enduml
+        """
+        let enterpriseTarget = """
+        @startuml
+        autonumber
+        title mfb-back (Accounts)
+        actor "Клиент" as Client
+        participant "mfb-back" as Back
+        database "Oracle" as Oracle
+        database "Redis" as Redis
+        == 1. Основные счета ==
+        Client -> Back : POST /v2/api/Accounts/GetAccounts\\n[Authorize]
+        Back -> Oracle : Чтение MOBILE.ACCOUNTS\\n(+ филиал 00444)
+        alt Cache Hit
+          Back --> Client : 200 OK
+        else Fallback
+          Back --> Client : 200 Empty
+        end
+        note over Client, Redis #FEF9C3
+          Δ Дефекты кода:
+          • Новый пункт 1
+          • Неизменный пункт 2
+        end note
+        @enduml
+        """
+        let entMerge = PlantUMLDiffEngine.analyzeAndMerge(baseSource: enterpriseBase, targetSource: enterpriseTarget)
+        try assertTrue(entMerge.canUseUnifiedGraph, "Sequence with database, autonumber, divider, alt/end, and note...end note must merge cleanly")
+        try assertEqual(entMerge.report.strategy, .plantUmlUnifiedGraph, "Enterprise sequence strategy mismatch")
+        try assertEqual(entMerge.report.counts.removed, 1, "Only Redis read message removed")
+        try assertEqual(entMerge.report.counts.modified, 1, "Only Note body modified")
+        try assertEqual(entMerge.report.counts.added, 0, "No false-positive added steps after autonumber shift")
+        let mergedSrc = entMerge.mergedSource ?? ""
+        try assertTrue(mergedSrc.contains("autonumber stop") && mergedSrc.contains("autonumber resume"), "Removed step must pause autonumber")
+        try assertTrue(mergedSrc.contains("== <color:#64748B>1. Основные счета</color> =="), "Divider must remain in timeline")
+        try assertTrue(mergedSrc.contains("end note"), "Multi-line note must stay balanced")
+
+        let entRender = try await service.renderSVG(source: mergedSrc)
+        try assertTrue(entRender.syntaxError == nil, "Merged enterprise sequence must render without syntax errors: \(String(describing: entRender.syntaxError))")
+        try assertTrue(entRender.svgString.contains("<svg"), "Merged enterprise sequence SVG must be non-empty")
+
+        print("  PASS testPlantUMLDiffEngine")
+    }
+
+    static func testGitService() throws {
+        print("Running testGitService...")
+        let fm = FileManager.default
+        let nonGitDir = fm.temporaryDirectory.appendingPathComponent("TopographNonGit-\(UUID().uuidString)", isDirectory: true)
+        let repoDir = fm.temporaryDirectory.appendingPathComponent("TopographGit-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: nonGitDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: nonGitDir)
+            try? fm.removeItem(at: repoDir)
+        }
+
+        let nonSnap = GitService.inspectRepository(workspaceURL: nonGitDir)
+        try assertTrue(!nonSnap.isGitRepo, "Non-git folder must report isGitRepo == false")
+
+        func runGitSync(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = args
+            p.currentDirectoryURL = repoDir
+            try p.run()
+            p.waitUntilExit()
+            try assertEqual(p.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+        }
+
+        try runGitSync(["init"])
+        try runGitSync(["config", "user.name", "Topograph Test"])
+        try runGitSync(["config", "user.email", "test@topograph.local"])
+
+        let archURL = repoDir.appendingPathComponent("arch.puml")
+        let subDir = repoDir.appendingPathComponent("flows", isDirectory: true)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let flowURL = subDir.appendingPathComponent("order.bpmn")
+
+        let archV1 = "@startuml\nparticipant Gateway\nparticipant Auth\nGateway -> Auth : Validate\n@enduml\n"
+        try archV1.write(to: archURL, atomically: true, encoding: .utf8)
+        try TemplateStore.blankBPMNTemplateCode.write(to: flowURL, atomically: true, encoding: .utf8)
+        try runGitSync(["add", "."])
+        try runGitSync(["commit", "-m", "Initial diagrams"])
+
+        let archV2 = "@startuml\nparticipant Gateway\nparticipant Auth\nparticipant Billing\nGateway -> Auth : Validate\nGateway -> Billing : Charge\n@enduml\n"
+        try archV2.write(to: archURL, atomically: true, encoding: .utf8)
+        try "Architecture notes\n".write(to: repoDir.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        try runGitSync(["add", "."])
+        try runGitSync(["commit", "-m", "Add Billing service"])
+
+        let archV3 = archV2.replacingOccurrences(of: "Charge", with: "Capture")
+        try archV3.write(to: archURL, atomically: true, encoding: .utf8)
+        try "@startuml\nAlice -> Bob : Draft\n@enduml\n".write(to: repoDir.appendingPathComponent("new_seq.puml"), atomically: true, encoding: .utf8)
+
+        let snap = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertTrue(snap.isGitRepo, "Initialized git directory must be detected")
+        try assertTrue(!snap.branchName.isEmpty, "Branch name must be non-empty")
+        try assertEqual(snap.recentCommits.count, 2, "Expected 2 commits")
+        try assertEqual(snap.recentCommits[0].subject, "Add Billing service", "Latest commit subject mismatch")
+
+        let archCanon = WorkspaceScanner.canonicalPath(for: archURL)
+        let newCanon = WorkspaceScanner.canonicalPath(for: repoDir.appendingPathComponent("new_seq.puml"))
+        try assertEqual(snap.statusByCanonicalPath[archCanon], .modified, "arch.puml must be modified")
+        try assertEqual(snap.statusByCanonicalPath[newCanon], .untracked, "new_seq.puml must be untracked")
+
+        // Subfolder inspection must still find repoRootURL & changes
+        let subSnap = GitService.inspectRepository(workspaceURL: subDir)
+        try assertTrue(subSnap.isGitRepo && subSnap.recentCommits.count == 2, "Subfolder must resolve parent git repo")
+
+        let fileHistory = GitService.fileCommits(fileURL: archURL, repoRootURL: snap.repoRootURL!)
+        try assertEqual(fileHistory.count, 2, "arch.puml must have 2 commits in file history")
+
+        let commit2Files = GitService.commitFiles(hash: snap.recentCommits[0].hash, repoRootURL: snap.repoRootURL!)
+        try assertTrue(commit2Files.contains(where: { $0.relativePath == "arch.puml" && $0.status == .modified }), "Commit 2 files must list modified arch.puml")
+        try assertTrue(commit2Files.contains(where: { $0.relativePath == "notes.txt" && $0.status == .added }), "Commit 2 files must list added notes.txt")
+
+        let headContent = GitService.fileContentAtRevision(revision: "HEAD", relativePath: "arch.puml", repoRootURL: snap.repoRootURL!)
+        try assertEqual(headContent, archV2, "HEAD content of arch.puml must match v2")
+        let parentHash = GitService.parentRevision(for: snap.recentCommits[0].hash, repoRootURL: snap.repoRootURL!)
+        try assertTrue(parentHash != nil, "Commit 2 must have a parent revision")
+        let v1Content = GitService.fileContentAtRevision(revision: parentHash!, relativePath: "arch.puml", repoRootURL: snap.repoRootURL!)
+        try assertEqual(v1Content, archV1, "Parent revision content must match v1")
+
+        print("  PASS testGitService")
     }
 }

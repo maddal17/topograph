@@ -21,7 +21,9 @@ public partial class FolderSidebarControl : UserControl
     public void Bind(StudioViewModel viewModel)
     {
         _vm = viewModel;
+        GitSidebar.Bind(viewModel);
         _vm.VisibleWorkspaceEntries.CollectionChanged += (_, _) => RebuildRows();
+        _vm.GitStateChanged += RefreshHeaderAndRows;
         _vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(StudioViewModel.WorkspaceFolderPath)
@@ -29,7 +31,12 @@ public partial class FolderSidebarControl : UserControl
                 or nameof(StudioViewModel.HasAnyUnsavedChanges)
                 or nameof(StudioViewModel.UnsavedBufferCount)
                 or nameof(StudioViewModel.FocusedTreeEntryId)
-                or nameof(StudioViewModel.FilterPlantUmlOnly))
+                or nameof(StudioViewModel.FilterPlantUmlOnly)
+                or nameof(StudioViewModel.IsCompareModeActive)
+                or nameof(StudioViewModel.CompareBaseDescriptor)
+                or nameof(StudioViewModel.SidebarTab)
+                or nameof(StudioViewModel.IsGitRepository)
+                or nameof(StudioViewModel.GitWorkingChangesCount))
             {
                 RefreshHeaderAndRows();
             }
@@ -44,6 +51,19 @@ public partial class FolderSidebarControl : UserControl
         bool hasFolder = _vm.WorkspaceFolderPath is not null;
         WorkspacePanel.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
         EmptyStatePanel.Visibility = hasFolder ? Visibility.Collapsed : Visibility.Visible;
+
+        bool isGitTab = _vm.SidebarTab == SidebarTab.Git;
+        FilesTabContentGrid.Visibility = isGitTab ? Visibility.Collapsed : Visibility.Visible;
+        GitSidebar.Visibility = isGitTab ? Visibility.Visible : Visibility.Collapsed;
+
+        FilesTabBtn.SetResourceReference(Control.ForegroundProperty, !isGitTab ? "AccentBrush" : "SecondaryTextBrush");
+        FilesTabBtn.FontWeight = !isGitTab ? FontWeights.Bold : FontWeights.Normal;
+        GitTabText.SetResourceReference(TextBlock.ForegroundProperty, isGitTab ? "AccentBrush" : "SecondaryTextBrush");
+        GitTabText.FontWeight = isGitTab ? FontWeights.Bold : FontWeights.Normal;
+
+        int gitChanges = _vm.IsGitRepository ? _vm.GitWorkingChangesCount : 0;
+        GitTabBadge.Visibility = gitChanges > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GitTabBadgeText.Text = gitChanges.ToString();
 
         SaveButton.IsEnabled = _vm.HasAnyUnsavedChanges;
         SaveButtonLabel.Text = _vm.UnsavedBufferCount > 1 ? $"Save All ({_vm.UnsavedBufferCount})" : "Save";
@@ -146,6 +166,31 @@ public partial class FolderSidebarControl : UserControl
             panel.Children.Add(countText);
         }
 
+        bool isCompareBase = _vm is not null && _vm.IsCompareModeActive && _vm.CompareBaseDescriptor?.CanonicalPath == node.Id;
+        if (isCompareBase)
+        {
+            var baseBadge = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            baseBadge.SetResourceReference(Border.BorderBrushProperty, "AccentDangerBrush");
+            baseBadge.BorderThickness = new Thickness(1);
+            var baseTxt = new TextBlock
+            {
+                Text = "BASE",
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 8.5,
+                FontWeight = FontWeights.Bold
+            };
+            baseTxt.SetResourceReference(TextBlock.ForegroundProperty, "AccentDangerBrush");
+            baseBadge.Child = baseTxt;
+            DockPanel.SetDock(baseBadge, Dock.Right);
+            panel.Children.Add(baseBadge);
+        }
+
         if (isDirty)
         {
             var dot = new Border
@@ -159,6 +204,45 @@ public partial class FolderSidebarControl : UserControl
             dot.SetResourceReference(Border.BackgroundProperty, "AccentAmberBrush");
             DockPanel.SetDock(dot, Dock.Right);
             panel.Children.Add(dot);
+        }
+
+        if (!node.IsDirectory && _vm?.GitStatusForCanonicalPath(node.Id) is { } gitStatus)
+        {
+            var gitText = new TextBlock
+            {
+                Text = gitStatus.BadgeLetter(),
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 10,
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = $"Git: {gitStatus.DisplayName()}"
+            };
+            gitText.SetResourceReference(TextBlock.ForegroundProperty, gitStatus switch
+            {
+                GitChangeStatus.Modified => "AccentAmberBrush",
+                GitChangeStatus.Added or GitChangeStatus.Untracked => "AccentNominalBrush",
+                GitChangeStatus.Deleted => "AccentDangerBrush",
+                GitChangeStatus.Renamed => "AccentBrush",
+                _ => "AccentAmberBrush"
+            });
+            DockPanel.SetDock(gitText, Dock.Right);
+            panel.Children.Add(gitText);
+        }
+        else if (node.IsDirectory && !entry.IsExpanded && !isDirty && _vm is not null && _vm.DirectoryHasGitChanges(node))
+        {
+            var gitDot = new Border
+            {
+                Width = 5,
+                Height = 5,
+                CornerRadius = new CornerRadius(3),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Contains Git working-tree changes"
+            };
+            gitDot.SetResourceReference(Border.BackgroundProperty, "AccentNominalBrush");
+            DockPanel.SetDock(gitDot, Dock.Right);
+            panel.Children.Add(gitDot);
         }
 
         string badge = node.Kind switch
@@ -220,17 +304,39 @@ public partial class FolderSidebarControl : UserControl
             newHere.Click += (_, _) => _vm?.CreateNewDiagramInFolder(targetDirectory: node.FullPath);
             menu.Items.Add(newHere);
         }
-        else if (node.IsPlantUmlFile)
+        else
         {
-            var copyInc = new MenuItem { Header = "Copy !include Directive" };
-            copyInc.Click += (_, _) =>
+            if (_vm is not null && node.IsDiagramFile
+                && _vm.ActiveDocumentIdentity != node.Id
+                && ((node.IsBpmnFile && _vm.DocumentMode == DiagramDocumentMode.Bpmn)
+                    || (node.IsPlantUmlFile && _vm.DocumentMode == DiagramDocumentMode.PlantUML)))
             {
-                if (_vm is null) return;
-                var inc = _vm.BuildIncludeDirective(node.FullPath);
-                Clipboard.SetText(inc);
-                _vm.ShowTransientStatus($"Copied: {inc}");
-            };
-            menu.Items.Add(copyInc);
+                var compareItem = new MenuItem { Header = "Compare with Active Diagram" };
+                compareItem.Click += (_, _) => _vm?.StartCompareWithFile(node.FullPath);
+                menu.Items.Add(compareItem);
+                menu.Items.Add(new Separator());
+            }
+            if (_vm is not null && _vm.IsGitRepository && node.IsDiagramFile
+                && _vm.GitSnapshot.RepoRootPath is { } repoRoot
+                && GitService.RelativePath(node.FullPath, repoRoot) is not null)
+            {
+                var headItem = new MenuItem { Header = "Compare with Git HEAD" };
+                headItem.Click += (_, _) => _vm?.CompareFileWithGitHead(node.FullPath);
+                menu.Items.Add(headItem);
+                menu.Items.Add(new Separator());
+            }
+            if (node.IsPlantUmlFile)
+            {
+                var copyInc = new MenuItem { Header = "Copy !include Directive" };
+                copyInc.Click += (_, _) =>
+                {
+                    if (_vm is null) return;
+                    var inc = _vm.BuildIncludeDirective(node.FullPath);
+                    Clipboard.SetText(inc);
+                    _vm.ShowTransientStatus($"Copied: {inc}");
+                };
+                menu.Items.Add(copyInc);
+            }
         }
 
         var reveal = new MenuItem { Header = "Reveal in Explorer" };
@@ -360,6 +466,16 @@ public partial class FolderSidebarControl : UserControl
                 _vm.FocusedTreeEntryId = entry.Id;
             }
         }
+    }
+
+    private void OnFilesTabClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is not null) _vm.SidebarTab = SidebarTab.Files;
+    }
+
+    private void OnGitTabClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is not null) _vm.SidebarTab = SidebarTab.Git;
     }
 
     private void OnTreeDoubleClick(object sender, MouseButtonEventArgs e)

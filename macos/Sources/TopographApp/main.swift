@@ -161,6 +161,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuToggleDiagramPane(_ sender: Any?) { viewModel.toggleDiagramPane() }
     @objc private func menuToggleParamsPane(_ sender: Any?) { viewModel.toggleParamsPane() }
     @objc private func menuToggleAppearanceTheme(_ sender: Any?) { viewModel.toggleAppearanceTheme() }
+    @objc private func menuCompareWithFile(_ sender: Any?) { viewModel.openCompareFilePanel() }
+    @objc private func menuCompareWithGitHead(_ sender: Any?) { viewModel.compareActiveWithGitHead() }
+    @objc private func menuShowGitSidebar(_ sender: Any?) { viewModel.toggleGitSidebarFromStatusBar() }
+    @objc private func menuCompareSavedOnDisk(_ sender: Any?) { viewModel.startCompareWithSavedOnDisk() }
+    @objc private func menuComparePastedCode(_ sender: Any?) { viewModel.openCompareSnapshotSheet() }
+    @objc private func menuCaptureCompareSnapshot(_ sender: Any?) { viewModel.captureSnapshotAndCompare() }
+    @objc private func menuExitCompareMode(_ sender: Any?) { viewModel.exitCompareMode() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -184,6 +191,15 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.canNavigateForward
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
+        case #selector(menuCompareSavedOnDisk(_:)):
+            return viewModel.canCompareSavedOnDisk
+        case #selector(menuCompareWithGitHead(_:)):
+            return viewModel.canCompareActiveWithGitHead
+        case #selector(menuShowGitSidebar(_:)):
+            menuItem.state = (viewModel.isSidebarVisible && viewModel.sidebarTab == .git) ? .on : .off
+            return viewModel.workspaceFolderURL != nil
+        case #selector(menuExitCompareMode(_:)):
+            return viewModel.isCompareModeActive
         default:
             break
         }
@@ -275,6 +291,17 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         locateItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Navigate Back", action: #selector(menuNavigateBack(_:)), keyEquivalent: "[")
         viewMenu.addItem(withTitle: "Navigate Forward", action: #selector(menuNavigateForward(_:)), keyEquivalent: "]")
+        viewMenu.addItem(.separator())
+        let compareFileItem = viewMenu.addItem(withTitle: "Compare with File…", action: #selector(menuCompareWithFile(_:)), keyEquivalent: "d")
+        compareFileItem.keyEquivalentModifierMask = [.command, .shift]
+        let compareGitItem = viewMenu.addItem(withTitle: "Compare with Git HEAD", action: #selector(menuCompareWithGitHead(_:)), keyEquivalent: "d")
+        compareGitItem.keyEquivalentModifierMask = [.command, .option]
+        let showGitItem = viewMenu.addItem(withTitle: "Toggle Git Changes & Commits", action: #selector(menuShowGitSidebar(_:)), keyEquivalent: "g")
+        showGitItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Compare Unsaved vs. Saved on Disk", action: #selector(menuCompareSavedOnDisk(_:)), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "Compare with Pasted Code…", action: #selector(menuComparePastedCode(_:)), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "Capture Snapshot as Base", action: #selector(menuCaptureCompareSnapshot(_:)), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "Exit Compare Mode", action: #selector(menuExitCompareMode(_:)), keyEquivalent: "")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Zoom In", action: #selector(menuZoomIn(_:)), keyEquivalent: "+")
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(menuZoomOut(_:)), keyEquivalent: "-")
@@ -1279,6 +1306,279 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             }
         } catch {
             await failSelfTest("Sidebar folder/file management check threw: \(error.localizedDescription)")
+        }
+
+        // 16. Verify Compare Mode Overlay (PlantUML Unified + Fallback + Lenses + BPMN Semantic Overlay)
+        viewModel.isDirty = false
+        viewModel.createBlankDiagram()
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let seqBase = "@startuml\nparticipant Client\nparticipant Gateway\nClient -> Gateway : POST /orders\n@enduml"
+        let seqTarget = "@startuml\nparticipant Client\nparticipant Gateway\nparticipant Billing\nClient -> Gateway : POST /orders (v2)\nGateway -> Billing : Reserve\n@enduml"
+        viewModel.updateCodeFromEditor(seqTarget)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        viewModel.startCompareWithPastedSnapshot(source: seqBase, label: "Base Seq")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+
+        guard viewModel.isCompareModeActive,
+              let seqReport = viewModel.compareReport,
+              seqReport.strategy == .plantUmlUnifiedGraph,
+              seqReport.counts.added == 2,
+              seqReport.counts.modified == 1 else {
+            await failSelfTest("PlantUML Compare Mode failed: report=\(String(describing: viewModel.compareReport)) err=\(String(describing: viewModel.compareErrorMessage))")
+        }
+
+        if let cmpWebView = findFirstSubview(of: WKWebView.self, in: contentView) {
+            let rawCmp = try? await cmpWebView.evaluateJavaScript("window.inspectCompareState()")
+            guard let jsonStr = rawCmp as? String,
+                  let data = jsonStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  obj["ready"] as? Bool == true,
+                  obj["hasSvg"] as? Bool == true,
+                  obj["strategy"] as? String == "plantUmlUnifiedGraph" else {
+                await failSelfTest("Compare WebView inspection failed for PlantUML unified graph: \(String(describing: rawCmp))")
+            }
+
+            viewModel.compareLens = .onion
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            let rawOnion = try? await cmpWebView.evaluateJavaScript("window.inspectCompareState()")
+            guard let onionStr = rawOnion as? String, onionStr.contains("\"lens\":\"onion\"") else {
+                await failSelfTest("Compare WebView did not switch to onion lens: \(String(describing: rawOnion))")
+            }
+
+            viewModel.compareLens = .swipe
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            viewModel.compareLens = .split
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            viewModel.compareLens = .diff
+            try? await Task.sleep(nanoseconds: 300_000_000)
+
+            // Verify PlantUML SVG Overlay fallback renders cleanly when toggled on an autonumber sequence
+            viewModel.setComparePreferUnifiedPlantUML(false)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            let rawOverlay = try? await cmpWebView.evaluateJavaScript("window.inspectCompareState()")
+            guard let ovStr = rawOverlay as? String, ovStr.contains("\"strategy\":\"plantUmlSvgOverlay\""), ovStr.contains("\"hasSvg\":true") else {
+                await failSelfTest("Compare WebView did not switch cleanly to SVG Overlay: \(String(describing: rawOverlay))")
+            }
+            viewModel.setComparePreferUnifiedPlantUML(true)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        } else {
+            await failSelfTest("Compare WKWebView not found in view hierarchy")
+        }
+
+        // Enterprise sequence diagram with database + autonumber + divider + note...end note
+        viewModel.exitCompareMode()
+        let entSeqBase = """
+        @startuml
+        autonumber
+        actor "Client" as Client
+        participant "Back" as Back
+        database "Redis" as Redis
+        database "Oracle" as Oracle
+        == Section 1 ==
+        Client -> Back : POST /accounts
+        Back -> Redis : Read Cache
+        Back -> Oracle : Read DB
+        note over Client, Oracle #FEF9C3
+          Note line 1
+          Note line 2
+        end note
+        @enduml
+        """
+        let entSeqTarget = """
+        @startuml
+        autonumber
+        actor "Client" as Client
+        participant "Back" as Back
+        database "Redis" as Redis
+        database "Oracle" as Oracle
+        == Section 1 ==
+        Client -> Back : POST /accounts
+        Back -> Oracle : Read DB
+        note over Client, Oracle #FEF9C3
+          Note line 1
+          Note line 2
+        end note
+        @enduml
+        """
+        viewModel.updateCodeFromEditor(entSeqTarget)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        viewModel.startCompareWithPastedSnapshot(source: entSeqBase, label: "Enterprise Seq Base")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        guard viewModel.isCompareModeActive,
+              let entReport = viewModel.compareReport,
+              entReport.strategy == .plantUmlUnifiedGraph,
+              entReport.counts.removed == 1,
+              entReport.counts.added == 0,
+              entReport.counts.modified == 0 else {
+            await failSelfTest("Enterprise sequence unified compare failed: report=\(String(describing: viewModel.compareReport)) err=\(String(describing: viewModel.compareErrorMessage))")
+        }
+
+        // PlantUML Fallback Compare (@startmindmap -> plantUmlSvgOverlay)
+        viewModel.exitCompareMode()
+        let mmBase = "@startmindmap\n* Root\n** Alpha\n@endmindmap"
+        let mmTarget = "@startmindmap\n* Root\n** Alpha\n** Beta\n@endmindmap"
+        viewModel.updateCodeFromEditor(mmTarget)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        viewModel.startCompareWithPastedSnapshot(source: mmBase, label: "Mindmap Base")
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        guard viewModel.compareReport?.strategy == .plantUmlSvgOverlay else {
+            await failSelfTest("Mindmap compare did not fall back to plantUmlSvgOverlay: \(String(describing: viewModel.compareReport?.strategy))")
+        }
+        viewModel.exitCompareMode()
+
+        // BPMN Compare Overlay + Global Alignment
+        let bpmnBase = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="D1">
+          <bpmn:process id="P1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_1" name="Review" />
+            <bpmn:task id="Task_Old" name="Legacy" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="BD1">
+            <bpmndi:BPMNPlane id="BP1" bpmnElement="P1">
+              <bpmndi:BPMNShape id="S1" bpmnElement="Start_1"><dc:Bounds x="100" y="100" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="T1" bpmnElement="Task_1"><dc:Bounds x="200" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="TO" bpmnElement="Task_Old"><dc:Bounds x="360" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """
+        let bpmnTarget = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="D1">
+          <bpmn:process id="P1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_1" name="Review V2" />
+            <bpmn:serviceTask id="Task_New" name="Notify" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="BD1">
+            <bpmndi:BPMNPlane id="BP1" bpmnElement="P1">
+              <bpmndi:BPMNShape id="S1" bpmnElement="Start_1"><dc:Bounds x="200" y="160" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="T1" bpmnElement="Task_1"><dc:Bounds x="300" y="140" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="TN" bpmnElement="Task_New"><dc:Bounds x="460" y="140" width="100" height="80" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """
+        viewModel.isDirty = false
+        viewModel.createBlankBPMNDiagram()
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        viewModel.updateCodeFromEditor(bpmnTarget)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        viewModel.startCompareWithPastedSnapshot(source: bpmnBase, label: "BPMN Base")
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+        guard viewModel.isCompareModeActive,
+              let bpmnReport = viewModel.compareReport,
+              bpmnReport.strategy == .bpmnSemanticOverlay,
+              bpmnReport.alignOffsetX == 100,
+              bpmnReport.alignOffsetY == 60,
+              bpmnReport.counts.added == 1,
+              bpmnReport.counts.removed == 1,
+              bpmnReport.counts.modified == 1 else {
+            await failSelfTest("BPMN Compare Mode failed: report=\(String(describing: viewModel.compareReport))")
+        }
+
+        if let bpmnCmpWebView = findFirstSubview(of: WKWebView.self, in: contentView) {
+            let rawBpmn = try? await bpmnCmpWebView.evaluateJavaScript("window.inspectCompareState()")
+            guard let jsonStr = rawBpmn as? String,
+                  let data = jsonStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  obj["ready"] as? Bool == true,
+                  obj["hasSvg"] as? Bool == true,
+                  (obj["diffNodeCount"] as? Int ?? 0) > 0 else {
+                await failSelfTest("BPMN Compare WebView inspection failed: \(String(describing: rawBpmn))")
+            }
+        }
+        viewModel.exitCompareMode()
+        guard !viewModel.isCompareModeActive else {
+            await failSelfTest("exitCompareMode did not reset isCompareModeActive")
+        }
+
+        // 17. Verify IDE Git Integration (working changes, commit history, HEAD & commit diff overlays)
+        viewModel.isDirty = false
+        let gitWorkspace = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TopographGitSelfTest-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: gitWorkspace)
+        }
+        do {
+            try FileManager.default.createDirectory(at: gitWorkspace, withIntermediateDirectories: true)
+            func runGit(_ args: [String]) throws {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                p.arguments = args
+                p.currentDirectoryURL = gitWorkspace
+                try p.run()
+                p.waitUntilExit()
+                guard p.terminationStatus == 0 else {
+                    throw NSError(domain: "GitSelfTest", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "git \(args.joined(separator: " ")) failed"])
+                }
+            }
+
+            try runGit(["init"])
+            try runGit(["config", "user.name", "Topograph SelfTest"])
+            try runGit(["config", "user.email", "selftest@topograph.local"])
+
+            let serviceFile = gitWorkspace.appendingPathComponent("service.puml")
+            let v1 = "@startuml\nparticipant Client\nparticipant API\nClient -> API : Request\n@enduml\n"
+            let v2 = "@startuml\nparticipant Client\nparticipant API\nparticipant Worker\nClient -> API : Request\nAPI -> Worker : Enqueue\n@enduml\n"
+            let v3 = "@startuml\nparticipant Client\nparticipant API\nparticipant Worker\nClient -> API : Request v3\nAPI -> Worker : Enqueue\n@enduml\n"
+
+            try v1.write(to: serviceFile, atomically: true, encoding: .utf8)
+            try runGit(["add", "."])
+            try runGit(["commit", "-m", "Initial service flow"])
+
+            try v2.write(to: serviceFile, atomically: true, encoding: .utf8)
+            try runGit(["add", "."])
+            try runGit(["commit", "-m", "Add async Worker"])
+
+            try v3.write(to: serviceFile, atomically: true, encoding: .utf8)
+
+            viewModel.openFolder(at: gitWorkspace, autoSelectFirstDiagramIfCleanUntitled: true)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+
+            guard viewModel.isGitRepository,
+                  viewModel.gitSnapshot.recentCommits.count == 2,
+                  viewModel.effectiveGitChanges.contains(where: { $0.fileName == "service.puml" && $0.effectiveStatus == .modified }),
+                  !viewModel.activeFileGitCommits.isEmpty else {
+                await failSelfTest("Git inspection failed in self-test: isRepo=\(viewModel.isGitRepository) commits=\(viewModel.gitSnapshot.recentCommits.count) changes=\(viewModel.effectiveGitChanges.count) fileCommits=\(viewModel.activeFileGitCommits.count)")
+            }
+
+            viewModel.showGitSidebarTab()
+            guard viewModel.sidebarTab == .git && viewModel.isSidebarVisible else {
+                await failSelfTest("showGitSidebarTab did not switch to Git tab")
+            }
+
+            viewModel.compareActiveWithGitHead()
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard viewModel.isCompareModeActive,
+                  viewModel.compareBaseDescriptor?.kind == .gitRevision,
+                  let headReport = viewModel.compareReport,
+                  headReport.counts.totalChanges > 0 else {
+                await failSelfTest("compareActiveWithGitHead failed: active=\(viewModel.isCompareModeActive) report=\(String(describing: viewModel.compareReport))")
+            }
+
+            let latestCommit = viewModel.gitSnapshot.recentCommits[0]
+            viewModel.toggleGitCommitExpanded(latestCommit.hash)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let commitFiles = viewModel.gitCommitFilesCache[latestCommit.hash],
+                  let targetFile = commitFiles.first(where: { $0.relativePath == "service.puml" }) else {
+                await failSelfTest("Expanding commit did not load service.puml in gitCommitFilesCache")
+            }
+
+            viewModel.compareCommitFileDiff(commit: latestCommit, file: targetFile)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard viewModel.isCompareModeActive,
+                  let commitDiffReport = viewModel.compareReport,
+                  commitDiffReport.counts.added >= 2 else {
+                await failSelfTest("compareCommitFileDiff failed: report=\(String(describing: viewModel.compareReport))")
+            }
+            viewModel.exitCompareMode()
+            viewModel.isDirty = false
+        } catch {
+            await failSelfTest("Step 17 Git integration self-test threw: \(error.localizedDescription)")
         }
 
         print("UI_SELF_TEST_PASSED")

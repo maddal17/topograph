@@ -57,11 +57,13 @@ public partial class MainWindow : Window
     private void WireViewModel()
     {
         _vm.PropertyChanged += (_, _) => Dispatcher.Invoke(SyncAllUI);
+        _vm.GitStateChanged += () => Dispatcher.Invoke(SyncAllUI);
         _vm.ActiveFileBreadcrumbs.CollectionChanged += (_, _) => Dispatcher.Invoke(RebuildBreadcrumbs);
         _vm.JumpToLineRequested += line => Dispatcher.Invoke(() => CodeEditor.ScrollToLine(line));
         _vm.OpenExportSheetRequested += () => Dispatcher.Invoke(() => new ExportJpegWindow(_vm) { Owner = this }.ShowDialog());
         _vm.OpenTemplateManagerRequested += id => Dispatcher.Invoke(() => new TemplateManagerWindow(_vm, id) { Owner = this }.ShowDialog());
         _vm.OpenQuickOpenRequested += () => Dispatcher.Invoke(() => new QuickOpenWindow(_vm) { Owner = this }.ShowDialog());
+        _vm.OpenCompareSnapshotRequested += () => Dispatcher.Invoke(() => new CompareSnapshotWindow(_vm) { Owner = this }.ShowDialog());
         _vm.ThemeChanged += theme => Dispatcher.Invoke(() => ApplyTheme(theme));
 
         _vm.CopyImageToClipboardRequested += jpegBytes => Dispatcher.Invoke(() =>
@@ -127,6 +129,12 @@ public partial class MainWindow : Window
         BpmnPreview.ResetZoomRequested += () => _vm.ResetZoom();
         BpmnPreview.CopyJpegRequested += () => _ = _vm.CopyJpegToClipboardAsync();
         BpmnPreview.ExportJpegRequested += () => _vm.OpenExportJpegSheet();
+
+        ComparePreview.CompareReady += (strategy, drift) => Dispatcher.Invoke(() => _vm.HandleCompareReady(strategy, drift));
+        ComparePreview.CompareError += msg => Dispatcher.Invoke(() => _vm.HandleCompareError(msg));
+        ComparePreview.CompareItemSelected += id => Dispatcher.Invoke(() => _vm.SelectedDiffItemId = id);
+        ComparePreview.CompareLensRequested += lens => Dispatcher.Invoke(() => _vm.CompareLens = lens);
+        ComparePreview.ZoomChangedFromViewport += z => Dispatcher.Invoke(() => _vm.ZoomPercent = z);
     }
 
     private void RegisterShortcuts()
@@ -160,6 +168,9 @@ public partial class MainWindow : Window
         AddShortcut(Key.OemMinus, ModifierKeys.Control, () => _vm.ZoomOut());
         AddShortcut(Key.D0, ModifierKeys.Control, () => _vm.ResetZoom());
         AddShortcut(Key.D9, ModifierKeys.Control, () => _vm.ZoomToFit());
+        AddShortcut(Key.D, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.OpenCompareFilePanel());
+        AddShortcut(Key.D, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.CompareActiveWithGitHead());
+        AddShortcut(Key.G, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.ToggleGitSidebarFromStatusBar());
     }
 
     private void ApplyTheme(StudioAppearanceTheme theme)
@@ -177,9 +188,14 @@ public partial class MainWindow : Window
 
         bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
 
-        BpmnSimToolbarPanel.Visibility = (_vm.IsDiagramVisible && isBpmn) ? Visibility.Visible : Visibility.Collapsed;
+        BpmnSimToolbarPanel.Visibility = (_vm.IsDiagramVisible && isBpmn && !_vm.IsCompareModeActive) ? Visibility.Visible : Visibility.Collapsed;
         SimToggleButton.Content = _vm.IsBpmnSimulationActive ? "■ Stop" : "▶ Simulate";
         SimResetButton.Visibility = _vm.IsBpmnSimulationActive ? Visibility.Visible : Visibility.Collapsed;
+        CompareToolbarButton.Content = _vm.IsCompareModeActive ? "Comparing ▾" : "Compare ▾";
+        CompareToolbarButton.SetResourceReference(Control.ForegroundProperty, _vm.IsCompareModeActive ? "AccentBrush" : "PrimaryTextBrush");
+        MenuCompareSaved.IsEnabled = _vm.CanCompareSavedOnDisk;
+        MenuCompareGitHead.IsEnabled = _vm.CanCompareActiveWithGitHead;
+        MenuExitCompare.IsEnabled = _vm.IsCompareModeActive;
 
         ZoomToolbarPanel.Visibility = _vm.IsDiagramVisible ? Visibility.Visible : Visibility.Collapsed;
         ZoomText.Text = $"{_vm.ZoomPercent}%";
@@ -281,8 +297,59 @@ public partial class MainWindow : Window
 
         // Update Child Controls
         CodeEditor.UpdateState(_vm.SourceCode, _vm.ActiveDocumentIdentity, _vm.DocumentMode, _vm.AppearanceTheme, _vm.SyntaxError?.Line);
-        if (isBpmn)
+        if (_vm.IsCompareModeActive)
         {
+            PlantUmlPreview.Visibility = Visibility.Collapsed;
+            BpmnPreview.Visibility = Visibility.Collapsed;
+            CompareHostGrid.Visibility = Visibility.Visible;
+
+            CompareComputingText.Visibility = _vm.IsCompareComputing ? Visibility.Visible : Visibility.Collapsed;
+            CompareBaseLabel.Text = $"BASE: {_vm.CompareBaseDescriptor?.Label ?? "None"}";
+            CompareTargetLabel.Text = $"TARGET: {_vm.CompareTargetDescriptor?.Label ?? "Active"}";
+
+            SetToggleHighlight(LensDiffBtn, _vm.CompareLens == CompareLens.Diff);
+            SetToggleHighlight(LensOnionBtn, _vm.CompareLens == CompareLens.Onion);
+            SetToggleHighlight(LensSwipeBtn, _vm.CompareLens == CompareLens.Swipe);
+            SetToggleHighlight(LensSplitBtn, _vm.CompareLens == CompareLens.Split);
+
+            OnionControlsPanel.Visibility = _vm.CompareLens == CompareLens.Onion ? Visibility.Visible : Visibility.Collapsed;
+            DiffControlsPanel.Visibility = _vm.CompareLens == CompareLens.Diff ? Visibility.Visible : Visibility.Collapsed;
+            bool isCompareBpmn = _vm.CompareDocumentMode == DiagramDocumentMode.Bpmn;
+            bool showOverlayAlign = isCompareBpmn || !_vm.ComparePreferUnifiedPlantUml || _vm.CompareReport?.Strategy == CompareStrategy.PlantUmlSvgOverlay;
+            OverlayAlignControlsPanel.Visibility = showOverlayAlign ? Visibility.Visible : Visibility.Collapsed;
+            TogglePlantUmlStrategyBtn.Visibility = (!isCompareBpmn && _vm.CompareCanToggleUnifiedPlantUml) ? Visibility.Visible : Visibility.Collapsed;
+            TogglePlantUmlStrategyBtn.Content = _vm.ComparePreferUnifiedPlantUml ? "Unified" : "SVG Overlay";
+            BlinkBaseBtn.Content = _vm.IsCompareBlinkingBase ? "Base ON" : "Blink";
+
+            if (Math.Abs(OnionOpacitySlider.Value - _vm.CompareOnionOpacity) > 0.01)
+                OnionOpacitySlider.Value = _vm.CompareOnionOpacity;
+            if (Math.Abs(ContextOpacitySlider.Value - _vm.CompareContextOpacity) > 0.01)
+                ContextOpacitySlider.Value = _vm.CompareContextOpacity;
+            CompareAutoAlignCheck.IsChecked = _vm.CompareAutoAlign;
+
+            ComparePreview.UpdateState(
+                _vm.ComparePayloadJson,
+                _vm.ComparePayloadRevision,
+                _vm.CompareSessionNonce,
+                _vm.CompareLens,
+                _vm.CompareOnionOpacity,
+                _vm.CompareContextOpacity,
+                _vm.CompareAutoAlign,
+                _vm.CompareShowAdded,
+                _vm.CompareShowRemoved,
+                _vm.CompareShowModified,
+                _vm.CompareShowMoved,
+                _vm.SelectedDiffItemId,
+                _vm.FocusDiffItemId,
+                _vm.FocusDiffItemNonce,
+                _vm.IsCompareBlinkingBase,
+                _vm.CanvasBackdrop,
+                _vm.ZoomPercent,
+                _vm.ZoomFitNonce);
+        }
+        else if (isBpmn)
+        {
+            CompareHostGrid.Visibility = Visibility.Collapsed;
             PlantUmlPreview.Visibility = Visibility.Collapsed;
             BpmnPreview.Visibility = Visibility.Visible;
             BpmnPreview.UpdateState(
@@ -299,13 +366,29 @@ public partial class MainWindow : Window
         }
         else
         {
+            CompareHostGrid.Visibility = Visibility.Collapsed;
             BpmnPreview.Visibility = Visibility.Collapsed;
             PlantUmlPreview.Visibility = Visibility.Visible;
             PlantUmlPreview.UpdateState(_vm.DisplayedSvg, _vm.ZoomPercent, _vm.CanvasBackdrop, _vm.ZoomFitNonce, _vm.PreviewReloadNonce);
         }
 
         // Telemetry Bar
-        TelemetryModeText.Text = isBpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML";
+        TelemetryModeText.Text = _vm.IsCompareModeActive
+            ? $"COMPARE:{_vm.CompareLens.WireValue().ToUpperInvariant()}"
+            : (isBpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML");
+        if (_vm.IsGitRepository)
+        {
+            TelemetryGitButton.Visibility = Visibility.Visible;
+            var bPrefix = _vm.GitSnapshot.IsDetachedHead ? $"⎇ @{_vm.GitSnapshot.BranchName}" : $"⎇ {_vm.GitSnapshot.BranchName}";
+            var chCount = _vm.GitWorkingChangesCount;
+            TelemetryGitText.Text = chCount > 0 ? $"{bPrefix} • {chCount}" : bPrefix;
+            TelemetryGitText.SetResourceReference(TextBlock.ForegroundProperty,
+                (_vm.SidebarTab == SidebarTab.Git && _vm.IsSidebarVisible) ? "AccentBrush" : (chCount > 0 ? "AccentAmberBrush" : "SecondaryTextBrush"));
+        }
+        else
+        {
+            TelemetryGitButton.Visibility = Visibility.Collapsed;
+        }
         TelemetryPathText.Text = _vm.TelemetryBufferPath;
         TelemetryThemeText.Text = _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint ? "UI:BLUEPRINT" : "UI:NATIVE";
         var bpmnNodes = (isBpmn && _vm.BpmnElementCount > 0) ? $"NODES:{_vm.BpmnElementCount}  |  " : string.Empty;
@@ -557,5 +640,66 @@ public partial class MainWindow : Window
             "About Topograph",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
+    }
+
+    // Compare Mode Handlers
+    private void OnCompareWithFileClick(object sender, RoutedEventArgs e) => _vm.OpenCompareFilePanel();
+    private void OnCompareGitHeadClick(object sender, RoutedEventArgs e) => _vm.CompareActiveWithGitHead();
+    private void OnToggleGitSidebarClick(object sender, RoutedEventArgs e) => _vm.ToggleGitSidebarFromStatusBar();
+    private void OnCompareSavedClick(object sender, RoutedEventArgs e) => _vm.StartCompareWithSavedOnDisk();
+    private void OnComparePastedClick(object sender, RoutedEventArgs e) => _vm.OpenCompareSnapshotDialog();
+    private void OnCaptureCompareSnapshotClick(object sender, RoutedEventArgs e) => _vm.CaptureSnapshotAndCompare();
+    private void OnExitCompareClick(object sender, RoutedEventArgs e) => _vm.ExitCompareMode();
+    private void OnSwapCompareClick(object sender, RoutedEventArgs e) => _vm.SwapCompareSides();
+    private void OnLensDiffClick(object sender, RoutedEventArgs e) => _vm.CompareLens = CompareLens.Diff;
+    private void OnLensOnionClick(object sender, RoutedEventArgs e) => _vm.CompareLens = CompareLens.Onion;
+    private void OnLensSwipeClick(object sender, RoutedEventArgs e) => _vm.CompareLens = CompareLens.Swipe;
+    private void OnLensSplitClick(object sender, RoutedEventArgs e) => _vm.CompareLens = CompareLens.Split;
+    private void OnOnionOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _vm.CompareOnionOpacity = e.NewValue;
+    private void OnContextOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e) => _vm.CompareContextOpacity = e.NewValue;
+    private void OnAutoAlignChanged(object sender, RoutedEventArgs e) => _vm.CompareAutoAlign = CompareAutoAlignCheck.IsChecked == true;
+    private void OnBlinkBaseClick(object sender, RoutedEventArgs e) => _vm.IsCompareBlinkingBase = !_vm.IsCompareBlinkingBase;
+    private void OnTogglePlantUmlStrategyClick(object sender, RoutedEventArgs e) => _vm.SetComparePreferUnifiedPlantUml(!_vm.ComparePreferUnifiedPlantUml);
+
+    private void OnCompareToolbarClick(object sender, RoutedEventArgs e) => ShowCompareSourceMenu(CompareToolbarButton);
+    private void OnCompareBaseMenuClick(object sender, RoutedEventArgs e) => ShowCompareSourceMenu(CompareBaseButton);
+
+    private void ShowCompareSourceMenu(FrameworkElement target)
+    {
+        var menu = new ContextMenu();
+        var fileItem = new MenuItem { Header = "Compare with File\u2026 (Ctrl+Shift+D)" };
+        fileItem.Click += (_, _) => _vm.OpenCompareFilePanel();
+        menu.Items.Add(fileItem);
+
+        var gitItem = new MenuItem { Header = "Compare with Git HEAD (Ctrl+Alt+D)", IsEnabled = _vm.CanCompareActiveWithGitHead };
+        gitItem.Click += (_, _) => _vm.CompareActiveWithGitHead();
+        menu.Items.Add(gitItem);
+
+        var savedItem = new MenuItem { Header = "Compare Unsaved vs. Saved on Disk", IsEnabled = _vm.CanCompareSavedOnDisk };
+        savedItem.Click += (_, _) => _vm.StartCompareWithSavedOnDisk();
+        menu.Items.Add(savedItem);
+
+        var pasteItem = new MenuItem { Header = "Compare with Pasted Code\u2026" };
+        pasteItem.Click += (_, _) => _vm.OpenCompareSnapshotDialog();
+        menu.Items.Add(pasteItem);
+
+        var snapItem = new MenuItem { Header = "Capture Snapshot as Base" };
+        snapItem.Click += (_, _) => _vm.CaptureSnapshotAndCompare();
+        menu.Items.Add(snapItem);
+
+        if (_vm.IsCompareModeActive)
+        {
+            menu.Items.Add(new Separator());
+            var swapItem = new MenuItem { Header = "Swap Base \u2194 Target" };
+            swapItem.Click += (_, _) => _vm.SwapCompareSides();
+            menu.Items.Add(swapItem);
+
+            var exitItem = new MenuItem { Header = "Exit Compare Mode" };
+            exitItem.Click += (_, _) => _vm.ExitCompareMode();
+            menu.Items.Add(exitItem);
+        }
+
+        menu.PlacementTarget = target;
+        menu.IsOpen = true;
     }
 }

@@ -43,7 +43,7 @@ public interface IBpmnCanvasBridge
     Task<byte[]> RasterizePngAsync(int targetWidth, int targetHeight, string? backgroundHex);
 }
 
-public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
+public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 {
     private sealed class PersistedSettings
     {
@@ -336,6 +336,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             ScheduleRender(120);
         }
+        SyncActiveDocumentIntoCompareIfNeeded();
     }
 
     public void UpdateParamsFromInspector(DiagramParameters newParams)
@@ -357,6 +358,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         _isSyncingFromInspector = false;
 
         ScheduleRender(70);
+        SyncActiveDocumentIntoCompareIfNeeded();
     }
 
     public void ResetAllParameters() => UpdateParamsFromInspector(new DiagramParameters());
@@ -575,6 +577,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         StartWatchingFolder(fullPath);
         RebuildVisibleTree();
         RebuildBreadcrumbs();
+        RefreshGitStatus();
         SaveSettings();
 
         if (autoSelectFirstDiagramIfCleanUntitled && _currentFilePath is null && !_isDirty)
@@ -592,6 +595,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
     {
         StopWatchingFolder();
         ClearNavigationHistory();
+        ClearGitState();
         _workspaceFolderPath = null;
         _workspaceScanResult = null;
         _expandedFolderPaths.Clear();
@@ -799,6 +803,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(UnsavedBufferCount));
         OnPropertyChanged(nameof(WindowTitle));
         RebuildVisibleTree();
+        RefreshGitStatus();
         ShowTransientStatus("All changes saved");
         return true;
     }
@@ -893,6 +898,7 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         _workspaceScanResult = WorkspaceScanner.Scan(_workspaceFolderPath);
         OnPropertyChanged(nameof(WorkspaceScanResult));
         RebuildVisibleTree();
+        RefreshGitStatus();
         if (!silent) ShowTransientStatus("Workspace refreshed");
     }
 
@@ -1496,6 +1502,9 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _compareCts?.Cancel();
+        _gitRefreshCts?.Cancel();
+        _gitFileHistoryCts?.Cancel();
         _renderCts?.Cancel();
         _bpmnImportCts?.Cancel();
         _statusClearCts?.Cancel();
@@ -1537,6 +1546,8 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(HasAnyUnsavedChanges));
         OnPropertyChanged(nameof(UnsavedBufferCount));
         OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(GitWorkingChangesCount));
+        GitStateChanged?.Invoke();
         RebuildVisibleTree();
     }
 
@@ -1575,6 +1586,10 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty)
     {
+        if (_isCompareModeActive)
+        {
+            ExitCompareMode();
+        }
         _isSyncingFromInspector = true;
         _isSyncingFromBpmnCanvas = true;
         _renderCts?.Cancel();
@@ -1611,7 +1626,9 @@ public sealed class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(TelemetryBufferPath));
         OnPropertyChanged(nameof(LineCount));
         OnPropertyChanged(nameof(ActiveDocumentIdentity));
+        OnPropertyChanged(nameof(CanCompareActiveWithGitHead));
         RebuildBreadcrumbs();
+        RefreshActiveFileGitHistory();
 
         if (detectedMode == DiagramDocumentMode.PlantUML)
         {

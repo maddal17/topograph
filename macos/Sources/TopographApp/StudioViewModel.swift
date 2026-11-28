@@ -68,6 +68,20 @@ public enum NavigationHistoryBehavior {
     case preserve
 }
 
+public enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
+    case files = "Files"
+    case git = "Git"
+
+    public var id: String { rawValue }
+}
+
+public enum GitHistoryScope: String, CaseIterable, Identifiable, Sendable {
+    case activeFile = "File"
+    case repository = "Repo"
+
+    public var id: String { rawValue }
+}
+
 public enum CanvasBackdrop: String, CaseIterable, Identifiable, Sendable {
     case light = "Light"
     case grid = "Grid"
@@ -138,6 +152,55 @@ public final class StudioViewModel: ObservableObject {
     @Published public var sidebarScrollToEntryRequest: (id: String, nonce: UUID)?
     @Published public var suggestedUntitledStem: String = "sequence"
 
+    // Compare Mode State
+    @Published public var isCompareModeActive: Bool = false
+    @Published public var isCompareComputing: Bool = false
+    @Published public var isCompareSnapshotSheetPresented: Bool = false
+    @Published public var compareDocumentMode: DiagramDocumentMode = .plantUML
+    @Published public var compareLens: CompareLens = .diff
+    @Published public var compareBaseDescriptor: CompareSideDescriptor?
+    @Published public var compareTargetDescriptor: CompareSideDescriptor?
+    @Published public var compareBaseSource: String = ""
+    @Published public var compareTargetSource: String = ""
+    @Published public var compareBaseFileURL: URL?
+    @Published public var compareTargetFileURL: URL?
+    @Published public var compareReport: DiagramDiffReport?
+    @Published public var comparePayloadJSON: String = ""
+    @Published public var comparePayloadRevision: UInt64 = 0
+    @Published public var compareSessionNonce: UUID = UUID()
+    @Published public var compareOnionOpacity: Double = 0.5
+    @Published public var compareContextOpacity: Double = 0.36
+    @Published public var compareAutoAlign: Bool = true
+    @Published public var compareShowAdded: Bool = true
+    @Published public var compareShowRemoved: Bool = true
+    @Published public var compareShowModified: Bool = true
+    @Published public var compareShowMoved: Bool = true
+    @Published public var comparePreferUnifiedPlantUML: Bool = true
+    @Published public var compareCanToggleUnifiedPlantUML: Bool = false
+    @Published public var compareLayoutDriftPx: Double = 0
+    @Published public var compareErrorMessage: String?
+    @Published public var selectedDiffItemID: String?
+    @Published public var focusDiffItemRequest: (id: String, nonce: UUID)?
+    @Published public var isCompareBlinkingBase: Bool = false
+
+    // Git Source Control State
+    @Published public var sidebarTab: SidebarTab = .files
+    @Published public var gitSnapshot: GitRepositorySnapshot = .notAGitRepo
+    @Published public var isLoadingGit: Bool = false
+    @Published public var gitHistoryScope: GitHistoryScope = .activeFile
+    @Published public var activeFileGitCommits: [GitCommitEntry] = []
+    @Published public var isLoadingActiveFileCommits: Bool = false
+    @Published public var expandedGitCommitHashes: Set<String> = []
+    @Published public var gitCommitFilesCache: [String: [GitCommitFileChange]] = [:]
+    @Published public var loadingGitCommitHashes: Set<String> = []
+    @Published public var gitShowDiagramsOnly: Bool = true
+
+    var compareRevision: UInt64 = 0
+    var compareTask: Task<Void, Never>?
+    var gitRefreshTask: Task<Void, Never>?
+    var gitFileHistoryTask: Task<Void, Never>?
+    var savedPaneVisibilityBeforeCompare: (text: Bool, diagram: Bool, inspector: Bool)?
+
     public let renderService = PlantUMLRenderService()
     public let templateStore: TemplateStore
 
@@ -157,7 +220,7 @@ public final class StudioViewModel: ObservableObject {
     private var bpmnSessionInspectorVisible: Bool = false
     private var plantUMLSessionTextVisible: Bool = true
     private var plantUMLSessionInspectorVisible: Bool = true
-    private var currentSavedBaseline: String?
+    var currentSavedBaseline: String?
     private var untitledSessionID = UUID()
     private var renderTask: Task<Void, Never>?
     private var bpmnImportTask: Task<Void, Never>?
@@ -401,6 +464,7 @@ public final class StudioViewModel: ObservableObject {
         } else {
             scheduleRender(debounceNs: 120_000_000)
         }
+        syncActiveDocumentIntoCompareIfNeeded()
     }
 
     public func updateParamsFromInspector(_ newParams: DiagramParameters) {
@@ -418,6 +482,7 @@ public final class StudioViewModel: ObservableObject {
         isSyncingFromInspector = false
 
         scheduleRender(debounceNs: 80_000_000)
+        syncActiveDocumentIntoCompareIfNeeded()
     }
 
     public func attachBPMNBridge(_ bridge: BPMNCanvasBridge?) {
@@ -748,6 +813,8 @@ public final class StudioViewModel: ObservableObject {
             NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
             if workspaceFolderURL != nil {
                 refreshWorkspaceTree(silent: true)
+            } else {
+                refreshGitStatus()
             }
             showTransientStatus("Saved \(buffer.url.lastPathComponent)")
             return true
@@ -834,6 +901,7 @@ public final class StudioViewModel: ObservableObject {
             if workspaceFolderURL != nil {
                 refreshWorkspaceTree(silent: true)
             }
+            refreshActiveFileGitHistory()
             showTransientStatus("Saved \(standardized.lastPathComponent)")
             return true
         } catch {
@@ -905,6 +973,7 @@ public final class StudioViewModel: ObservableObject {
 
         NSDocumentController.shared.noteNewRecentDocumentURL(standardizedURL)
         startWatchingFolder(standardizedURL)
+        refreshGitStatus()
 
         workspaceScanTask?.cancel()
         isScanningWorkspace = true
@@ -943,6 +1012,7 @@ public final class StudioViewModel: ObservableObject {
 
     public func refreshWorkspaceTree(silent: Bool = false) {
         guard let rootURL = workspaceFolderURL else { return }
+        refreshGitStatus()
         workspaceScanTask?.cancel()
         isScanningWorkspace = true
 
@@ -965,6 +1035,7 @@ public final class StudioViewModel: ObservableObject {
         stopWatchingFolder()
         workspaceScanTask?.cancel()
         clearNavigationHistory()
+        clearGitState()
         workspaceFolderURL = nil
         workspaceScanResult = nil
         expandedFolderPaths.removeAll()
@@ -1660,6 +1731,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool) {
+        if isCompareModeActive {
+            exitCompareMode()
+        }
         isSyncingFromInspector = true
         isSyncingFromBPMNCanvas = true
         renderTask?.cancel()
@@ -1702,6 +1776,7 @@ public final class StudioViewModel: ObservableObject {
                 bpmnImportRevision &+= 1
             }
         }
+        refreshActiveFileGitHistory()
     }
 
     // MARK: - Exports
@@ -2310,6 +2385,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func shutdown() {
+        compareTask?.cancel()
+        gitRefreshTask?.cancel()
+        gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         workspaceScanTask?.cancel()
@@ -2324,6 +2402,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func shutdownAsync() async {
+        compareTask?.cancel()
+        gitRefreshTask?.cancel()
+        gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         workspaceScanTask?.cancel()
@@ -2353,7 +2434,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func showTransientStatus(_ msg: String, isWarning: Bool = false) {
+    func showTransientStatus(_ msg: String, isWarning: Bool = false) {
         statusIsWarning = isWarning
         statusMessage = msg
         statusClearTask?.cancel()
@@ -2366,7 +2447,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func presentErrorAlert(title: String, message: String) {
+    func presentErrorAlert(title: String, message: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

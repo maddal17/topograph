@@ -16,18 +16,74 @@ struct FolderSidebarView: View {
             Rectangle().fill(theme.hairline).frame(height: 1)
 
             if viewModel.workspaceFolderURL != nil {
-                workspaceFolderHeader
+                sidebarTabStrip
                 Rectangle().fill(theme.hairline).frame(height: 1)
-                filterBar
-                Rectangle().fill(theme.hairline).frame(height: 1)
-                treeContent
-                Rectangle().fill(theme.hairline).frame(height: 1)
-                sidebarFooter
+
+                if viewModel.sidebarTab == .git {
+                    GitSidebarView(viewModel: viewModel)
+                } else {
+                    workspaceFolderHeader
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                    filterBar
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                    treeContent
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                    sidebarFooter
+                }
             } else {
                 emptyWorkspaceState
             }
         }
         .background(theme.sidebarBackground)
+    }
+
+    private var sidebarTabStrip: some View {
+        HStack(spacing: 4) {
+            sidebarTabButton(tab: .files, title: "Files", systemImage: "folder", badgeCount: 0)
+            sidebarTabButton(
+                tab: .git,
+                title: "Git",
+                systemImage: "arrow.triangle.branch",
+                badgeCount: viewModel.isGitRepository ? viewModel.gitWorkingChangesCount : 0
+            )
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(theme.toolbarBackground)
+    }
+
+    private func sidebarTabButton(tab: SidebarTab, title: String, systemImage: String, badgeCount: Int) -> some View {
+        let isActive = viewModel.sidebarTab == tab
+        return Button {
+            viewModel.sidebarTab = tab
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: theme.isBlueprint ? .monospaced : .default))
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 0.5)
+                        .background(theme.accentAmber.opacity(0.22))
+                        .foregroundStyle(theme.accentAmber)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(isActive ? theme.accent.opacity(0.18) : Color.clear)
+            .foregroundStyle(isActive ? theme.accent : theme.secondaryText)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(isActive ? theme.accent.opacity(0.42) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Top Explorer Action Bar (File & Template Actions)
@@ -360,6 +416,18 @@ struct FolderSidebarView: View {
                             let rowUnsaved = entry.node.isDirectory
                                 ? (!entry.isExpanded && viewModel.directoryHasUnsavedChanges(entry.node))
                                 : viewModel.hasUnsavedChanges(forCanonicalPath: entry.id)
+                            let rowGitStatus = entry.node.isDirectory
+                                ? nil
+                                : viewModel.gitStatus(forCanonicalPath: entry.id)
+                            let dirHasGit = entry.node.isDirectory
+                                && !entry.isExpanded
+                                && viewModel.directoryHasGitChanges(entry.node)
+                            let canCompareHead = viewModel.isGitRepository
+                                && !entry.node.isDirectory
+                                && entry.node.isDiagramFile
+                                && viewModel.gitSnapshot.repoRootURL.flatMap {
+                                    GitService.relativePath(for: entry.node.url, repoRootURL: $0)
+                                } != nil
 
                             FileTreeRowView(
                                 entry: entry,
@@ -368,7 +436,15 @@ struct FolderSidebarView: View {
                                 isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
                                 isFocused: isTreeFocused && entry.id == viewModel.focusedTreeEntryID,
                                 hasUnsavedChanges: rowUnsaved,
+                                gitStatus: rowGitStatus,
+                                directoryHasGitChanges: dirHasGit,
                                 showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
+                                isCompareBase: viewModel.isCompareModeActive && viewModel.compareBaseDescriptor?.canonicalPath == entry.id,
+                                canCompareWithActive: !entry.node.isDirectory
+                                    && entry.node.isDiagramFile
+                                    && entry.id != viewModel.activeCanonicalFilePath
+                                    && (entry.node.isBPMNFile ? viewModel.documentMode == .bpmn : viewModel.documentMode == .plantUML),
+                                canCompareWithGitHead: canCompareHead,
                                 onSelect: {
                                     isTreeFocused = true
                                     viewModel.focusedTreeEntryID = entry.id
@@ -407,6 +483,12 @@ struct FolderSidebarView: View {
                                 onCopyInclude: {
                                     let rel = viewModel.relativeWorkspacePath(for: entry.node.url)
                                     copyToPasteboard("!include \(rel)")
+                                },
+                                onCompareWithActive: {
+                                    viewModel.startCompareWithFile(entry.node.url)
+                                },
+                                onCompareWithGitHead: {
+                                    viewModel.compareFileWithGitHead(url: entry.node.url)
                                 }
                             )
                             .id(entry.id)
@@ -589,7 +671,12 @@ private struct FileTreeRowView: View {
     let isSelected: Bool
     let isFocused: Bool
     let hasUnsavedChanges: Bool
+    let gitStatus: GitChangeStatus?
+    let directoryHasGitChanges: Bool
     let showFileExtension: Bool
+    let isCompareBase: Bool
+    let canCompareWithActive: Bool
+    let canCompareWithGitHead: Bool
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
     let onNewDiagramHere: (DiagramTemplate?) -> Void
@@ -602,6 +689,8 @@ private struct FileTreeRowView: View {
     let onOpenDefaultApp: () -> Void
     let onCopyPath: () -> Void
     let onCopyInclude: () -> Void
+    let onCompareWithActive: () -> Void
+    let onCompareWithGitHead: () -> Void
 
     @State private var isHovering = false
 
@@ -645,6 +734,11 @@ private struct FileTreeRowView: View {
                             .fill(theme.accentAmber)
                             .frame(width: 6, height: 6)
                             .help("Contains files with unsaved edits")
+                    } else if directoryHasGitChanges {
+                        Circle()
+                            .fill(theme.accentNominal)
+                            .frame(width: 5.5, height: 5.5)
+                            .help("Contains Git working-tree changes")
                     }
                     if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
                         Text("\(entry.node.plantUMLDescendantCount)")
@@ -652,11 +746,30 @@ private struct FileTreeRowView: View {
                             .foregroundStyle(theme.tertiaryText)
                     }
                 }
-            } else if hasUnsavedChanges {
-                Circle()
-                    .fill(theme.accentAmber)
-                    .frame(width: 7, height: 7)
-                    .help("Unsaved changes — press ⌘S or right-click to save")
+            } else {
+                HStack(spacing: 4) {
+                    if isCompareBase {
+                        Text("BASE")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.red.opacity(0.16))
+                            .foregroundStyle(.red)
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    }
+                    if let gitStatus {
+                        Text(gitStatus.badgeLetter)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(gitStatusColor(gitStatus, theme: theme))
+                            .help("Git: \(gitStatus.displayName)")
+                    }
+                    if hasUnsavedChanges {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 7, height: 7)
+                            .help("Unsaved changes — press ⌘S or right-click to save")
+                    }
+                }
             }
         }
         .padding(.leading, CGFloat(entry.depth) * 10 + 6)
@@ -734,6 +847,19 @@ private struct FileTreeRowView: View {
                     }
                     Button("Discard Unsaved Changes…") {
                         onDiscardChanges()
+                    }
+                    Divider()
+                }
+                if canCompareWithActive || canCompareWithGitHead {
+                    if canCompareWithActive {
+                        Button("Compare with Active Diagram") {
+                            onCompareWithActive()
+                        }
+                    }
+                    if canCompareWithGitHead {
+                        Button("Compare with Git HEAD") {
+                            onCompareWithGitHead()
+                        }
                     }
                     Divider()
                 }

@@ -26,7 +26,16 @@ public partial class InspectorPanelControl : UserControl
                 or nameof(StudioViewModel.DiagramPixelWidth)
                 or nameof(StudioViewModel.DiagramPixelHeight)
                 or nameof(StudioViewModel.ZoomPercent)
-                or nameof(StudioViewModel.IsBpmnSimulationActive))
+                or nameof(StudioViewModel.IsBpmnSimulationActive)
+                or nameof(StudioViewModel.IsCompareModeActive)
+                or nameof(StudioViewModel.CompareReport)
+                or nameof(StudioViewModel.CompareErrorMessage)
+                or nameof(StudioViewModel.CompareShowAdded)
+                or nameof(StudioViewModel.CompareShowRemoved)
+                or nameof(StudioViewModel.CompareShowModified)
+                or nameof(StudioViewModel.CompareShowMoved)
+                or nameof(StudioViewModel.SelectedDiffItemId)
+                or nameof(StudioViewModel.CompareLayoutDriftPx))
             {
                 RefreshUI();
             }
@@ -37,6 +46,15 @@ public partial class InspectorPanelControl : UserControl
     private void RefreshUI()
     {
         if (_vm is null) return;
+        if (_vm.IsCompareModeActive)
+        {
+            PlantUmlInspectorGrid.Visibility = Visibility.Collapsed;
+            BpmnInspectorGrid.Visibility = Visibility.Collapsed;
+            CompareInspectorGrid.Visibility = Visibility.Visible;
+            BuildCompareInspector();
+            return;
+        }
+        CompareInspectorGrid.Visibility = Visibility.Collapsed;
         bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
         PlantUmlInspectorGrid.Visibility = isBpmn ? Visibility.Collapsed : Visibility.Visible;
         BpmnInspectorGrid.Visibility = isBpmn ? Visibility.Visible : Visibility.Collapsed;
@@ -412,5 +430,267 @@ public partial class InspectorPanelControl : UserControl
     private void OnFitClick(object sender, RoutedEventArgs e) => _vm?.ZoomToFit();
     private void OnResetZoomClick(object sender, RoutedEventArgs e) => _vm?.ResetZoom();
     private void OnExportSvgClick(object sender, RoutedEventArgs e) => _ = _vm?.ExportSvgWithDialogAsync();
+    private void OnPrevDiffClick(object sender, RoutedEventArgs e) => _vm?.StepDiffItem(-1);
+    private void OnNextDiffClick(object sender, RoutedEventArgs e) => _vm?.StepDiffItem(1);
+
+    private void BuildCompareInspector()
+    {
+        if (_vm is null) return;
+        CompareFilterBar.Children.Clear();
+        CompareItemsHost.Children.Clear();
+
+        if (!string.IsNullOrEmpty(_vm.CompareErrorMessage))
+        {
+            var errCard = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 8),
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(40, 245, 158, 11))
+            };
+            errCard.SetResourceReference(Border.BorderBrushProperty, "AccentAmberBrush");
+            errCard.Child = new TextBlock
+            {
+                Text = _vm.CompareErrorMessage,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 11.5
+            };
+            CompareItemsHost.Children.Add(errCard);
+        }
+
+        var report = _vm.CompareReport;
+        if (report is null)
+        {
+            CompareTotalBadge.Text = "0";
+            CompareItemsHost.Children.Add(new TextBlock
+            {
+                Text = _vm.IsCompareComputing ? "Computing graph diff\u2026" : "Select a diagram to compare.",
+                FontSize = 11.5,
+                Margin = new Thickness(4, 16, 4, 4)
+            });
+            return;
+        }
+
+        CompareTotalBadge.Text = report.Counts.TotalChanges.ToString(CultureInfo.InvariantCulture);
+
+        CompareFilterBar.Children.Add(MakeDiffFilterChip("+", report.Counts.Added, _vm.CompareShowAdded, System.Windows.Media.Color.FromRgb(52, 211, 153), () => _vm.CompareShowAdded = !_vm.CompareShowAdded));
+        CompareFilterBar.Children.Add(MakeDiffFilterChip("\u2212", report.Counts.Removed, _vm.CompareShowRemoved, System.Windows.Media.Color.FromRgb(248, 113, 113), () => _vm.CompareShowRemoved = !_vm.CompareShowRemoved));
+        CompareFilterBar.Children.Add(MakeDiffFilterChip("~", report.Counts.Modified, _vm.CompareShowModified, System.Windows.Media.Color.FromRgb(245, 158, 11), () => _vm.CompareShowModified = !_vm.CompareShowModified));
+        if (report.FormatWire == "bpmn" || report.Counts.Moved > 0)
+        {
+            CompareFilterBar.Children.Add(MakeDiffFilterChip("\u2194", report.Counts.Moved, _vm.CompareShowMoved, System.Windows.Media.Color.FromRgb(34, 211, 238), () => _vm.CompareShowMoved = !_vm.CompareShowMoved));
+        }
+
+        var summaryStack = new StackPanel();
+        summaryStack.Children.Add(MakeKeyValueRow("Strategy", report.Strategy.DisplayName()));
+        if (Math.Abs(report.AlignOffsetX) >= 1 || Math.Abs(report.AlignOffsetY) >= 1)
+        {
+            summaryStack.Children.Add(MakeKeyValueRow("Auto-Align", $"{report.AlignOffsetX:+0;-0;0}, {report.AlignOffsetY:+0;-0;0} px"));
+        }
+        summaryStack.Children.Add(MakeKeyValueRow("Unchanged Context", $"{report.Counts.Unchanged} elements"));
+        if (_vm.CompareLayoutDriftPx > 48 && report.Strategy == CompareStrategy.PlantUmlSvgOverlay)
+        {
+            var driftRow = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var splitBtn = new Button { Content = "Split", Padding = new Thickness(6, 1, 6, 1) };
+            splitBtn.SetResourceReference(StyleProperty, "BlueprintButtonStyle");
+            splitBtn.Click += (_, _) => _vm.CompareLens = CompareLens.Split;
+            DockPanel.SetDock(splitBtn, Dock.Right);
+            driftRow.Children.Add(splitBtn);
+            var driftLbl = new TextBlock
+            {
+                Text = $"High drift (~{(int)_vm.CompareLayoutDriftPx}px)",
+                FontSize = 10.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            driftLbl.SetResourceReference(TextBlock.ForegroundProperty, "AccentAmberBrush");
+            driftRow.Children.Add(driftLbl);
+            summaryStack.Children.Add(driftRow);
+        }
+        foreach (var w in report.Warnings)
+        {
+            var wt = new TextBlock { Text = w, TextWrapping = TextWrapping.Wrap, FontSize = 10.5, Margin = new Thickness(0, 4, 0, 0) };
+            wt.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+            summaryStack.Children.Add(wt);
+        }
+        CompareItemsHost.Children.Add(MakeCard("COMPARE SUMMARY", summaryStack));
+
+        var items = _vm.FilteredCompareDiffItems.ToList();
+        if (items.Count == 0)
+        {
+            var empty = new TextBlock
+            {
+                Text = report.Counts.TotalChanges == 0 ? "Graphs are semantically identical." : "No changes match active filters.",
+                FontSize = 11.5,
+                Margin = new Thickness(4, 10, 4, 4)
+            };
+            empty.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+            CompareItemsHost.Children.Add(empty);
+            return;
+        }
+
+        foreach (var item in items)
+        {
+            CompareItemsHost.Children.Add(MakeDiffItemCard(item));
+        }
+    }
+
+    private Button MakeDiffFilterChip(string symbol, int count, bool isOn, System.Windows.Media.Color color, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = $"{symbol} {count}",
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 10.5,
+            FontWeight = isOn ? FontWeights.Bold : FontWeights.Normal,
+            Padding = new Thickness(7, 3, 7, 3),
+            Margin = new Thickness(0, 0, 5, 0),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Background = isOn
+                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(42, color.R, color.G, color.B))
+                : System.Windows.Media.Brushes.Transparent,
+            BorderBrush = new System.Windows.Media.SolidColorBrush(isOn ? color : System.Windows.Media.Color.FromArgb(90, 120, 130, 150)),
+            Foreground = new System.Windows.Media.SolidColorBrush(isOn ? color : System.Windows.Media.Color.FromRgb(140, 150, 170))
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
+    private DockPanel MakeKeyValueRow(string key, string val)
+    {
+        var dp = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+        var k = new TextBlock { Text = key, FontSize = 11 };
+        k.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        var v = new TextBlock
+        {
+            Text = val,
+            FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 10.5,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        v.SetResourceReference(TextBlock.ForegroundProperty, "PrimaryTextBrush");
+        DockPanel.SetDock(v, Dock.Right);
+        dp.Children.Add(v);
+        dp.Children.Add(k);
+        return dp;
+    }
+
+    private Border MakeDiffItemCard(DiagramDiffItem item)
+    {
+        bool isSelected = _vm?.SelectedDiffItemId == item.Id;
+        var accentColor = item.Kind switch
+        {
+            DiagramDiffKind.Added => System.Windows.Media.Color.FromRgb(52, 211, 153),
+            DiagramDiffKind.Removed => System.Windows.Media.Color.FromRgb(248, 113, 113),
+            DiagramDiffKind.Modified => System.Windows.Media.Color.FromRgb(245, 158, 11),
+            DiagramDiffKind.Moved => System.Windows.Media.Color.FromRgb(34, 211, 238),
+            _ => System.Windows.Media.Color.FromRgb(148, 163, 184)
+        };
+
+        var root = new StackPanel();
+        var top = new DockPanel();
+
+        int? line = item.TargetLine ?? item.BaseLine;
+        if (line is int ln)
+        {
+            var jumpBtn = new Button
+            {
+                Content = $"L{ln}",
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 9.5,
+                Padding = new Thickness(5, 1, 5, 1),
+                Margin = new Thickness(4, 0, 0, 0)
+            };
+            jumpBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            jumpBtn.Click += (s, ev) =>
+            {
+                ev.Handled = true;
+                _vm?.JumpToDiffItemCode(item);
+            };
+            DockPanel.SetDock(jumpBtn, Dock.Right);
+            top.Children.Add(jumpBtn);
+        }
+
+        var badge = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(4),
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(46, accentColor.R, accentColor.G, accentColor.B)),
+            Child = new TextBlock
+            {
+                Text = item.Kind.BadgeSymbol(),
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = new System.Windows.Media.SolidColorBrush(accentColor)
+            }
+        };
+        DockPanel.SetDock(badge, Dock.Left);
+        top.Children.Add(badge);
+
+        var titleStack = new StackPanel();
+        var titleTxt = new TextBlock { Text = item.Label, FontWeight = FontWeights.SemiBold, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        titleTxt.SetResourceReference(TextBlock.ForegroundProperty, "PrimaryTextBrush");
+        var subTxt = new TextBlock { Text = $"{item.ElementType} \u2022 {item.Summary}", FontSize = 10, TextWrapping = TextWrapping.Wrap };
+        subTxt.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        titleStack.Children.Add(titleTxt);
+        titleStack.Children.Add(subTxt);
+        top.Children.Add(titleStack);
+        root.Children.Add(top);
+
+        foreach (var pd in item.SafePropertyDiffs)
+        {
+            var propBorder = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(5, 3, 5, 3),
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            propBorder.SetResourceReference(Border.BackgroundProperty, "WindowBgBrush");
+            var propStack = new StackPanel();
+            var fTxt = new TextBlock
+            {
+                Text = pd.Field,
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 9.5,
+                FontWeight = FontWeights.Bold
+            };
+            fTxt.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+            propStack.Children.Add(fTxt);
+
+            var diffLine = new TextBlock
+            {
+                Text = $"{pd.BeforeValue ?? "\u2014"} \u2192 {pd.AfterValue ?? "\u2014"}",
+                FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 10,
+                TextWrapping = TextWrapping.Wrap
+            };
+            diffLine.SetResourceReference(TextBlock.ForegroundProperty, "PrimaryTextBrush");
+            propStack.Children.Add(diffLine);
+            propBorder.Child = propStack;
+            root.Children.Add(propBorder);
+        }
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(isSelected ? 1.5 : 1),
+            Padding = new Thickness(8),
+            Margin = new Thickness(0, 0, 0, 7),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Child = root
+        };
+        card.SetResourceReference(Border.BackgroundProperty, isSelected ? "AccentTintBrush" : "CardBgBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, isSelected ? "AccentBrush" : "HairlineBrush");
+        card.MouseLeftButtonUp += (_, _) => _vm?.SelectDiffItem(item.Id);
+        return card;
+    }
+
     private void OnExportJpegClick(object sender, RoutedEventArgs e) => _vm?.OpenExportJpegSheet();
 }

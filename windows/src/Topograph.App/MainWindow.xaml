@@ -60,6 +60,14 @@
                 <MenuItem x:Name="MenuNavigateBack" Header="Navigate _Back" InputGestureText="Alt+Left" IsEnabled="False" Click="OnNavigateBackClick" />
                 <MenuItem x:Name="MenuNavigateForward" Header="Navigate _Forward" InputGestureText="Alt+Right" IsEnabled="False" Click="OnNavigateForwardClick" />
                 <Separator />
+                <MenuItem Header="Compare with _File…" InputGestureText="Ctrl+Shift+D" Click="OnCompareWithFileClick" />
+                <MenuItem x:Name="MenuCompareGitHead" Header="Compare with Git _HEAD" InputGestureText="Ctrl+Alt+D" Click="OnCompareGitHeadClick" />
+                <MenuItem x:Name="MenuToggleGitTab" Header="Toggle _Git Changes &amp; Commits" InputGestureText="Ctrl+Shift+G" Click="OnToggleGitSidebarClick" />
+                <MenuItem x:Name="MenuCompareSaved" Header="Compare Unsaved vs. _Saved on Disk" Click="OnCompareSavedClick" />
+                <MenuItem Header="Compare with _Pasted Code…" Click="OnComparePastedClick" />
+                <MenuItem Header="Capture _Snapshot as Base" Click="OnCaptureCompareSnapshotClick" />
+                <MenuItem x:Name="MenuExitCompare" Header="_Exit Compare Mode" IsEnabled="False" Click="OnExitCompareClick" />
+                <Separator />
                 <MenuItem Header="Zoom _In" InputGestureText="Ctrl++" Click="OnZoomInClick" />
                 <MenuItem Header="Zoom _Out" InputGestureText="Ctrl+-" Click="OnZoomOutClick" />
                 <MenuItem Header="Actual Size (_100%)" InputGestureText="Ctrl+0" Click="OnResetZoomClick" />
@@ -126,6 +134,14 @@
                     </ComboBox>
                     <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="10,0" />
                 </StackPanel>
+
+                <!-- Compare Mode -->
+                <Button x:Name="CompareToolbarButton"
+                        Style="{StaticResource BlueprintButtonStyle}"
+                        Click="OnCompareToolbarClick"
+                        Content="Compare ▾"
+                        Margin="0,0,8,0"
+                        ToolTip="Compare two diagrams with overlay diff highlighting (Ctrl+Shift+D)" />
 
                 <!-- Export -->
                 <Button Style="{StaticResource AccentButtonStyle}" Click="OnMenuExportJpegClick" Content="Export JPEG…" />
@@ -287,6 +303,90 @@
                 <Grid Grid.Row="1">
                     <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
                     <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
+                    <Grid x:Name="CompareHostGrid" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="1" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Compare Control Strip -->
+                        <Border Grid.Row="0" Background="{DynamicResource StatusBarBgBrush}" Padding="10,5">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="CompareComputingText"
+                                               Text="Computing…"
+                                               FontSize="10.5"
+                                               Foreground="{DynamicResource AccentBrush}"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,8,0"
+                                               Visibility="Collapsed" />
+                                    <Button Style="{StaticResource BlueprintButtonStyle}"
+                                            Padding="9,2"
+                                            Click="OnExitCompareClick"
+                                            Content="Exit" />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="CompareBaseButton"
+                                            Style="{StaticResource BlueprintButtonStyle}"
+                                            Padding="7,2"
+                                            Click="OnCompareBaseMenuClick"
+                                            ToolTip="Choose Base diagram source (A)">
+                                        <TextBlock x:Name="CompareBaseLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentDangerBrush}" />
+                                    </Button>
+
+                                    <Button Style="{StaticResource FlatIconButtonStyle}"
+                                            Margin="3,0"
+                                            Padding="6,2"
+                                            Click="OnSwapCompareClick"
+                                            Content="⇄"
+                                            ToolTip="Swap Base ↔ Target" />
+
+                                    <Border Background="{DynamicResource ControlBgBrush}"
+                                            BorderBrush="{DynamicResource AccentNominalBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Padding="7,2">
+                                        <TextBlock x:Name="CompareTargetLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentNominalBrush}" />
+                                    </Border>
+
+                                    <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="8,0" />
+
+                                    <!-- Lens Selector -->
+                                    <Button x:Name="LensDiffBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Diff" FontSize="11" Click="OnLensDiffClick" />
+                                    <Button x:Name="LensOnionBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Onion" FontSize="11" Click="OnLensOnionClick" />
+                                    <Button x:Name="LensSwipeBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Swipe" FontSize="11" Click="OnLensSwipeClick" />
+                                    <Button x:Name="LensSplitBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Split" FontSize="11" Click="OnLensSplitClick" />
+
+                                    <!-- Onion Controls -->
+                                    <StackPanel x:Name="OnionControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Margin="8,0,0,0">
+                                        <TextBlock Text="Target" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                        <Slider x:Name="OnionOpacitySlider" Minimum="0" Maximum="1" Width="76" Value="0.5" VerticalAlignment="Center" ValueChanged="OnOnionOpacityChanged" />
+                                        <Button x:Name="BlinkBaseBtn" Style="{StaticResource BlueprintButtonStyle}" Padding="7,2" Margin="6,0,0,0" Content="Blink" Click="OnBlinkBaseClick" />
+                                    </StackPanel>
+
+                                    <!-- Diff Controls -->
+                                    <StackPanel x:Name="DiffControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <StackPanel x:Name="OverlayAlignControlsPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Dim" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                            <Slider x:Name="ContextOpacitySlider" Minimum="0.1" Maximum="0.85" Width="64" Value="0.36" VerticalAlignment="Center" ValueChanged="OnContextOpacityChanged" />
+                                            <CheckBox x:Name="CompareAutoAlignCheck" Content="Align" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10.5" VerticalAlignment="Center" Margin="8,0,0,0" Checked="OnAutoAlignChanged" Unchecked="OnAutoAlignChanged" />
+                                        </StackPanel>
+                                        <Button x:Name="TogglePlantUmlStrategyBtn"
+                                                Style="{StaticResource BlueprintButtonStyle}"
+                                                Padding="7,2"
+                                                Margin="8,0,0,0"
+                                                Visibility="Collapsed"
+                                                Click="OnTogglePlantUmlStrategyClick" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
+                        <controls:ComparePreviewControl x:Name="ComparePreview" Grid.Row="2" />
+                    </Grid>
                 </Grid>
             </Grid>
 
@@ -305,6 +405,15 @@
                     <TextBlock x:Name="TelemetryHealthText" Text="NOMINAL" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource AccentNominalBrush}" />
                     <TextBlock Text="  |  " FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource HairlineBrush}" />
                     <TextBlock x:Name="TelemetryModeText" Text="MODE:PLANTUML" FontFamily="Cascadia Mono, Consolas" FontWeight="SemiBold" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" />
+                    <Button x:Name="TelemetryGitButton"
+                            Visibility="Collapsed"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="6,1"
+                            Margin="6,0,0,0"
+                            Click="OnToggleGitSidebarClick"
+                            ToolTip="Toggle Git Changes &amp; Commits panel (Ctrl+Shift+G)">
+                        <TextBlock x:Name="TelemetryGitText" FontFamily="Cascadia Mono, Consolas" FontWeight="SemiBold" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" />
+                    </Button>
                     <TextBlock Text="  |  " FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource HairlineBrush}" />
                     <TextBlock x:Name="TelemetryPathText" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource TertiaryTextBrush}" TextTrimming="CharacterEllipsis" />
                 </StackPanel>

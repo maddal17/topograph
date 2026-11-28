@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -313,6 +314,216 @@ public class TopographCoreTests
         finally
         {
             Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BpmnDiffEngine_HandlesAddedRemovedModifiedMovedAndGlobalShift()
+    {
+        const string baseXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                          xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                          id="Defs_1">
+          <bpmn:process id="Proc_1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_Keep" name="Validate Order" />
+            <bpmn:task id="Task_Rename" name="Check Stock" />
+            <bpmn:task id="Task_Move" name="Pack Box" />
+            <bpmn:task id="Task_Old" name="Legacy Audit" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="Diag_1">
+            <bpmndi:BPMNPlane id="Plane_1" bpmnElement="Proc_1">
+              <bpmndi:BPMNShape id="S_Start" bpmnElement="Start_1"><dc:Bounds x="100" y="100" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Keep" bpmnElement="Task_Keep"><dc:Bounds x="200" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Rename" bpmnElement="Task_Rename"><dc:Bounds x="340" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Move" bpmnElement="Task_Move"><dc:Bounds x="480" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Old" bpmnElement="Task_Old"><dc:Bounds x="620" y="80" width="100" height="80" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """;
+
+        const string targetXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                          xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                          xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                          id="Defs_1">
+          <bpmn:process id="Proc_1" isExecutable="false">
+            <bpmn:startEvent id="Start_1" name="Start" />
+            <bpmn:task id="Task_Keep" name="Validate Order" />
+            <bpmn:task id="Task_Rename" name="Verify Inventory" />
+            <bpmn:task id="Task_Move" name="Pack Box" />
+            <bpmn:serviceTask id="Task_New" name="Notify Carrier" />
+          </bpmn:process>
+          <bpmndi:BPMNDiagram id="Diag_1">
+            <bpmndi:BPMNPlane id="Plane_1" bpmnElement="Proc_1">
+              <bpmndi:BPMNShape id="S_Start" bpmnElement="Start_1"><dc:Bounds x="250" y="180" width="36" height="36" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Keep" bpmnElement="Task_Keep"><dc:Bounds x="350" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Rename" bpmnElement="Task_Rename"><dc:Bounds x="490" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_Move" bpmnElement="Task_Move"><dc:Bounds x="670" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+              <bpmndi:BPMNShape id="S_New" bpmnElement="Task_New"><dc:Bounds x="810" y="160" width="100" height="80" /></bpmndi:BPMNShape>
+            </bpmndi:BPMNPlane>
+          </bpmndi:BPMNDiagram>
+        </bpmn:definitions>
+        """;
+
+        var report = BpmnDiffEngine.Diff(baseXml, targetXml);
+        Assert.Equal(150.0, report.AlignOffsetX);
+        Assert.Equal(80.0, report.AlignOffsetY);
+        Assert.Equal(1, report.Counts.Added);
+        Assert.Equal(1, report.Counts.Removed);
+        Assert.Equal(1, report.Counts.Modified);
+        Assert.Equal(1, report.Counts.Moved);
+        Assert.Equal(2, report.Counts.Unchanged);
+
+        var regenXml = baseXml.Replace("Task_Keep", "Task_Keep_Regen").Replace("Task_Old", "Task_Old_Regen");
+        var regenReport = BpmnDiffEngine.Diff(baseXml, regenXml);
+        Assert.Equal(0, regenReport.Counts.TotalChanges);
+    }
+
+    [Fact]
+    public async Task PlantUmlDiffEngine_SynthesizesValidUnifiedGraphsAndFallsBackSafely()
+    {
+        const string seqBase = "@startuml\nparticipant Client\nparticipant Gateway\nClient -> Gateway : POST /orders\n@enduml";
+        const string seqTarget = "@startuml\nparticipant Client\nparticipant Gateway\nparticipant Billing\nClient -> Gateway : POST /orders v2\nGateway -> Billing : Reserve\n@enduml";
+        var seqMerge = PlantUmlDiffEngine.AnalyzeAndMerge(seqBase, seqTarget);
+        Assert.True(seqMerge.CanUseUnifiedGraph);
+        Assert.Equal(2, seqMerge.Report.Counts.Added);
+        Assert.Equal(1, seqMerge.Report.Counts.Modified);
+
+        await using var service = new PlantUmlRenderService();
+        var seqRender = await service.RenderSvgAsync(seqMerge.MergedSource!);
+        Assert.Null(seqRender.SyntaxError);
+        Assert.Contains("<svg", seqRender.SvgString);
+
+        const string mindmap = "@startmindmap\n* Root\n** Child\n@endmindmap";
+        var mmRes = PlantUmlDiffEngine.AnalyzeAndMerge(mindmap, mindmap + "\n** Extra");
+        Assert.False(mmRes.CanUseUnifiedGraph);
+        Assert.Equal(CompareStrategy.PlantUmlSvgOverlay, mmRes.Report.Strategy);
+        Assert.True(mmRes.Report.Counts.Added >= 1);
+
+        const string enterpriseBase = """
+        @startuml
+        autonumber
+        actor "Client" as Client
+        participant "mfb-back" as Back
+        database "Oracle" as Oracle
+        database "Redis" as Redis
+        == 1. Accounts ==
+        Client -> Back : POST /v2/api/Accounts\n[Authorize]
+        Back -> Redis : Read Cache
+        Back -> Oracle : Read DB
+        note over Client, Redis #FEF9C3
+          Summary line 1
+          Summary line 2
+        end note
+        @enduml
+        """;
+        const string enterpriseTarget = """
+        @startuml
+        autonumber
+        actor "Client" as Client
+        participant "mfb-back" as Back
+        database "Oracle" as Oracle
+        database "Redis" as Redis
+        == 1. Accounts ==
+        Client -> Back : POST /v2/api/Accounts\n[Authorize]
+        Back -> Oracle : Read DB
+        note over Client, Redis #FEF9C3
+          Summary line 1 updated
+          Summary line 2
+        end note
+        @enduml
+        """;
+        var entMerge = PlantUmlDiffEngine.AnalyzeAndMerge(enterpriseBase, enterpriseTarget);
+        Assert.True(entMerge.CanUseUnifiedGraph);
+        Assert.Equal(CompareStrategy.PlantUmlUnifiedGraph, entMerge.Report.Strategy);
+        Assert.Equal(1, entMerge.Report.Counts.Removed);
+        Assert.Equal(1, entMerge.Report.Counts.Modified);
+        Assert.Equal(0, entMerge.Report.Counts.Added);
+        Assert.Contains("autonumber stop", entMerge.MergedSource);
+        Assert.Contains("autonumber resume", entMerge.MergedSource);
+        var entRender = await service.RenderSvgAsync(entMerge.MergedSource!);
+        Assert.Null(entRender.SyntaxError);
+        Assert.Contains("<svg", entRender.SvgString);
+    }
+
+    [Fact]
+    public void GitService_DetectsBranchChangesCommitsAndRevisionDiff()
+    {
+        var nonGit = Path.Combine(Path.GetTempPath(), $"TopographNonGit-{Guid.NewGuid()}");
+        var repoDir = Path.Combine(Path.GetTempPath(), $"TopographGit-{Guid.NewGuid()}");
+        Directory.CreateDirectory(nonGit);
+        Directory.CreateDirectory(repoDir);
+        try
+        {
+            Assert.False(GitService.InspectRepository(nonGit).IsGitRepo);
+
+            void RunGit(params string[] args)
+            {
+                var psi = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = repoDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi)!;
+                p.WaitForExit();
+                Assert.Equal(0, p.ExitCode);
+            }
+
+            RunGit("init");
+            RunGit("config", "user.name", "Topograph Test");
+            RunGit("config", "user.email", "test@topograph.local");
+
+            var archPath = Path.Combine(repoDir, "arch.puml");
+            const string archV1 = "@startuml\nparticipant Gateway\nparticipant Auth\nGateway -> Auth : Validate\n@enduml\n";
+            const string archV2 = "@startuml\nparticipant Gateway\nparticipant Auth\nparticipant Billing\nGateway -> Auth : Validate\nGateway -> Billing : Charge\n@enduml\n";
+            const string archV3 = "@startuml\nparticipant Gateway\nparticipant Auth\nparticipant Billing\nGateway -> Auth : Validate\nGateway -> Billing : Capture\n@enduml\n";
+
+            File.WriteAllText(archPath, archV1, Encoding.UTF8);
+            RunGit("add", ".");
+            RunGit("commit", "-m", "Initial diagram");
+
+            File.WriteAllText(archPath, archV2, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(repoDir, "notes.txt"), "Notes\n", Encoding.UTF8);
+            RunGit("add", ".");
+            RunGit("commit", "-m", "Add Billing");
+
+            File.WriteAllText(archPath, archV3, Encoding.UTF8);
+            var untrackedPath = Path.Combine(repoDir, "draft.puml");
+            File.WriteAllText(untrackedPath, "@startuml\nAlice -> Bob : Hi\n@enduml\n", Encoding.UTF8);
+
+            var snap = GitService.InspectRepository(repoDir);
+            Assert.True(snap.IsGitRepo);
+            Assert.False(string.IsNullOrEmpty(snap.BranchName));
+            Assert.Equal(2, snap.RecentCommits.Count);
+            Assert.Equal("Add Billing", snap.RecentCommits[0].Subject);
+            Assert.Equal(GitChangeStatus.Modified, snap.StatusByCanonicalPath[WorkspaceScanner.CanonicalPath(archPath)]);
+            Assert.Equal(GitChangeStatus.Untracked, snap.StatusByCanonicalPath[WorkspaceScanner.CanonicalPath(untrackedPath)]);
+
+            var history = GitService.FileCommits(archPath, snap.RepoRootPath!);
+            Assert.Equal(2, history.Count);
+
+            var files = GitService.CommitFiles(snap.RecentCommits[0].Hash, snap.RepoRootPath!);
+            Assert.Contains(files, f => f.RelativePath == "arch.puml" && f.Status == GitChangeStatus.Modified);
+            Assert.Contains(files, f => f.RelativePath == "notes.txt" && f.Status == GitChangeStatus.Added);
+
+            Assert.Equal(archV2, GitService.FileContentAtRevision("HEAD", "arch.puml", snap.RepoRootPath!));
+            var parent = GitService.ParentRevision(snap.RecentCommits[0].Hash, snap.RepoRootPath!);
+            Assert.NotNull(parent);
+            Assert.Equal(archV1, GitService.FileContentAtRevision(parent!, "arch.puml", snap.RepoRootPath!));
+        }
+        finally
+        {
+            try { Directory.Delete(nonGit, recursive: true); } catch { }
+            try { Directory.Delete(repoDir, recursive: true); } catch { }
         }
     }
 }

@@ -55,6 +55,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isQuickOpenPresented) {
             QuickOpenSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isCompareSnapshotSheetPresented) {
+            CompareSnapshotSheetView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Dynamic 4-Pane Split Layout
@@ -300,7 +303,7 @@ struct StudioMainWindowView: View {
             Spacer(minLength: 10)
 
             if viewModel.isDiagramVisible {
-                if viewModel.documentMode == .bpmn {
+                if viewModel.documentMode == .bpmn && !viewModel.isCompareModeActive {
                     HStack(spacing: 4) {
                         Button {
                             viewModel.toggleBPMNSimulation()
@@ -374,6 +377,59 @@ struct StudioMainWindowView: View {
                 Divider()
                     .frame(height: 16)
             }
+
+            // Compare Mode Menu
+            Menu {
+                Button("Compare with File… (⇧⌘D)") {
+                    viewModel.openCompareFilePanel()
+                }
+                Button("Compare with Git HEAD (⌥⌘D)") {
+                    viewModel.compareActiveWithGitHead()
+                }
+                .disabled(!viewModel.canCompareActiveWithGitHead)
+                Button("Compare Unsaved vs. Saved on Disk") {
+                    viewModel.startCompareWithSavedOnDisk()
+                }
+                .disabled(!viewModel.canCompareSavedOnDisk)
+                Button("Compare with Pasted Code…") {
+                    viewModel.openCompareSnapshotSheet()
+                }
+                Button("Capture Snapshot as Base") {
+                    viewModel.captureSnapshotAndCompare()
+                }
+                if viewModel.isCompareModeActive {
+                    Divider()
+                    Button("Swap Base ↔ Target") {
+                        viewModel.swapCompareSides()
+                    }
+                    Button("Exit Compare Mode") {
+                        viewModel.exitCompareMode()
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.on.square.dashed")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
+                .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
+
+            Divider()
+                .frame(height: 16)
 
             // Compact Export Action + Format Menu
             HStack(spacing: 2) {
@@ -734,11 +790,41 @@ struct StudioMainWindowView: View {
 
             telemetryDivider
 
-            Text(viewModel.documentMode == .bpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML")
+            Text(viewModel.isCompareModeActive
+                 ? "COMPARE:\(viewModel.compareLens.rawValue.uppercased())"
+                 : (viewModel.documentMode == .bpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML"))
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(viewModel.documentMode == .bpmn ? theme.accent : theme.secondaryText)
+                .foregroundStyle((viewModel.isCompareModeActive || viewModel.documentMode == .bpmn) ? theme.accent : theme.secondaryText)
 
             telemetryDivider
+
+            if viewModel.isGitRepository {
+                Button {
+                    viewModel.toggleGitSidebarFromStatusBar()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(viewModel.gitSnapshot.isDetachedHead
+                             ? "@\(viewModel.gitSnapshot.branchName)"
+                             : viewModel.gitSnapshot.branchName)
+                        if viewModel.gitWorkingChangesCount > 0 {
+                            Text("• \(viewModel.gitWorkingChangesCount)")
+                                .foregroundStyle(theme.accentAmber)
+                        }
+                    }
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(viewModel.sidebarTab == .git && viewModel.isSidebarVisible ? theme.accent : theme.secondaryText)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(viewModel.sidebarTab == .git && viewModel.isSidebarVisible ? theme.accent.opacity(0.14) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Git Changes & Commits panel (⇧⌘G)")
+
+                telemetryDivider
+            }
 
             Text(telemetryBufferPath)
                 .font(.system(size: 10.5, design: .monospaced))
@@ -875,6 +961,199 @@ struct StudioMainWindowView: View {
 
     @ViewBuilder
     private var previewPane: some View {
+        if viewModel.isCompareModeActive {
+            VStack(spacing: 0) {
+                compareControlStrip
+                Rectangle().fill(theme.hairline).frame(height: 1)
+                ComparePreviewWebView(
+                    payloadJSON: viewModel.comparePayloadJSON,
+                    payloadRevision: viewModel.comparePayloadRevision,
+                    sessionNonce: viewModel.compareSessionNonce,
+                    lens: viewModel.compareLens,
+                    onionOpacity: viewModel.compareOnionOpacity,
+                    contextOpacity: viewModel.compareContextOpacity,
+                    autoAlign: viewModel.compareAutoAlign,
+                    showAdded: viewModel.compareShowAdded,
+                    showRemoved: viewModel.compareShowRemoved,
+                    showModified: viewModel.compareShowModified,
+                    showMoved: viewModel.compareShowMoved,
+                    selectedItemID: viewModel.selectedDiffItemID,
+                    focusItemRequest: viewModel.focusDiffItemRequest,
+                    isBlinkingBase: viewModel.isCompareBlinkingBase,
+                    backdrop: viewModel.canvasBackdrop,
+                    zoomPercent: viewModel.zoomPercent,
+                    zoomFitNonce: viewModel.zoomFitNonce,
+                    onCompareReady: { strategy, drift in
+                        viewModel.handleCompareReady(strategy: strategy, layoutDriftPx: drift)
+                    },
+                    onCompareError: { err in
+                        viewModel.handleCompareError(err)
+                    },
+                    onItemSelected: { itemId in
+                        viewModel.selectedDiffItemID = itemId
+                    },
+                    onLensRequested: { lens in
+                        viewModel.compareLens = lens
+                    },
+                    onZoomChangedFromViewport: { newZoom in
+                        viewModel.zoomPercent = newZoom
+                    }
+                )
+            }
+        } else {
+            standardPreviewPane
+        }
+    }
+
+    private var compareControlStrip: some View {
+        HStack(spacing: 8) {
+            // Base <-> Target Header Pills
+            HStack(spacing: 4) {
+                Menu {
+                    Button("Choose Base File…") {
+                        viewModel.openCompareFilePanel()
+                    }
+                    Button("Git HEAD") {
+                        viewModel.compareActiveWithGitHead()
+                    }
+                    .disabled(!viewModel.canCompareActiveWithGitHead)
+                    Button("Use Saved Version on Disk") {
+                        viewModel.startCompareWithSavedOnDisk()
+                    }
+                    .disabled(!viewModel.canCompareSavedOnDisk)
+                    Button("Paste Base Code…") {
+                        viewModel.openCompareSnapshotSheet()
+                    }
+                    Button("Capture Current Snapshot") {
+                        viewModel.captureSnapshotAndCompare()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("BASE:")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.red)
+                        Text(viewModel.compareBaseDescriptor?.label ?? "None")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 140, alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.red.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(Color.red.opacity(0.32), lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                Button {
+                    viewModel.swapCompareSides()
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 4)
+                        .background(theme.controlBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                }
+                .buttonStyle(.plain)
+                .help("Swap Base ↔ Target")
+
+                HStack(spacing: 4) {
+                    Text("TARGET:")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.green)
+                    Text(viewModel.compareTargetDescriptor?.label ?? "Active")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(theme.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140, alignment: .leading)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.green.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(Color.green.opacity(0.32), lineWidth: 1)
+                )
+            }
+
+            Divider().frame(height: 16)
+
+            Picker("Lens", selection: $viewModel.compareLens) {
+                ForEach(CompareLens.allCases) { lens in
+                    Text(lens.displayName).tag(lens)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 210)
+
+            if viewModel.compareLens == .onion {
+                HStack(spacing: 5) {
+                    Text("Target")
+                        .font(.caption2)
+                        .foregroundStyle(theme.secondaryText)
+                    Slider(value: $viewModel.compareOnionOpacity, in: 0...1)
+                        .frame(width: 78)
+                    Button(viewModel.isCompareBlinkingBase ? "Base ON" : "Blink") {
+                        viewModel.isCompareBlinkingBase.toggle()
+                    }
+                    .controlSize(.small)
+                    .tint(viewModel.isCompareBlinkingBase ? .red : theme.accent)
+                }
+            } else if viewModel.compareLens == .diff {
+                HStack(spacing: 6) {
+                    if viewModel.compareDocumentMode == .bpmn || !viewModel.comparePreferUnifiedPlantUML || viewModel.compareReport?.strategy == .plantUmlSvgOverlay {
+                        Text("Dim")
+                            .font(.caption2)
+                            .foregroundStyle(theme.secondaryText)
+                        Slider(value: $viewModel.compareContextOpacity, in: 0.1...0.85)
+                            .frame(width: 64)
+                        Toggle("Align", isOn: $viewModel.compareAutoAlign)
+                            .toggleStyle(.checkbox)
+                            .font(.caption2)
+                    }
+                    if viewModel.compareDocumentMode == .plantUML && viewModel.compareCanToggleUnifiedPlantUML {
+                        Button(viewModel.comparePreferUnifiedPlantUML ? "Unified" : "SVG Overlay") {
+                            viewModel.setComparePreferUnifiedPlantUML(!viewModel.comparePreferUnifiedPlantUML)
+                        }
+                        .controlSize(.small)
+                        .help("Toggle between Unified Diff Graph and Aligned SVG Overlay")
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if viewModel.isCompareComputing {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Button("Exit") {
+                viewModel.exitCompareMode()
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(theme.isBlueprint ? theme.statusBarBackground : theme.toolbarBackground)
+    }
+
+    @ViewBuilder
+    private var standardPreviewPane: some View {
         switch viewModel.documentMode {
         case .plantUML:
             DiagramPreviewWebView(

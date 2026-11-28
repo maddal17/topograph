@@ -133,5 +133,52 @@
                 </StackPanel>
             </ScrollViewer>
         </Grid>
+
+        <!-- Compare Mode Diff Inspector -->
+        <Grid x:Name="CompareInspectorGrid" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="1" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="1" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="12,9">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource FlatIconButtonStyle}" Click="OnPrevDiffClick" Content="▲" FontSize="10" Padding="6,2" ToolTip="Previous change" />
+                    <Button Style="{StaticResource FlatIconButtonStyle}" Click="OnNextDiffClick" Content="▼" FontSize="10" Padding="6,2" ToolTip="Next change" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="DIFF // CHANGES"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontWeight="Bold"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource PrimaryTextBrush}"
+                               VerticalAlignment="Center" />
+                    <Border Background="{DynamicResource AccentTintBrush}"
+                            CornerRadius="8"
+                            Padding="6,1"
+                            Margin="8,0,0,0">
+                        <TextBlock x:Name="CompareTotalBadge"
+                                   Text="0"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="10"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource AccentBrush}" />
+                    </Border>
+                </StackPanel>
+            </DockPanel>
+
+            <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
+
+            <StackPanel x:Name="CompareFilterBar" Grid.Row="2" Orientation="Horizontal" Margin="10,7" />
+
+            <Border Grid.Row="3" Background="{DynamicResource HairlineBrush}" />
+
+            <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="CompareItemsHost" Margin="10" />
+            </ScrollViewer>
+        </Grid>
     </Grid>
 </UserControl>
