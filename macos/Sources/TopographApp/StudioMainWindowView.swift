@@ -8,9 +8,11 @@ struct StudioMainWindowView: View {
 
     @State private var sidebarWidth: CGFloat = 272
     @State private var textSplitRatio: CGFloat = 0.44
+    @State private var verticalSplitRatio: CGFloat = 0.50
     @State private var inspectorWidth: CGFloat = 290
     @State private var dragStartSidebarWidth: CGFloat?
     @State private var dragStartRatio: CGFloat?
+    @State private var dragStartVerticalRatio: CGFloat?
     @State private var dragStartInspectorWidth: CGFloat?
 
     private var theme: StudioThemeColors {
@@ -18,26 +20,28 @@ struct StudioMainWindowView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topToolbar
-            Rectangle()
-                .fill(theme.hairline)
-                .frame(height: 1)
+        Group {
+            if viewModel.isDiagramFullScreen {
+                previewPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    topToolbar
+                    Rectangle()
+                        .fill(theme.hairline)
+                        .frame(height: 1)
 
-            breadcrumbBar
-            Rectangle()
-                .fill(theme.hairline)
-                .frame(height: 1)
+                    GeometryReader { geo in
+                        splitContent(totalWidth: geo.size.width, totalHeight: geo.size.height)
+                    }
 
-            GeometryReader { geo in
-                splitContent(totalWidth: geo.size.width)
+                    Rectangle()
+                        .fill(theme.hairline)
+                        .frame(height: 1)
+
+                    telemetryStatusBar
+                }
             }
-
-            Rectangle()
-                .fill(theme.hairline)
-                .frame(height: 1)
-
-            telemetryStatusBar
         }
         .background(theme.windowBackground)
         .tint(theme.accent)
@@ -63,14 +67,24 @@ struct StudioMainWindowView: View {
     // MARK: - Dynamic 4-Pane Split Layout
 
     @ViewBuilder
-    private func splitContent(totalWidth: CGFloat) -> some View {
+    private func splitContent(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        let activityBarWidth: CGFloat = 42
         let dividerWidth: CGFloat = 7
-        if viewModel.isSidebarVisible {
-            let maxSidebar = max(220, min(500, totalWidth * 0.42))
-            let clampedSidebar = min(max(220, sidebarWidth), maxSidebar)
-            let contentWidth = max(320, totalWidth - clampedSidebar - dividerWidth)
+        let remainingAfterActivity = max(320, totalWidth - activityBarWidth - 1)
 
-            HStack(spacing: 0) {
+        HStack(spacing: 0) {
+            activityBar
+                .frame(width: activityBarWidth)
+
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(width: 1)
+
+            if viewModel.isSidebarVisible {
+                let maxSidebar = max(220, min(500, remainingAfterActivity * 0.42))
+                let clampedSidebar = min(max(220, sidebarWidth), maxSidebar)
+                let contentWidth = max(320, remainingAfterActivity - clampedSidebar - dividerWidth)
+
                 FolderSidebarView(viewModel: viewModel)
                     .frame(width: clampedSidebar)
 
@@ -88,73 +102,91 @@ struct StudioMainWindowView: View {
                     }
                 )
 
-                workspacePanes(totalWidth: contentWidth)
+                workspacePanes(totalWidth: contentWidth, totalHeight: totalHeight)
+            } else {
+                workspacePanes(totalWidth: remainingAfterActivity, totalHeight: totalHeight)
             }
-        } else {
-            workspacePanes(totalWidth: totalWidth)
         }
     }
 
+    private var activityBar: some View {
+        VStack(spacing: 6) {
+            ActivityBarIconButton(
+                systemImage: "doc.on.doc",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .files,
+                badgeCount: 0,
+                theme: theme,
+                tooltip: "Files — Open & Hide Navigator (⌘B)"
+            ) {
+                viewModel.toggleActivityTab(.files)
+            }
+
+            ActivityBarIconButton(
+                systemImage: "magnifyingglass",
+                isActive: viewModel.isQuickOpenPresented,
+                badgeCount: 0,
+                theme: theme,
+                tooltip: "Quick Open File (⌘P)"
+            ) {
+                if viewModel.workspaceFolderURL != nil {
+                    viewModel.openQuickOpen()
+                } else {
+                    viewModel.openDocumentPanel()
+                }
+            }
+
+            ActivityBarIconButton(
+                systemImage: "arrow.triangle.branch",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .git,
+                badgeCount: viewModel.isGitRepository ? viewModel.gitWorkingChangesCount : 0,
+                theme: theme,
+                tooltip: "Source Control — Git Changes (⇧⌘G)"
+            ) {
+                viewModel.toggleActivityTab(.git)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+        .frame(maxHeight: .infinity)
+        .background(theme.isBlueprint ? theme.statusBarBackground : theme.sidebarBackground)
+    }
+
     @ViewBuilder
-    private func workspacePanes(totalWidth: CGFloat) -> some View {
-        let showText = viewModel.isTextVisible
-        let showDiagram = viewModel.isDiagramVisible
-        let showParams = viewModel.isInspectorVisible
-        let dividerWidth: CGFloat = 7
-        let minInspectorW: CGFloat = 250
-        let minTextW: CGFloat = 220
+    private func editorAndDiagramSplit(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        let dividerSize: CGFloat = 7
+        if viewModel.diagramPlacement == .below {
+            let minPaneH: CGFloat = 160
+            let remainingH = max(minPaneH * 2, totalHeight - dividerSize)
+            let maxTopH = max(minPaneH, remainingH - minPaneH)
+            let topH = min(max(remainingH * verticalSplitRatio, minPaneH), maxTopH)
 
-        switch (showText, showDiagram, showParams) {
-        case (true, true, true):
-            let maxInspector = max(minInspectorW, totalWidth - 460)
-            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
-            let remaining = max(280, totalWidth - clampedInspector - dividerWidth * 2)
-            let maxTextW = max(minTextW, remaining - minTextW)
-            let textW = min(max(remaining * textSplitRatio, minTextW), maxTextW)
-            let diagramW = max(180, remaining - textW)
-
-            HStack(spacing: 0) {
+            VStack(spacing: 0) {
                 editorPane
-                    .frame(width: textW)
+                    .frame(height: topH)
 
-                PaneSplitDivider(
+                HorizontalPaneSplitDivider(
                     theme: theme,
                     onChanged: { delta in
-                        if dragStartRatio == nil {
-                            dragStartRatio = textSplitRatio
+                        if dragStartVerticalRatio == nil {
+                            dragStartVerticalRatio = verticalSplitRatio
                         }
-                        let base = dragStartRatio ?? textSplitRatio
-                        let next = (base * remaining + delta) / max(1, remaining)
-                        textSplitRatio = min(max(next, minTextW / remaining), maxTextW / remaining)
+                        let base = dragStartVerticalRatio ?? verticalSplitRatio
+                        let next = (base * remainingH + delta) / max(1, remainingH)
+                        verticalSplitRatio = min(max(next, minPaneH / remainingH), maxTopH / remainingH)
                     },
                     onEnded: {
-                        dragStartRatio = nil
+                        dragStartVerticalRatio = nil
                     }
                 )
 
                 previewPane
-                    .frame(width: diagramW)
-
-                PaneSplitDivider(
-                    theme: theme,
-                    onChanged: { delta in
-                        if dragStartInspectorWidth == nil {
-                            dragStartInspectorWidth = clampedInspector
-                        }
-                        let base = dragStartInspectorWidth ?? clampedInspector
-                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
-                    },
-                    onEnded: {
-                        dragStartInspectorWidth = nil
-                    }
-                )
-
-                InspectorPanelView(viewModel: viewModel)
-                    .frame(width: clampedInspector)
+                    .frame(maxHeight: .infinity)
             }
-
-        case (true, true, false):
-            let remaining = max(280, totalWidth - dividerWidth)
+            .frame(width: totalWidth)
+        } else {
+            let minTextW: CGFloat = 220
+            let remaining = max(280, totalWidth - dividerSize)
             let maxTextW = max(minTextW, remaining - minTextW)
             let textW = min(max(remaining * textSplitRatio, minTextW), maxTextW)
 
@@ -180,6 +212,46 @@ struct StudioMainWindowView: View {
                 previewPane
                     .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func workspacePanes(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        let showText = viewModel.isTextVisible
+        let showDiagram = viewModel.isDiagramVisible
+        let showParams = viewModel.isInspectorVisible
+        let dividerWidth: CGFloat = 7
+        let minInspectorW: CGFloat = 250
+
+        switch (showText, showDiagram, showParams) {
+        case (true, true, true):
+            let maxInspector = max(minInspectorW, totalWidth - 460)
+            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            let remaining = max(280, totalWidth - clampedInspector - dividerWidth)
+
+            HStack(spacing: 0) {
+                editorAndDiagramSplit(totalWidth: remaining, totalHeight: totalHeight)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        if dragStartInspectorWidth == nil {
+                            dragStartInspectorWidth = clampedInspector
+                        }
+                        let base = dragStartInspectorWidth ?? clampedInspector
+                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                    },
+                    onEnded: {
+                        dragStartInspectorWidth = nil
+                    }
+                )
+
+                InspectorPanelView(viewModel: viewModel)
+                    .frame(width: clampedInspector)
+            }
+
+        case (true, true, false):
+            editorAndDiagramSplit(totalWidth: totalWidth, totalHeight: totalHeight)
 
         case (true, false, true):
             let maxInspector = max(minInspectorW, totalWidth - 300)
@@ -253,228 +325,22 @@ struct StudioMainWindowView: View {
 
     private var topToolbar: some View {
         HStack(spacing: 10) {
-            // Active Document Indicator (+ compact quick save if Explorer is hidden)
-            HStack(spacing: 6) {
-                Image(systemName: viewModel.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
-                    .font(.caption)
-                    .foregroundStyle(viewModel.documentMode == .bpmn ? theme.accent : theme.secondaryText)
-
-                Text(viewModel.currentFileURL?.lastPathComponent ?? viewModel.defaultUntitledFilename)
-                    .font(theme.isBlueprint ? .system(size: 12.5, weight: .semibold, design: .monospaced) : .subheadline.weight(.medium))
-                    .foregroundStyle(theme.primaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-
-                if viewModel.isDirty {
-                    Circle()
-                        .fill(theme.accentAmber)
-                        .frame(width: 7, height: 7)
-                        .help("Unsaved changes (⌘S)")
-                }
-
-                if !viewModel.isSidebarVisible && viewModel.hasAnyUnsavedChanges {
-                    Button {
-                        if viewModel.unsavedBuffers.count > 1 {
-                            viewModel.saveAllDocuments()
-                        } else {
-                            viewModel.saveDocument()
-                        }
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Save changes (⌘S)")
-                }
-            }
-            .fixedSize()
-
-            Divider()
-                .frame(height: 16)
-
-            // Live Render Status Pill
-            renderStatusBadge
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(-1)
-
             Spacer(minLength: 10)
 
-            if viewModel.isDiagramVisible {
-                if viewModel.documentMode == .bpmn && !viewModel.isCompareModeActive {
-                    HStack(spacing: 4) {
-                        Button {
-                            viewModel.toggleBPMNSimulation()
-                        } label: {
-                            Label(
-                                viewModel.isBPMNSimulationActive ? "Stop" : "Simulate",
-                                systemImage: viewModel.isBPMNSimulationActive ? "stop.circle.fill" : "play.circle"
-                            )
-                            .font(.caption.weight(.medium))
-                        }
-                        .tint(viewModel.isBPMNSimulationActive ? .teal : .accentColor)
-                        .buttonStyle(.bordered)
-                        .help("Toggle BPMN Token Simulation (Run Marbles)")
-
-                        if viewModel.isBPMNSimulationActive {
-                            Button {
-                                viewModel.resetBPMNSimulation()
-                            } label: {
-                                Image(systemName: "arrow.counterclockwise")
-                            }
-                            .help("Reset Token Simulation")
-                        }
-                    }
-                    .fixedSize()
-
-                    Divider()
-                        .frame(height: 16)
-                }
-
-                // Preview Zoom & Backdrop Controls
-                HStack(spacing: 4) {
-                    Button {
-                        viewModel.zoomOut()
-                    } label: {
-                        Image(systemName: "minus.magnifyingglass")
-                    }
-                    .help("Zoom Out")
-
-                    Button {
-                        viewModel.resetZoom()
-                    } label: {
-                        Text("\(viewModel.zoomPercent)%")
-                            .font(.caption.monospacedDigit())
-                            .frame(minWidth: 36)
-                    }
-                    .help("Reset Zoom to 100%")
-
-                    Button {
-                        viewModel.zoomIn()
-                    } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                    }
-                    .help("Zoom In")
-
-                    Button("Fit") {
-                        viewModel.zoomToFit()
-                    }
-                    .help("Fit diagram in viewport")
-
-                    Picker("Backdrop", selection: $viewModel.canvasBackdrop) {
-                        ForEach(CanvasBackdrop.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 128)
-                }
-                .fixedSize()
-
-                Divider()
-                    .frame(height: 16)
-            }
-
-            // Compare Mode Menu
-            Menu {
-                Button("Compare with File… (⇧⌘D)") {
-                    viewModel.openCompareFilePanel()
-                }
-                Button("Compare with Git HEAD (⌥⌘D)") {
-                    viewModel.compareActiveWithGitHead()
-                }
-                .disabled(!viewModel.canCompareActiveWithGitHead)
-                Button("Compare Unsaved vs. Saved on Disk") {
-                    viewModel.startCompareWithSavedOnDisk()
-                }
-                .disabled(!viewModel.canCompareSavedOnDisk)
-                Button("Compare with Pasted Code…") {
-                    viewModel.openCompareSnapshotSheet()
-                }
-                Button("Capture Snapshot as Base") {
-                    viewModel.captureSnapshotAndCompare()
-                }
-                if viewModel.isCompareModeActive {
-                    Divider()
-                    Button("Swap Base ↔ Target") {
-                        viewModel.swapCompareSides()
-                    }
-                    Button("Exit Compare Mode") {
-                        viewModel.exitCompareMode()
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.on.square.dashed")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
-                        .font(.caption.weight(.medium))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
-                .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
-                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cornerRadius)
-                        .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
-
-            Divider()
-                .frame(height: 16)
-
-            // Compact Export Action + Format Menu
-            HStack(spacing: 2) {
-                Button {
-                    viewModel.openExportJPEGSheet()
-                } label: {
-                    Label("Export JPEG…", systemImage: "photo")
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Export crisp high-resolution JPEG (⇧⌘E)")
-
-                Menu {
-                    Button("Copy High-Res JPEG to Clipboard") {
-                        viewModel.copyJPEGToClipboard()
-                    }
-                    Divider()
-                    Button("Export High-Res JPEG…") {
-                        viewModel.openExportJPEGSheet()
-                    }
-                    Button("Export PNG (2×)…") {
-                        viewModel.exportPNGPanel()
-                    }
-                    Button("Export Vector SVG…") {
-                        viewModel.exportSVGPanel()
-                    }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More export formats (PNG / SVG)")
-            }
-            .fixedSize()
-
-            Divider()
-                .frame(height: 16)
-
-            // Modern Top-Right Window Layout Controls (Explorer | Editor | Diagram | Inspector | Theme)
+            // Window Management Controls (Layout Placement | Navigator | Editor | Diagram | Inspector | Theme)
             HStack(spacing: 2) {
                 ModernPaneIconToggle(
-                    title: "Explorer Sidebar",
+                    title: viewModel.diagramPlacement == .beside ? "Move Diagram Below Editor" : "Move Diagram Beside Editor",
+                    systemImage: viewModel.diagramPlacement == .beside ? "rectangle.split.1x2" : "rectangle.split.2x1",
+                    isOn: viewModel.diagramPlacement == .below,
+                    shortcutHint: nil,
+                    theme: theme
+                ) {
+                    viewModel.toggleDiagramPlacement()
+                }
+
+                ModernPaneIconToggle(
+                    title: "Show/Hide Files Navigator",
                     systemImage: "sidebar.left",
                     isOn: viewModel.isSidebarVisible,
                     shortcutHint: "⌘B",
@@ -484,7 +350,7 @@ struct StudioMainWindowView: View {
                 }
 
                 ModernPaneIconToggle(
-                    title: "Code Editor",
+                    title: "Show/Hide Code Editor",
                     systemImage: "chevron.left.forwardslash.chevron.right",
                     isOn: viewModel.isTextVisible,
                     shortcutHint: "⌘1",
@@ -494,8 +360,8 @@ struct StudioMainWindowView: View {
                 }
 
                 ModernPaneIconToggle(
-                    title: "Diagram Preview",
-                    systemImage: "rectangle.connected.to.line.below",
+                    title: "Show/Hide Diagram Viewer",
+                    systemImage: viewModel.diagramPlacement == .below ? "rectangle.bottomhalf.inset.filled" : "rectangle.righthalf.inset.filled",
                     isOn: viewModel.isDiagramVisible,
                     shortcutHint: "⌘2",
                     theme: theme
@@ -504,7 +370,7 @@ struct StudioMainWindowView: View {
                 }
 
                 ModernPaneIconToggle(
-                    title: "Parameters Inspector",
+                    title: "Show/Hide Inspector Panel",
                     systemImage: "sidebar.right",
                     isOn: viewModel.isInspectorVisible,
                     shortcutHint: "⌘3",
@@ -598,8 +464,40 @@ struct StudioMainWindowView: View {
 
     // MARK: - Left Code Editor Pane
 
+    private var editorTabsBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                ForEach(viewModel.openEditorsList) { item in
+                    EditorTabItemView(
+                        item: item,
+                        theme: theme,
+                        canCloseToRight: viewModel.canCloseOpenEditorsToRight(of: item),
+                        onSelect: { viewModel.selectOpenEditor(item) },
+                        onPin: { viewModel.pinOpenEditor(item) },
+                        onClose: { viewModel.closeOpenEditor(item) },
+                        onCloseToRight: { viewModel.closeOpenEditorsToRight(of: item) },
+                        onCloseAll: { viewModel.closeAllOpenEditors() },
+                        onSave: { viewModel.saveOpenEditor(item) }
+                    )
+                }
+            }
+        }
+        .frame(height: 30)
+        .background(theme.isBlueprint ? theme.statusBarBackground : theme.toolbarBackground)
+    }
+
     private var editorPane: some View {
         VStack(spacing: 0) {
+            editorTabsBar
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(height: 1)
+
+            breadcrumbBar
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(height: 1)
+
             if let err = viewModel.syntaxError {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -961,47 +859,372 @@ struct StudioMainWindowView: View {
 
     @ViewBuilder
     private var previewPane: some View {
-        if viewModel.isCompareModeActive {
-            VStack(spacing: 0) {
-                compareControlStrip
-                Rectangle().fill(theme.hairline).frame(height: 1)
-                ComparePreviewWebView(
-                    payloadJSON: viewModel.comparePayloadJSON,
-                    payloadRevision: viewModel.comparePayloadRevision,
-                    sessionNonce: viewModel.compareSessionNonce,
-                    lens: viewModel.compareLens,
-                    onionOpacity: viewModel.compareOnionOpacity,
-                    contextOpacity: viewModel.compareContextOpacity,
-                    autoAlign: viewModel.compareAutoAlign,
-                    showAdded: viewModel.compareShowAdded,
-                    showRemoved: viewModel.compareShowRemoved,
-                    showModified: viewModel.compareShowModified,
-                    showMoved: viewModel.compareShowMoved,
-                    selectedItemID: viewModel.selectedDiffItemID,
-                    focusItemRequest: viewModel.focusDiffItemRequest,
-                    isBlinkingBase: viewModel.isCompareBlinkingBase,
-                    backdrop: viewModel.canvasBackdrop,
-                    zoomPercent: viewModel.zoomPercent,
-                    zoomFitNonce: viewModel.zoomFitNonce,
-                    onCompareReady: { strategy, drift in
-                        viewModel.handleCompareReady(strategy: strategy, layoutDriftPx: drift)
-                    },
-                    onCompareError: { err in
-                        viewModel.handleCompareError(err)
-                    },
-                    onItemSelected: { itemId in
-                        viewModel.selectedDiffItemID = itemId
-                    },
-                    onLensRequested: { lens in
-                        viewModel.compareLens = lens
-                    },
-                    onZoomChangedFromViewport: { newZoom in
-                        viewModel.zoomPercent = newZoom
-                    }
-                )
+        VStack(spacing: 0) {
+            if !viewModel.isDiagramFullScreen {
+                diagramViewerToolbar
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(height: 1)
             }
+
+            if viewModel.isCompareModeActive {
+                VStack(spacing: 0) {
+                    compareControlStrip
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                    ComparePreviewWebView(
+                        payloadJSON: viewModel.comparePayloadJSON,
+                        payloadRevision: viewModel.comparePayloadRevision,
+                        sessionNonce: viewModel.compareSessionNonce,
+                        lens: viewModel.compareLens,
+                        onionOpacity: viewModel.compareOnionOpacity,
+                        contextOpacity: viewModel.compareContextOpacity,
+                        autoAlign: viewModel.compareAutoAlign,
+                        showAdded: viewModel.compareShowAdded,
+                        showRemoved: viewModel.compareShowRemoved,
+                        showModified: viewModel.compareShowModified,
+                        showMoved: viewModel.compareShowMoved,
+                        selectedItemID: viewModel.selectedDiffItemID,
+                        focusItemRequest: viewModel.focusDiffItemRequest,
+                        isBlinkingBase: viewModel.isCompareBlinkingBase,
+                        backdrop: viewModel.canvasBackdrop,
+                        zoomPercent: viewModel.zoomPercent,
+                        zoomFitNonce: viewModel.zoomFitNonce,
+                        onCompareReady: { strategy, drift in
+                            viewModel.handleCompareReady(strategy: strategy, layoutDriftPx: drift)
+                        },
+                        onCompareError: { err in
+                            viewModel.handleCompareError(err)
+                        },
+                        onItemSelected: { itemId in
+                            viewModel.selectedDiffItemID = itemId
+                        },
+                        onLensRequested: { lens in
+                            viewModel.compareLens = lens
+                        },
+                        onZoomChangedFromViewport: { newZoom in
+                            viewModel.zoomPercent = newZoom
+                        }
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if viewModel.isDiagramFullScreen {
+                            diagramFullScreenOverlayButton
+                        }
+                    }
+                }
+            } else {
+                standardPreviewPane
+                    .overlay(alignment: .topTrailing) {
+                        if viewModel.isDiagramFullScreen {
+                            diagramFullScreenOverlayButton
+                        }
+                    }
+            }
+        }
+    }
+
+    private var diagramViewerToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if viewModel.documentMode == .bpmn && !viewModel.isCompareModeActive {
+                    HStack(spacing: 4) {
+                        Button {
+                            viewModel.toggleBPMNSimulation()
+                        } label: {
+                            Label(
+                                viewModel.isBPMNSimulationActive ? "Stop" : "Simulate",
+                                systemImage: viewModel.isBPMNSimulationActive ? "stop.circle.fill" : "play.circle"
+                            )
+                            .font(.caption.weight(.medium))
+                        }
+                        .tint(viewModel.isBPMNSimulationActive ? .teal : .accentColor)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                        .help("Toggle BPMN Token Simulation (Run Marbles)")
+
+                        if viewModel.isBPMNSimulationActive {
+                            Button {
+                                viewModel.resetBPMNSimulation()
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                            }
+                            .controlSize(.small)
+                            .pointingHandCursor()
+                            .help("Reset Token Simulation")
+                        }
+                    }
+                    .fixedSize()
+
+                    Divider()
+                        .frame(height: 14)
+                }
+
+                // Preview Zoom & Backdrop Controls
+                HStack(spacing: 4) {
+                    Button {
+                        viewModel.zoomOut()
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Zoom Out")
+
+                    Button {
+                        viewModel.resetZoom()
+                    } label: {
+                        Text("\(viewModel.zoomPercent)%")
+                            .font(.caption.monospacedDigit())
+                            .frame(minWidth: 34)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Reset Zoom to 100%")
+
+                    Button {
+                        viewModel.zoomIn()
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Zoom In")
+
+                    Button("Fit") {
+                        viewModel.zoomToFit()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Fit diagram in viewport")
+
+                    Picker("Backdrop", selection: $viewModel.canvasBackdrop) {
+                        ForEach(CanvasBackdrop.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 122)
+                }
+                .fixedSize()
+
+                Divider()
+                    .frame(height: 14)
+
+                // Compare Mode Menu
+                Menu {
+                    Button("Compare with File… (⇧⌘D)") {
+                        viewModel.openCompareFilePanel()
+                    }
+                    Button("Compare with Git HEAD (⌥⌘D)") {
+                        viewModel.compareActiveWithGitHead()
+                    }
+                    .disabled(!viewModel.canCompareActiveWithGitHead)
+                    Button("Compare Unsaved vs. Saved on Disk") {
+                        viewModel.startCompareWithSavedOnDisk()
+                    }
+                    .disabled(!viewModel.canCompareSavedOnDisk)
+                    Button("Compare with Pasted Code…") {
+                        viewModel.openCompareSnapshotSheet()
+                    }
+                    Button("Capture Snapshot as Base") {
+                        viewModel.captureSnapshotAndCompare()
+                    }
+                    if viewModel.isCompareModeActive {
+                        Divider()
+                        Button("Swap Base ↔ Target") {
+                            viewModel.swapCompareSides()
+                        }
+                        Button("Exit Compare Mode") {
+                            viewModel.exitCompareMode()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.on.square.dashed")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
+                            .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
+                    .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .pointingHandCursor()
+                .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
+
+                Divider()
+                    .frame(height: 14)
+
+                // Compact Export Action + Format Menu
+                HStack(spacing: 2) {
+                    Button {
+                        viewModel.openExportJPEGSheet()
+                    } label: {
+                        Label("Export JPEG…", systemImage: "photo")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Export crisp high-resolution JPEG (⇧⌘E)")
+
+                    Menu {
+                        Button("Copy High-Res JPEG to Clipboard") {
+                            viewModel.copyJPEGToClipboard()
+                        }
+                        Divider()
+                        Button("Export High-Res JPEG…") {
+                            viewModel.openExportJPEGSheet()
+                        }
+                        Button("Export PNG (2×)…") {
+                            viewModel.exportPNGPanel()
+                        }
+                        Button("Export Vector SVG…") {
+                            viewModel.exportSVGPanel()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .frame(width: 18, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .pointingHandCursor()
+                    .help("More export formats (PNG / SVG)")
+                }
+                .fixedSize()
+
+                Divider()
+                    .frame(height: 14)
+
+                Button {
+                    viewModel.toggleDiagramFullScreen()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .pointingHandCursor()
+                .help("Whole Screen Diagram (⇧⌘F)")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+        }
+        .background(theme.isBlueprint ? theme.statusBarBackground : theme.toolbarBackground)
+    }
+
+    @ViewBuilder
+    private var diagramFullScreenOverlayButton: some View {
+        if viewModel.isDiagramFullScreen {
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.zoomOut()
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Zoom Out")
+
+                Button {
+                    viewModel.resetZoom()
+                } label: {
+                    Text("\(viewModel.zoomPercent)%")
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 34)
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Reset Zoom to 100%")
+
+                Button {
+                    viewModel.zoomIn()
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Zoom In")
+
+                Button("Fit") {
+                    viewModel.zoomToFit()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .pointingHandCursor()
+                .help("Fit diagram in viewport")
+
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(width: 1, height: 14)
+
+                Button {
+                    viewModel.exitDiagramFullScreen()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Exit")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(theme.accent)
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .keyboardShortcut(.escape, modifiers: [])
+                .help("Exit Whole Screen Diagram (Esc or ⇧⌘F)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.toolbarBackground.opacity(0.92))
+            .foregroundStyle(theme.primaryText)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius + 2))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius + 2)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 2)
+            .padding(12)
         } else {
-            standardPreviewPane
+            Button {
+                viewModel.toggleDiagramFullScreen()
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 28, height: 26)
+                    .background(theme.toolbarBackground.opacity(0.86))
+                    .foregroundStyle(theme.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(theme.hairline, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 1)
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("Whole Screen Diagram (⇧⌘F)")
+            .padding(10)
         }
     }
 
@@ -1339,11 +1562,18 @@ private struct ModernPaneIconToggle: View {
     let title: String
     let systemImage: String
     let isOn: Bool
-    let shortcutHint: String
+    let shortcutHint: String?
     let theme: StudioThemeColors
     let action: () -> Void
 
     @State private var isHovering = false
+
+    private var helpText: String {
+        if let shortcutHint, !shortcutHint.isEmpty {
+            return "\(title) (\(shortcutHint))"
+        }
+        return title
+    }
 
     var body: some View {
         Button(action: action) {
@@ -1363,8 +1593,183 @@ private struct ModernPaneIconToggle: View {
         .onHover { hovering in
             isHovering = hovering
         }
+        .pointingHandCursor()
         .accessibilityLabel(title)
-        .help("Toggle \(title) (\(shortcutHint))")
+        .help(helpText)
+    }
+}
+
+private struct ActivityBarIconButton: View {
+    let systemImage: String
+    let isActive: Bool
+    let badgeCount: Int
+    let theme: StudioThemeColors
+    let tooltip: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .leading) {
+                if isActive {
+                    Rectangle()
+                        .fill(theme.accent)
+                        .frame(width: 2, height: 24)
+                }
+
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 16, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(isActive ? theme.primaryText : (isHovering ? theme.primaryText : theme.secondaryText))
+                        .frame(width: 42, height: 38)
+
+                    if badgeCount > 0 {
+                        Text("\(badgeCount)")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(theme.accent)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                            .offset(x: -5, y: -4)
+                    }
+                }
+            }
+            .frame(width: 42, height: 38)
+            .background(isHovering && !isActive ? Color.primary.opacity(0.05) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .pointingHandCursor()
+        .help(tooltip)
+    }
+}
+
+private struct EditorTabItemView: View {
+    let item: OpenEditorItem
+    let theme: StudioThemeColors
+    let canCloseToRight: Bool
+    let onSelect: () -> Void
+    let onPin: () -> Void
+    let onClose: () -> Void
+    let onCloseToRight: () -> Void
+    let onCloseAll: () -> Void
+    let onSave: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: item.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
+                .font(.system(size: 10.5))
+                .foregroundStyle(item.documentMode == .bpmn ? theme.accent : theme.secondaryText)
+
+            Text(item.title)
+                .font(.system(size: 11.5, weight: item.isActive ? .semibold : .regular, design: theme.isBlueprint ? .monospaced : .default))
+                .italic(item.isPreview)
+                .foregroundStyle(item.isActive ? theme.primaryText : theme.secondaryText)
+                .lineLimit(1)
+
+            Button {
+                onClose()
+            } label: {
+                ZStack {
+                    if item.isDirty && !isHovering {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 6, height: 6)
+                    } else {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(isHovering ? theme.primaryText : theme.tertiaryText)
+                            .opacity(item.isActive || isHovering || item.isDirty ? 1 : 0)
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help(item.isDirty ? "Unsaved changes — Click to close" : "Close")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(item.isActive ? theme.windowBackground : (isHovering ? Color.primary.opacity(0.04) : Color.clear))
+        .overlay(alignment: .top) {
+            if item.isActive {
+                Rectangle()
+                    .fill(theme.accent)
+                    .frame(height: 2)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(theme.hairline)
+                .frame(width: 1)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            onPin()
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .pointingHandCursor()
+        .contextMenu {
+            if item.isPreview {
+                Button("Keep Open") { onPin() }
+            }
+            if item.isDirty {
+                Button("Save") { onSave() }
+            }
+            Button("Close") { onClose() }
+            Button("Close All to the Right") { onCloseToRight() }
+                .disabled(!canCloseToRight)
+            Button("Close All") { onCloseAll() }
+        }
+    }
+}
+
+private struct HorizontalPaneSplitDivider: View {
+    let theme: StudioThemeColors
+    let onChanged: (CGFloat) -> Void
+    let onEnded: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(isHovering ? theme.accent.opacity(0.70) : theme.hairline)
+                .frame(height: isHovering ? 2 : 1)
+        }
+        .frame(height: 7)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering {
+                NSCursor.resizeUpDown.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    onChanged(value.translation.height)
+                }
+                .onEnded { _ in
+                    onEnded()
+                }
+        )
     }
 }
 
@@ -1401,5 +1806,34 @@ private struct PaneSplitDivider: View {
                     onEnded()
                 }
         )
+    }
+}
+
+private struct PointingHandCursorModifier: ViewModifier {
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering in
+                guard hovering != isHovering else { return }
+                isHovering = hovering
+                if hovering {
+                    NSCursor.pointingHand.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .onDisappear {
+                if isHovering {
+                    isHovering = false
+                    NSCursor.pop()
+                }
+            }
+    }
+}
+
+private extension View {
+    func pointingHandCursor() -> some View {
+        modifier(PointingHandCursorModifier())
     }
 }

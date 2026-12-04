@@ -5,6 +5,7 @@ import SwiftUI
 struct FolderSidebarView: View {
     @ObservedObject var viewModel: StudioViewModel
     @FocusState private var isTreeFocused: Bool
+    @State private var isOpenEditorsExpanded = true
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme)
@@ -12,16 +13,25 @@ struct FolderSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            explorerActionBar
+            navigatorHeader
             Rectangle().fill(theme.hairline).frame(height: 1)
 
-            if viewModel.workspaceFolderURL != nil {
-                sidebarTabStrip
-                Rectangle().fill(theme.hairline).frame(height: 1)
-
-                if viewModel.sidebarTab == .git {
+            if viewModel.sidebarTab == .git {
+                if viewModel.workspaceFolderURL != nil {
                     GitSidebarView(viewModel: viewModel)
                 } else {
+                    emptyWorkspaceState
+                }
+            } else {
+                explorerActionBar
+                Rectangle().fill(theme.hairline).frame(height: 1)
+
+                if !viewModel.openEditorsList.isEmpty {
+                    openEditorsSection
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                }
+
+                if viewModel.workspaceFolderURL != nil {
                     workspaceFolderHeader
                     Rectangle().fill(theme.hairline).frame(height: 1)
                     filterBar
@@ -29,61 +39,106 @@ struct FolderSidebarView: View {
                     treeContent
                     Rectangle().fill(theme.hairline).frame(height: 1)
                     sidebarFooter
+                } else {
+                    emptyWorkspaceState
                 }
-            } else {
-                emptyWorkspaceState
             }
         }
         .background(theme.sidebarBackground)
     }
 
-    private var sidebarTabStrip: some View {
-        HStack(spacing: 4) {
-            sidebarTabButton(tab: .files, title: "Files", systemImage: "folder", badgeCount: 0)
-            sidebarTabButton(
-                tab: .git,
-                title: "Git",
-                systemImage: "arrow.triangle.branch",
-                badgeCount: viewModel.isGitRepository ? viewModel.gitWorkingChangesCount : 0
-            )
-            Spacer(minLength: 0)
+    private var navigatorHeader: some View {
+        HStack(spacing: 6) {
+            Text(viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")
+                .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
+                .tracking(0.8)
+                .foregroundStyle(theme.secondaryText)
+
+            Spacer(minLength: 4)
+
+            if viewModel.sidebarTab == .files && !viewModel.unsavedBuffers.isEmpty {
+                Button {
+                    viewModel.saveAllDocuments()
+                } label: {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 6, height: 6)
+                        Text("Save All")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.accentAmber)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(theme.accentAmber.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                }
+                .buttonStyle(.plain)
+                .help("Save All Unsaved Files (⌥⌘S)")
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(theme.toolbarBackground)
     }
 
-    private func sidebarTabButton(tab: SidebarTab, title: String, systemImage: String, badgeCount: Int) -> some View {
-        let isActive = viewModel.sidebarTab == tab
-        return Button {
-            viewModel.sidebarTab = tab
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
-                Text(title)
-                    .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: theme.isBlueprint ? .monospaced : .default))
-                if badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 0.5)
-                        .background(theme.accentAmber.opacity(0.22))
-                        .foregroundStyle(theme.accentAmber)
-                        .clipShape(Capsule())
+    private var openEditorsSection: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    isOpenEditorsExpanded.toggle()
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isOpenEditorsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 12)
+
+                    Text("OPEN EDITORS")
+                        .font(.system(size: 10, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
+                        .tracking(0.6)
+                        .foregroundStyle(theme.secondaryText)
+
+                    Spacer(minLength: 4)
+
+                    if viewModel.openEditorsList.contains(where: \.isDirty) {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 6, height: 6)
+                            .help("Unsaved open editors")
+                    }
+
+                    Text("\(viewModel.openEditorsList.count)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(isActive ? theme.accent.opacity(0.18) : Color.clear)
-            .foregroundStyle(isActive ? theme.accent : theme.secondaryText)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius)
-                    .stroke(isActive ? theme.accent.opacity(0.42) : Color.clear, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+
+            if isOpenEditorsExpanded {
+                VStack(spacing: 1) {
+                    ForEach(viewModel.openEditorsList) { item in
+                        OpenEditorSidebarRow(
+                            item: item,
+                            theme: theme,
+                            canCloseToRight: viewModel.canCloseOpenEditorsToRight(of: item),
+                            onSelect: { viewModel.selectOpenEditor(item) },
+                            onPin: { viewModel.pinOpenEditor(item) },
+                            onSave: { viewModel.saveOpenEditor(item) },
+                            onClose: { viewModel.closeOpenEditor(item) },
+                            onCloseToRight: { viewModel.closeOpenEditorsToRight(of: item) },
+                            onCloseAll: { viewModel.closeAllOpenEditors() }
+                        )
+                    }
+                }
+                .padding(.bottom, 4)
+            }
         }
-        .buttonStyle(.plain)
+        .background(theme.sidebarBackground)
     }
 
     // MARK: - Top Explorer Action Bar (File & Template Actions)
@@ -451,7 +506,13 @@ struct FolderSidebarView: View {
                                     viewModel.selectTreeNode(entry.node)
                                 },
                                 onDoubleClickNonEditable: {
-                                    viewModel.openNodeInDefaultApp(entry.node)
+                                    if !entry.node.isDirectory && !entry.node.isEditableText {
+                                        viewModel.openNodeInDefaultApp(entry.node)
+                                    } else {
+                                        isTreeFocused = true
+                                        viewModel.focusedTreeEntryID = entry.id
+                                        viewModel.openTreeNodePinned(entry.node)
+                                    }
                                 },
                                 onNewDiagramHere: { chosenTemplate in
                                     viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url, template: chosenTemplate)
@@ -805,11 +866,7 @@ private struct FileTreeRowView: View {
             isHovering = hovering
         }
         .onTapGesture(count: 2) {
-            if !entry.node.isDirectory && !entry.node.isEditableText {
-                onDoubleClickNonEditable()
-            } else {
-                onSelect()
-            }
+            onDoubleClickNonEditable()
         }
         .onTapGesture(count: 1) {
             onSelect()
@@ -942,5 +999,119 @@ private struct FileTreeRowView: View {
             return Color.primary.opacity(0.06)
         }
         return Color.clear
+    }
+}
+
+private struct OpenEditorSidebarRow: View {
+    let item: OpenEditorItem
+    let theme: StudioThemeColors
+    let canCloseToRight: Bool
+    let onSelect: () -> Void
+    let onPin: () -> Void
+    let onSave: () -> Void
+    let onClose: () -> Void
+    let onCloseToRight: () -> Void
+    let onCloseAll: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onClose) {
+                ZStack {
+                    if item.isDirty && !isHovering {
+                        Circle()
+                            .fill(theme.accentAmber)
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(isHovering ? theme.primaryText : theme.tertiaryText)
+                            .opacity(isHovering || item.isActive ? 1 : 0.65)
+                    }
+                }
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(item.isDirty ? "Unsaved changes — click to close" : "Close editor")
+
+            Image(systemName: item.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
+                .font(.system(size: 11))
+                .foregroundStyle(item.documentMode == .bpmn ? (theme.isBlueprint ? theme.accentAmber : .teal) : theme.accent)
+
+            Text(item.title)
+                .font(.system(size: 11.5, weight: item.isActive ? .semibold : .regular))
+                .italic(item.isPreview)
+                .foregroundStyle(item.isActive ? theme.primaryText : theme.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if let subtitle = item.subtitlePath, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+
+            Spacer(minLength: 2)
+
+            if item.isDirty {
+                if isHovering && item.url != nil {
+                    Button(action: onSave) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accentAmber)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Save \(item.title)")
+                } else {
+                    Text("M")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(theme.accentAmber)
+                        .help("Unsaved changes")
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            item.isActive
+                ? theme.accent.opacity(theme.isBlueprint ? 0.16 : 0.20)
+                : (isHovering ? Color.primary.opacity(0.06) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .onTapGesture(count: 2) {
+            onPin()
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .contextMenu {
+            if item.isPreview {
+                Button("Keep Open") {
+                    onPin()
+                }
+            }
+            if item.isDirty {
+                Button("Save") {
+                    onSave()
+                }
+            }
+            Button("Close") {
+                onClose()
+            }
+            Button("Close All to the Right") {
+                onCloseToRight()
+            }
+            .disabled(!canCloseToRight)
+            Button("Close All") {
+                onCloseAll()
+            }
+        }
     }
 }

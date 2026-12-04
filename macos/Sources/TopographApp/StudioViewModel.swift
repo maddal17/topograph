@@ -75,6 +75,24 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum DiagramPlacement: String, CaseIterable, Identifiable, Sendable {
+    case beside = "Beside"
+    case below = "Below"
+
+    public var id: String { rawValue }
+}
+
+public struct OpenEditorItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let url: URL?
+    public let title: String
+    public let subtitlePath: String?
+    public let documentMode: DiagramDocumentMode
+    public let isDirty: Bool
+    public let isActive: Bool
+    public let isPreview: Bool
+}
+
 public enum GitHistoryScope: String, CaseIterable, Identifiable, Sendable {
     case activeFile = "File"
     case repository = "Repo"
@@ -122,7 +140,12 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isSidebarVisible: Bool = true
     @Published public var isTextVisible: Bool = true
     @Published public var isDiagramVisible: Bool = true
-    @Published public var isInspectorVisible: Bool = true
+    @Published public var isInspectorVisible: Bool = false
+    @Published public var isDiagramFullScreen: Bool = false
+    @Published public var diagramPlacement: DiagramPlacement = .beside
+    @Published public private(set) var openEditorURLs: [URL] = []
+    @Published public private(set) var previewEditorCanonicalPath: String?
+    @Published public var isOpenEditorsExpanded: Bool = true
 
     @Published public var workspaceFolderURL: URL?
     @Published public var workspaceScanResult: WorkspaceScanResult?
@@ -219,7 +242,7 @@ public final class StudioViewModel: ObservableObject {
     private var bpmnSessionTextVisible: Bool = false
     private var bpmnSessionInspectorVisible: Bool = false
     private var plantUMLSessionTextVisible: Bool = true
-    private var plantUMLSessionInspectorVisible: Bool = true
+    private var plantUMLSessionInspectorVisible: Bool = false
     var currentSavedBaseline: String?
     private var untitledSessionID = UUID()
     private var renderTask: Task<Void, Never>?
@@ -560,6 +583,9 @@ public final class StudioViewModel: ObservableObject {
                 unsavedBuffers.removeValue(forKey: key)
             } else {
                 isDirty = true
+                if previewEditorCanonicalPath == key {
+                    previewEditorCanonicalPath = nil
+                }
                 unsavedBuffers[key] = UnsavedFileBuffer(
                     canonicalPath: key,
                     url: url.standardizedFileURL,
@@ -745,7 +771,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    public func openFile(at url: URL, historyBehavior: NavigationHistoryBehavior = .clear) {
+    public func openFile(at url: URL, historyBehavior: NavigationHistoryBehavior = .clear, asPreview: Bool = false) {
         if historyBehavior == .clear {
             clearNavigationHistory()
         } else {
@@ -758,7 +784,7 @@ public final class StudioViewModel: ObservableObject {
         if let buffered = unsavedBuffers[key] {
             let diskBaseline = buffered.savedBaseline ?? (try? String(contentsOf: standardized, encoding: .utf8))
             NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
-            loadFreshContent(buffered.content, url: standardized, savedBaseline: diskBaseline, dirty: true)
+            loadFreshContent(buffered.content, url: standardized, savedBaseline: diskBaseline, dirty: true, asPreview: false)
             expandAncestorsIfInsideWorkspace(for: standardized)
             showTransientStatus("Opened \(standardized.lastPathComponent) (unsaved edits)")
             return
@@ -767,7 +793,7 @@ public final class StudioViewModel: ObservableObject {
         do {
             let content = try String(contentsOf: standardized, encoding: .utf8)
             NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
-            loadFreshContent(content, url: standardized, savedBaseline: content, dirty: false)
+            loadFreshContent(content, url: standardized, savedBaseline: content, dirty: false, asPreview: asPreview)
             expandAncestorsIfInsideWorkspace(for: standardized)
             showTransientStatus("Opened \(standardized.lastPathComponent)")
         } catch {
@@ -896,6 +922,7 @@ public final class StudioViewModel: ObservableObject {
             currentSavedBaseline = sourceCode
             isDirty = false
             unsavedBuffers.removeValue(forKey: key)
+            registerOpenEditor(standardized)
             NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
             expandAncestorsIfInsideWorkspace(for: standardized)
             if workspaceFolderURL != nil {
@@ -1491,7 +1518,31 @@ public final class StudioViewModel: ObservableObject {
         if !isTextVisible && !isDiagramVisible {
             isDiagramVisible = true
         }
-        openFile(at: node.url)
+        openFile(at: node.url, asPreview: true)
+    }
+
+    public func openTreeNodePinned(_ node: FileTreeNode) {
+        if node.isDirectory {
+            toggleFolderExpansion(node)
+            return
+        }
+        guard node.isEditableText else {
+            openNodeInDefaultApp(node)
+            return
+        }
+        let size = (try? node.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= 2_000_000 else {
+            presentErrorAlert(
+                title: "File Too Large",
+                message: "Files larger than 2 MB cannot be opened in the diagram editor."
+            )
+            return
+        }
+        guard confirmDiscardUntitledIfDirty() else { return }
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        openFile(at: node.url, asPreview: false)
     }
 
     public func openNodeInDefaultApp(_ node: FileTreeNode) {
@@ -1730,7 +1781,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool) {
+    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool, asPreview: Bool = false) {
         if isCompareModeActive {
             exitCompareMode()
         }
@@ -1750,6 +1801,9 @@ public final class StudioViewModel: ObservableObject {
         isBPMNSimulationActive = false
         sourceCode = code
         currentFileURL = url
+        if let url {
+            registerOpenEditor(url, asPreview: asPreview && !dirty)
+        }
         currentSavedBaseline = savedBaseline
         isDirty = dirty
         syntaxError = nil
@@ -1986,10 +2040,252 @@ public final class StudioViewModel: ObservableObject {
     // MARK: - Pane Toggles
 
     public func toggleSidebarPane() {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+            isSidebarVisible = true
+            return
+        }
         isSidebarVisible.toggle()
     }
 
+    public func toggleActivityTab(_ tab: SidebarTab) {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+            sidebarTab = tab
+            isSidebarVisible = true
+            return
+        }
+        if isSidebarVisible && sidebarTab == tab {
+            isSidebarVisible = false
+        } else {
+            sidebarTab = tab
+            isSidebarVisible = true
+        }
+    }
+
+    public func toggleDiagramPlacement() {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
+        if !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        diagramPlacement = (diagramPlacement == .beside) ? .below : .beside
+    }
+
+    // MARK: - Open Editors Management
+
+    public var openEditorsList: [OpenEditorItem] {
+        var items: [OpenEditorItem] = openEditorURLs.map { url in
+            let standardized = url.standardizedFileURL
+            let canonical = WorkspaceScanner.canonicalPath(for: standardized)
+            let isActive = (activeCanonicalFilePath == canonical)
+            let dirty = isActive ? isDirty : (unsavedBuffers[canonical] != nil)
+            let mode: DiagramDocumentMode = BPMNSupport.detectMode(for: standardized, content: "")
+            return OpenEditorItem(
+                id: canonical,
+                url: standardized,
+                title: standardized.lastPathComponent,
+                subtitlePath: openEditorSubtitlePath(for: standardized),
+                documentMode: mode,
+                isDirty: dirty,
+                isActive: isActive,
+                isPreview: (previewEditorCanonicalPath == canonical) && !dirty
+            )
+        }
+
+        if currentFileURL == nil {
+            let untitledItem = OpenEditorItem(
+                id: "untitled:\(untitledSessionID.uuidString)",
+                url: nil,
+                title: defaultUntitledFilename,
+                subtitlePath: nil,
+                documentMode: documentMode,
+                isDirty: isDirty,
+                isActive: true,
+                isPreview: false
+            )
+            items.insert(untitledItem, at: 0)
+        }
+
+        return items
+    }
+
+    private func openEditorSubtitlePath(for url: URL) -> String? {
+        let parent = url.deletingLastPathComponent()
+        if let root = workspaceFolderURL?.standardizedFileURL {
+            let rootPath = WorkspaceScanner.canonicalPath(for: root)
+            let parentPath = WorkspaceScanner.canonicalPath(for: parent)
+            if parentPath == rootPath {
+                return nil
+            }
+            let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+            if parentPath.hasPrefix(prefix) {
+                return String(parentPath.dropFirst(prefix.count))
+            }
+        }
+        let folderName = parent.lastPathComponent
+        return folderName.isEmpty ? nil : folderName
+    }
+
+    private func registerOpenEditor(_ url: URL, asPreview: Bool = false) {
+        let standardized = url.standardizedFileURL
+        let canonical = WorkspaceScanner.canonicalPath(for: standardized)
+
+        if openEditorURLs.contains(where: { WorkspaceScanner.canonicalPath(for: $0) == canonical }) {
+            if !asPreview && previewEditorCanonicalPath == canonical {
+                previewEditorCanonicalPath = nil
+            }
+            return
+        }
+
+        if asPreview {
+            if let oldPreview = previewEditorCanonicalPath,
+               unsavedBuffers[oldPreview] == nil,
+               let idx = openEditorURLs.firstIndex(where: { WorkspaceScanner.canonicalPath(for: $0) == oldPreview }) {
+                openEditorURLs[idx] = standardized
+                previewEditorCanonicalPath = canonical
+                return
+            }
+            openEditorURLs.append(standardized)
+            previewEditorCanonicalPath = canonical
+        } else {
+            openEditorURLs.append(standardized)
+        }
+    }
+
+    public func pinOpenEditor(_ item: OpenEditorItem) {
+        if previewEditorCanonicalPath == item.id {
+            previewEditorCanonicalPath = nil
+        }
+    }
+
+    public func selectOpenEditor(_ item: OpenEditorItem) {
+        guard !item.isActive else { return }
+        if let url = item.url {
+            openFile(at: url, asPreview: item.isPreview)
+        }
+    }
+
+    public func saveOpenEditor(_ item: OpenEditorItem) {
+        if item.isActive {
+            _ = saveDocument()
+        } else if item.url != nil {
+            _ = saveBuffer(forCanonicalPath: item.id)
+        }
+    }
+
+    public func canCloseOpenEditorsToRight(of item: OpenEditorItem) -> Bool {
+        let items = openEditorsList
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return false }
+        return idx + 1 < items.count
+    }
+
+    public func closeOpenEditorsToRight(of item: OpenEditorItem) {
+        let items = openEditorsList
+        guard let idx = items.firstIndex(where: { $0.id == item.id }),
+              idx + 1 < items.count else { return }
+        let targets = Array(items[(idx + 1)...])
+        guard confirmAndResolveDirtyEditors(targets) else { return }
+
+        let targetIDs = Set(targets.map(\.id))
+        if let preview = previewEditorCanonicalPath, targetIDs.contains(preview) {
+            previewEditorCanonicalPath = nil
+        }
+        openEditorURLs.removeAll { targetIDs.contains(WorkspaceScanner.canonicalPath(for: $0)) }
+
+        if targets.contains(where: \.isActive) {
+            if let url = item.url {
+                openFile(at: url, asPreview: item.isPreview)
+            } else {
+                createBlankDiagram()
+            }
+        }
+    }
+
+    public func closeAllOpenEditors() {
+        let items = openEditorsList
+        guard !items.isEmpty else { return }
+        guard confirmAndResolveDirtyEditors(items) else { return }
+
+        previewEditorCanonicalPath = nil
+        openEditorURLs.removeAll()
+        createBlankDiagram()
+    }
+
+    private func confirmAndResolveDirtyEditors(_ items: [OpenEditorItem]) -> Bool {
+        for target in items where target.isDirty {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Do you want to save the changes made to “\(target.title)”?"
+            alert.informativeText = "Your changes will be lost if you close this editor without saving."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Don't Save")
+            alert.addButton(withTitle: "Cancel")
+
+            let response = alert.runModal()
+            switch response {
+            case .alertFirstButtonReturn:
+                if target.isActive {
+                    guard saveDocument() else { return false }
+                } else if target.url != nil {
+                    guard saveBuffer(forCanonicalPath: target.id) else { return false }
+                }
+            case .alertSecondButtonReturn:
+                if target.isActive {
+                    isDirty = false
+                    if let url = target.url {
+                        unsavedBuffers.removeValue(forKey: WorkspaceScanner.canonicalPath(for: url))
+                    }
+                } else {
+                    unsavedBuffers.removeValue(forKey: target.id)
+                }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    public func closeOpenEditor(_ item: OpenEditorItem) {
+        guard confirmAndResolveDirtyEditors([item]) else { return }
+        if previewEditorCanonicalPath == item.id {
+            previewEditorCanonicalPath = nil
+        }
+
+        if let url = item.url {
+            let targetCanonical = WorkspaceScanner.canonicalPath(for: url)
+            let removedIndex = openEditorURLs.firstIndex(where: { WorkspaceScanner.canonicalPath(for: $0) == targetCanonical })
+            openEditorURLs.removeAll(where: { WorkspaceScanner.canonicalPath(for: $0) == targetCanonical })
+
+            if item.isActive {
+                if !openEditorURLs.isEmpty {
+                    let nextIdx = min(removedIndex ?? 0, openEditorURLs.count - 1)
+                    openFile(at: openEditorURLs[nextIdx])
+                } else {
+                    createBlankDiagram()
+                }
+            }
+        } else if item.isActive {
+            if !openEditorURLs.isEmpty {
+                openFile(at: openEditorURLs[0])
+            } else {
+                createBlankDiagram()
+            }
+        }
+    }
+
     public func toggleTextPane() {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+            isTextVisible = true
+            if documentMode == .bpmn {
+                bpmnSessionTextVisible = true
+            } else {
+                plantUMLSessionTextVisible = true
+            }
+            return
+        }
         if isTextVisible && !isDiagramVisible && !isInspectorVisible {
             showTransientStatus("At least one content pane must remain visible")
             return
@@ -2003,6 +2299,10 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func toggleDiagramPane() {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+            return
+        }
         if isDiagramVisible && !isTextVisible && !isInspectorVisible {
             showTransientStatus("At least one content pane must remain visible")
             return
@@ -2011,6 +2311,16 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func toggleParamsPane() {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+            isInspectorVisible = true
+            if documentMode == .bpmn {
+                bpmnSessionInspectorVisible = true
+            } else {
+                plantUMLSessionInspectorVisible = true
+            }
+            return
+        }
         if isInspectorVisible && !isTextVisible && !isDiagramVisible {
             showTransientStatus("At least one content pane must remain visible")
             return
@@ -2021,6 +2331,21 @@ public final class StudioViewModel: ObservableObject {
         } else {
             plantUMLSessionInspectorVisible = isInspectorVisible
         }
+    }
+
+    public func toggleDiagramFullScreen() {
+        if !isDiagramFullScreen {
+            if !isDiagramVisible {
+                isDiagramVisible = true
+            }
+            isDiagramFullScreen = true
+        } else {
+            isDiagramFullScreen = false
+        }
+    }
+
+    public func exitDiagramFullScreen() {
+        isDiagramFullScreen = false
     }
 
     public func toggleBPMNSimulation() {
@@ -2086,6 +2411,9 @@ public final class StudioViewModel: ObservableObject {
 
     public func jumpToSyntaxErrorLine() {
         guard let line = syntaxError?.line else { return }
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
         if !isTextVisible {
             isTextVisible = true
             if documentMode == .bpmn {
@@ -2342,6 +2670,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func navigateToDiagramSource(_ location: DiagramSourceLocation) {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
         if !isTextVisible {
             isTextVisible = true
             plantUMLSessionTextVisible = true
@@ -2355,6 +2686,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func navigateToSourceLine(_ line: Int, label: String) {
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
         if !isTextVisible {
             isTextVisible = true
             if documentMode == .bpmn {

@@ -160,6 +160,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuToggleTextPane(_ sender: Any?) { viewModel.toggleTextPane() }
     @objc private func menuToggleDiagramPane(_ sender: Any?) { viewModel.toggleDiagramPane() }
     @objc private func menuToggleParamsPane(_ sender: Any?) { viewModel.toggleParamsPane() }
+    @objc private func menuToggleDiagramPlacement(_ sender: Any?) { viewModel.toggleDiagramPlacement() }
+    @objc private func menuToggleDiagramFullScreen(_ sender: Any?) { viewModel.toggleDiagramFullScreen() }
     @objc private func menuToggleAppearanceTheme(_ sender: Any?) { viewModel.toggleAppearanceTheme() }
     @objc private func menuCompareWithFile(_ sender: Any?) { viewModel.openCompareFilePanel() }
     @objc private func menuCompareWithGitHead(_ sender: Any?) { viewModel.compareActiveWithGitHead() }
@@ -179,6 +181,10 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             menuItem.state = viewModel.isDiagramVisible ? .on : .off
         case #selector(menuToggleParamsPane(_:)):
             menuItem.state = viewModel.isInspectorVisible ? .on : .off
+        case #selector(menuToggleDiagramPlacement(_:)):
+            menuItem.state = viewModel.diagramPlacement == .below ? .on : .off
+        case #selector(menuToggleDiagramFullScreen(_:)):
+            menuItem.state = viewModel.isDiagramFullScreen ? .on : .off
         case #selector(menuToggleAppearanceTheme(_:)):
             menuItem.state = viewModel.appearanceTheme.isBlueprint ? .on : .off
         case #selector(menuCloseFolder(_:)), #selector(menuQuickOpen(_:)), #selector(menuNewFolder(_:)):
@@ -284,6 +290,9 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         viewMenu.addItem(withTitle: "Toggle Text Pane", action: #selector(menuToggleTextPane(_:)), keyEquivalent: "1")
         viewMenu.addItem(withTitle: "Toggle Diagram Pane", action: #selector(menuToggleDiagramPane(_:)), keyEquivalent: "2")
         viewMenu.addItem(withTitle: "Toggle Params Pane", action: #selector(menuToggleParamsPane(_:)), keyEquivalent: "3")
+        viewMenu.addItem(withTitle: "Diagram Below Editor", action: #selector(menuToggleDiagramPlacement(_:)), keyEquivalent: "")
+        let fullDiagramItem = viewMenu.addItem(withTitle: "Whole Screen Diagram", action: #selector(menuToggleDiagramFullScreen(_:)), keyEquivalent: "f")
+        fullDiagramItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(.separator())
         let themeItem = viewMenu.addItem(withTitle: "Blueprint CAD Theme", action: #selector(menuToggleAppearanceTheme(_:)), keyEquivalent: "t")
         themeItem.keyEquivalentModifierMask = [.command, .option]
