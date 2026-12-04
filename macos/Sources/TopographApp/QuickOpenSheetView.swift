@@ -268,6 +268,8 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return "point.3.connected.trianglepath.dotted"
         case .bpmn: return "rectangle.connected.to.line.below"
+        case .markdown: return "doc.richtext"
+        case .swagger: return "curlybraces.square"
         default: return "doc.plaintext"
         }
     }
@@ -276,6 +278,8 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return theme.accent
         case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
+        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
+        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
         default: return theme.secondaryText
         }
     }
@@ -284,6 +288,8 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return "PUML"
         case .bpmn: return "BPMN"
+        case .markdown: return "MD"
+        case .swagger: return "API"
         default:
             let ext = candidate.node.url.pathExtension.uppercased()
             return ext.isEmpty ? "FILE" : ext
@@ -294,6 +300,8 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return theme.accent
         case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
+        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
+        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
         default: return theme.secondaryText
         }
     }

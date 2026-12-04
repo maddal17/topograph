@@ -3,6 +3,16 @@ import TopographCore
 import SwiftUI
 import WebKit
 
+final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 final class StudioDiagramContextMenu: NSMenu {}
 
 final class DiagramCanvasWebView: WKWebView {
@@ -296,16 +306,6 @@ struct DiagramPreviewWebView: NSViewRepresentable {
 
         @objc private func handleExportJPEGAction(_ sender: Any?) {
             parent.onExportJPEGRequested()
-        }
-    }
-
-    private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
-        weak var target: WKScriptMessageHandler?
-        init(target: WKScriptMessageHandler) {
-            self.target = target
-        }
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            target?.userContentController(userContentController, didReceive: message)
         }
     }
 

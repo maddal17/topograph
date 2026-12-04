@@ -137,6 +137,11 @@ public final class StudioViewModel: ObservableObject {
     @Published public var cursorLine: Int = 1
     @Published public var cursorColumn: Int = 1
     @Published public var bpmnElementCount: Int = 0
+    @Published public var webPreviewRevision: UInt64 = 0
+    @Published public var swaggerEndpointCount: Int = 0
+    @Published public var swaggerSpecTitle: String?
+    @Published public var markdownWordCount: Int = 0
+    @Published public private(set) var lineCount: Int = 1
     @Published public var isSidebarVisible: Bool = true
     @Published public var isTextVisible: Bool = true
     @Published public var isDiagramVisible: Bool = true
@@ -243,10 +248,17 @@ public final class StudioViewModel: ObservableObject {
     private var bpmnSessionInspectorVisible: Bool = false
     private var plantUMLSessionTextVisible: Bool = true
     private var plantUMLSessionInspectorVisible: Bool = false
+    private var markdownSessionTextVisible: Bool = true
+    private var markdownSessionInspectorVisible: Bool = false
+    private var swaggerSessionTextVisible: Bool = false
+    private var swaggerSessionInspectorVisible: Bool = false
+    private var diagramZoomPercent: Int = 100
+    private var webDocZoomPercent: Int = 100
     var currentSavedBaseline: String?
     private var untitledSessionID = UUID()
     private var renderTask: Task<Void, Never>?
     private var bpmnImportTask: Task<Void, Never>?
+    private var webPreviewTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
     private weak var bpmnBridge: BPMNCanvasBridge?
     private var statusClearTask: Task<Void, Never>?
@@ -303,6 +315,7 @@ public final class StudioViewModel: ObservableObject {
         self.sourceCode = firstTemplate.code
         self.currentSavedBaseline = firstTemplate.code
         self.params = DiagramParamsSyncEngine.parse(from: firstTemplate.code)
+        self.refreshLineCount()
 
         self.appActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -341,7 +354,12 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public var defaultUntitledFilename: String {
-        documentMode == .bpmn ? "Untitled.bpmn" : "Untitled.puml"
+        switch documentMode {
+        case .bpmn: return "Untitled.bpmn"
+        case .markdown: return "Untitled.md"
+        case .swagger: return "swagger.json"
+        case .plantUML: return "Untitled.puml"
+        }
     }
 
     public var windowTitle: String {
@@ -476,16 +494,22 @@ public final class StudioViewModel: ObservableObject {
 
         isSyncingFromEditor = true
         sourceCode = newCode
+        refreshLineCount()
         if documentMode == .plantUML {
             params = DiagramParamsSyncEngine.parse(from: newCode)
         }
         syncActiveBufferDirtyState()
         isSyncingFromEditor = false
 
-        if documentMode == .bpmn {
+        switch documentMode {
+        case .bpmn:
             scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
-        } else {
+        case .plantUML:
             scheduleRender(debounceNs: 120_000_000)
+        case .markdown:
+            scheduleMarkdownPreviewRefresh(debounceNs: 150_000_000)
+        case .swagger:
+            scheduleSwaggerPreviewRefresh(debounceNs: 250_000_000)
         }
         syncActiveDocumentIntoCompareIfNeeded()
     }
@@ -500,6 +524,7 @@ public final class StudioViewModel: ObservableObject {
         let updatedCode = DiagramParamsSyncEngine.apply(newParams, to: sourceCode)
         if updatedCode != sourceCode {
             sourceCode = updatedCode
+            refreshLineCount()
             syncActiveBufferDirtyState()
         }
         isSyncingFromInspector = false
@@ -524,6 +549,7 @@ public final class StudioViewModel: ObservableObject {
 
         isSyncingFromBPMNCanvas = true
         sourceCode = newXML
+        refreshLineCount()
         syntaxError = nil
         syncActiveBufferDirtyState()
         isSyncingFromBPMNCanvas = false
@@ -573,6 +599,80 @@ public final class StudioViewModel: ObservableObject {
                 self.bpmnImportRevision &+= 1
             }
         }
+    }
+
+    private func scheduleMarkdownPreviewRefresh(debounceNs: UInt64 = 150_000_000) {
+        webPreviewTask?.cancel()
+        webPreviewTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.documentMode == .markdown else { return }
+            self.syntaxError = nil
+            self.engineErrorMessage = nil
+            self.webPreviewRevision &+= 1
+        }
+    }
+
+    private func scheduleSwaggerPreviewRefresh(debounceNs: UInt64 = 250_000_000) {
+        let codeSnapshot = sourceCode
+        webPreviewTask?.cancel()
+        webPreviewTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            let validationError = await Task.detached(priority: .userInitiated) {
+                SwaggerValidator.validate(codeSnapshot)
+            }.value
+            guard let self, !Task.isCancelled, self.documentMode == .swagger else { return }
+            if let err = validationError {
+                self.isRendering = false
+                self.syntaxError = err
+            } else {
+                self.syntaxError = nil
+                self.engineErrorMessage = nil
+                self.isRendering = true
+                self.webPreviewRevision &+= 1
+            }
+        }
+    }
+
+    private func refreshLineCount() {
+        var count = 1
+        for byte in sourceCode.utf8 where byte == 0x0A {
+            count += 1
+        }
+        lineCount = count
+    }
+
+    public func handleSwaggerRendered(durationMs: Int, endpointCount: Int, title: String?) {
+        guard documentMode == .swagger else { return }
+        isRendering = false
+        syntaxError = nil
+        engineErrorMessage = nil
+        renderDurationMs = durationMs
+        swaggerEndpointCount = endpointCount
+        swaggerSpecTitle = title
+    }
+
+    public func handleSwaggerError(_ error: DiagramSyntaxError) {
+        guard documentMode == .swagger else { return }
+        isRendering = false
+        syntaxError = error
+    }
+
+    public func handleMarkdownRendered(durationMs: Int, wordCount: Int) {
+        guard documentMode == .markdown else { return }
+        isRendering = false
+        syntaxError = nil
+        engineErrorMessage = nil
+        renderDurationMs = durationMs
+        markdownWordCount = wordCount
     }
 
     private func syncActiveBufferDirtyState() {
@@ -1506,10 +1606,12 @@ public final class StudioViewModel: ObservableObject {
         }
 
         let size = (try? node.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size > 2_000_000 {
+        let maxBytes = (node.kind == .swagger || node.url.pathExtension.lowercased() == "json") ? 30_000_000 : 2_000_000
+        if size > maxBytes {
+            let limitMB = maxBytes / 1_000_000
             presentErrorAlert(
                 title: "File Too Large",
-                message: "Files larger than 2 MB cannot be opened in the diagram editor."
+                message: "Files larger than \(limitMB) MB cannot be opened in the editor."
             )
             return
         }
@@ -1531,10 +1633,12 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         let size = (try? node.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size <= 2_000_000 else {
+        let maxBytes = (node.kind == .swagger || node.url.pathExtension.lowercased() == "json") ? 30_000_000 : 2_000_000
+        guard size <= maxBytes else {
+            let limitMB = maxBytes / 1_000_000
             presentErrorAlert(
                 title: "File Too Large",
-                message: "Files larger than 2 MB cannot be opened in the diagram editor."
+                message: "Files larger than \(limitMB) MB cannot be opened in the editor."
             )
             return
         }
@@ -1755,29 +1859,55 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func applyPaneVisibility(from previousMode: DiagramDocumentMode, to nextMode: DiagramDocumentMode) {
-        if previousMode == .plantUML {
+    private func saveSessionVisibility(for mode: DiagramDocumentMode) {
+        switch mode {
+        case .plantUML:
             plantUMLSessionTextVisible = isTextVisible
             plantUMLSessionInspectorVisible = isInspectorVisible
-        } else {
+        case .bpmn:
             bpmnSessionTextVisible = isTextVisible
             bpmnSessionInspectorVisible = isInspectorVisible
+        case .markdown:
+            markdownSessionTextVisible = isTextVisible
+            markdownSessionInspectorVisible = isInspectorVisible
+        case .swagger:
+            swaggerSessionTextVisible = isTextVisible
+            swaggerSessionInspectorVisible = isInspectorVisible
         }
+    }
+
+    private func applyPaneVisibility(from previousMode: DiagramDocumentMode, to nextMode: DiagramDocumentMode) {
+        saveSessionVisibility(for: previousMode)
 
         guard previousMode != nextMode else { return }
 
-        if nextMode == .bpmn {
+        if previousMode.isDiagramFormat != nextMode.isDiagramFormat {
+            if previousMode.isDiagramFormat {
+                diagramZoomPercent = zoomPercent
+                zoomPercent = webDocZoomPercent
+            } else {
+                webDocZoomPercent = zoomPercent
+                zoomPercent = diagramZoomPercent
+            }
+        }
+
+        switch nextMode {
+        case .bpmn:
             isTextVisible = bpmnSessionTextVisible
             isInspectorVisible = bpmnSessionInspectorVisible
-            if !isTextVisible && !isInspectorVisible {
-                isDiagramVisible = true
-            }
-        } else {
+        case .markdown:
+            isTextVisible = markdownSessionTextVisible
+            isInspectorVisible = markdownSessionInspectorVisible
+        case .swagger:
+            isTextVisible = swaggerSessionTextVisible
+            isInspectorVisible = swaggerSessionInspectorVisible
+        case .plantUML:
             isTextVisible = plantUMLSessionTextVisible
             isInspectorVisible = plantUMLSessionInspectorVisible
-            if !isTextVisible && !isDiagramVisible && !isInspectorVisible {
-                isTextVisible = true
-            }
+        }
+
+        if !isTextVisible && !isDiagramVisible && !isInspectorVisible {
+            isDiagramVisible = true
         }
     }
 
@@ -1789,6 +1919,7 @@ public final class StudioViewModel: ObservableObject {
         isSyncingFromBPMNCanvas = true
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        webPreviewTask?.cancel()
 
         if url == nil {
             untitledSessionID = UUID()
@@ -1800,6 +1931,7 @@ public final class StudioViewModel: ObservableObject {
         documentMode = detectedMode
         isBPMNSimulationActive = false
         sourceCode = code
+        refreshLineCount()
         currentFileURL = url
         if let url {
             registerOpenEditor(url, asPreview: asPreview && !dirty)
@@ -1810,14 +1942,18 @@ public final class StudioViewModel: ObservableObject {
         rawErrorSVG = nil
         showRawErrorDiagram = false
         engineErrorMessage = nil
+        swaggerEndpointCount = 0
+        swaggerSpecTitle = nil
+        markdownWordCount = 0
 
-        if detectedMode == .plantUML {
+        switch detectedMode {
+        case .plantUML:
             bpmnElementCount = 0
             params = DiagramParamsSyncEngine.parse(from: code)
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             scheduleRender(debounceNs: 10_000_000)
-        } else {
+        case .bpmn:
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
@@ -1829,6 +1965,27 @@ public final class StudioViewModel: ObservableObject {
                 bpmnCanvasXML = code
                 bpmnImportRevision &+= 1
             }
+        case .markdown:
+            bpmnElementCount = 0
+            diagramPixelSize = .zero
+            params = DiagramParameters()
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            isRendering = false
+            webPreviewRevision &+= 1
+        case .swagger:
+            bpmnElementCount = 0
+            diagramPixelSize = .zero
+            params = DiagramParameters()
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isRendering = false
+                syntaxError = DiagramSyntaxError(line: 1, message: "Swagger/OpenAPI document is empty.")
+            } else {
+                isRendering = true
+                webPreviewRevision &+= 1
+            }
         }
         refreshActiveFileGitHistory()
     }
@@ -1836,6 +1993,10 @@ public final class StudioViewModel: ObservableObject {
     // MARK: - Exports
 
     public func openExportJPEGSheet() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Image export is available for PlantUML and BPMN diagrams")
+            return
+        }
         if documentMode == .plantUML, let bg = params.canvasBackgroundColor {
             exportOptions.backgroundColorHex = bg
         } else if documentMode == .bpmn {
@@ -1955,6 +2116,10 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func copyJPEGToClipboard() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Image export is available for PlantUML and BPMN diagrams")
+            return
+        }
         Task { @MainActor in
             await copyJPEGToClipboardAsync()
         }
@@ -1992,6 +2157,10 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportPNGPanel() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Image export is available for PlantUML and BPMN diagrams")
+            return
+        }
         let panel = NSSavePanel()
         panel.title = "Export PNG Image"
         panel.canCreateDirectories = true
@@ -2015,6 +2184,10 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportSVGPanel() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Image export is available for PlantUML and BPMN diagrams")
+            return
+        }
         let panel = NSSavePanel()
         panel.title = "Export Vector SVG"
         panel.canCreateDirectories = true
@@ -2081,7 +2254,7 @@ public final class StudioViewModel: ObservableObject {
             let canonical = WorkspaceScanner.canonicalPath(for: standardized)
             let isActive = (activeCanonicalFilePath == canonical)
             let dirty = isActive ? isDirty : (unsavedBuffers[canonical] != nil)
-            let mode: DiagramDocumentMode = BPMNSupport.detectMode(for: standardized, content: "")
+            let mode: DiagramDocumentMode = isActive ? documentMode : BPMNSupport.detectMode(for: standardized, content: "")
             return OpenEditorItem(
                 id: canonical,
                 url: standardized,
@@ -2279,11 +2452,7 @@ public final class StudioViewModel: ObservableObject {
         if isDiagramFullScreen {
             isDiagramFullScreen = false
             isTextVisible = true
-            if documentMode == .bpmn {
-                bpmnSessionTextVisible = true
-            } else {
-                plantUMLSessionTextVisible = true
-            }
+            saveSessionVisibility(for: documentMode)
             return
         }
         if isTextVisible && !isDiagramVisible && !isInspectorVisible {
@@ -2291,11 +2460,7 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         isTextVisible.toggle()
-        if documentMode == .bpmn {
-            bpmnSessionTextVisible = isTextVisible
-        } else {
-            plantUMLSessionTextVisible = isTextVisible
-        }
+        saveSessionVisibility(for: documentMode)
     }
 
     public func toggleDiagramPane() {
@@ -2314,11 +2479,7 @@ public final class StudioViewModel: ObservableObject {
         if isDiagramFullScreen {
             isDiagramFullScreen = false
             isInspectorVisible = true
-            if documentMode == .bpmn {
-                bpmnSessionInspectorVisible = true
-            } else {
-                plantUMLSessionInspectorVisible = true
-            }
+            saveSessionVisibility(for: documentMode)
             return
         }
         if isInspectorVisible && !isTextVisible && !isDiagramVisible {
@@ -2326,11 +2487,7 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         isInspectorVisible.toggle()
-        if documentMode == .bpmn {
-            bpmnSessionInspectorVisible = isInspectorVisible
-        } else {
-            plantUMLSessionInspectorVisible = isInspectorVisible
-        }
+        saveSessionVisibility(for: documentMode)
     }
 
     public func toggleDiagramFullScreen() {
@@ -2416,11 +2573,7 @@ public final class StudioViewModel: ObservableObject {
         }
         if !isTextVisible {
             isTextVisible = true
-            if documentMode == .bpmn {
-                bpmnSessionTextVisible = true
-            } else {
-                plantUMLSessionTextVisible = true
-            }
+            saveSessionVisibility(for: documentMode)
         }
         jumpToLineTrigger = (line, UUID())
     }
@@ -2691,11 +2844,7 @@ public final class StudioViewModel: ObservableObject {
         }
         if !isTextVisible {
             isTextVisible = true
-            if documentMode == .bpmn {
-                bpmnSessionTextVisible = true
-            } else {
-                plantUMLSessionTextVisible = true
-            }
+            saveSessionVisibility(for: documentMode)
         }
         jumpToLineTrigger = (line, UUID())
         showTransientStatus("Line \(line): \(label)")
@@ -2703,7 +2852,8 @@ public final class StudioViewModel: ObservableObject {
 
     public func reloadDiagramPreview() {
         previewReloadNonce = UUID()
-        if documentMode == .bpmn {
+        switch documentMode {
+        case .bpmn:
             if let err = BPMNXMLValidator.validate(sourceCode) {
                 syntaxError = err
             } else {
@@ -2712,10 +2862,21 @@ public final class StudioViewModel: ObservableObject {
                 bpmnCanvasXML = sourceCode
                 bpmnImportRevision &+= 1
             }
-        } else {
+        case .plantUML:
             scheduleRender(debounceNs: 0)
+        case .markdown:
+            syntaxError = nil
+            webPreviewRevision &+= 1
+        case .swagger:
+            if sourceCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                syntaxError = DiagramSyntaxError(line: 1, message: "Swagger/OpenAPI document is empty.")
+            } else {
+                syntaxError = nil
+                isRendering = true
+                webPreviewRevision &+= 1
+            }
         }
-        showTransientStatus("Diagram reloaded")
+        showTransientStatus("Preview reloaded")
     }
 
     public func shutdown() {
@@ -2724,6 +2885,7 @@ public final class StudioViewModel: ObservableObject {
         gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
         if let observer = appActiveObserver {
@@ -2741,6 +2903,7 @@ public final class StudioViewModel: ObservableObject {
         gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
         if let observer = appActiveObserver {
@@ -2790,9 +2953,13 @@ public final class StudioViewModel: ObservableObject {
     }
 
     private func allowedDiagramOpenTypes() -> [UTType] {
-        let exts = Array(WorkspaceScanner.plantUMLExtensions.union(WorkspaceScanner.bpmnExtensions)) + ["xml"]
+        let exts = Array(
+            WorkspaceScanner.plantUMLExtensions
+                .union(WorkspaceScanner.bpmnExtensions)
+                .union(WorkspaceScanner.markdownExtensions)
+        ) + ["xml", "json", "yaml", "yml"]
         var types = exts.compactMap { UTType(filenameExtension: $0) }
-        types.append(contentsOf: [.xml, .plainText])
+        types.append(contentsOf: [.xml, .json, .plainText])
         return types
     }
 
@@ -2801,6 +2968,14 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             var types = Array(WorkspaceScanner.bpmnExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .markdown:
+            var types = Array(WorkspaceScanner.markdownExtensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
+            return types
+        case .swagger:
+            var types = ["json", "yaml", "yml"].compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.json, .plainText])
             return types
         case .plantUML:
             return allowedPlantUMLTypes()

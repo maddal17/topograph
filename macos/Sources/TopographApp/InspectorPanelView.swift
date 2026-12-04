@@ -48,14 +48,83 @@ struct InspectorPanelView: View {
         Group {
             if viewModel.isCompareModeActive {
                 CompareDiffInspectorView(viewModel: viewModel)
-            } else if viewModel.documentMode == .bpmn {
-                bpmnInspectorView
             } else {
-                plantUMLInspectorView
+                switch viewModel.documentMode {
+                case .bpmn:
+                    bpmnInspectorView
+                case .plantUML:
+                    plantUMLInspectorView
+                case .markdown, .swagger:
+                    documentSummaryInspectorView
+                }
             }
         }
         .frame(minWidth: 260, maxWidth: .infinity)
         .background(theme.inspectorBackground)
+    }
+
+    private var documentSummaryInspectorView: some View {
+        let isSwagger = viewModel.documentMode == .swagger
+        let lineCount = viewModel.lineCount
+        return VStack(spacing: 0) {
+            HStack {
+                Label(
+                    isSwagger
+                        ? (theme.isBlueprint ? "OPENAPI // SPEC" : "Swagger / OpenAPI")
+                        : (theme.isBlueprint ? "MARKDOWN // DOC" : "Markdown Document"),
+                    systemImage: isSwagger ? "curlybraces.square" : "doc.richtext"
+                )
+                .font(theme.isBlueprint ? .system(size: 12, weight: .bold, design: .monospaced) : .headline)
+                .foregroundStyle(theme.primaryText)
+                Spacer()
+                Text(isSwagger ? "WEBVIEW" : "READER")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.accent.opacity(0.16))
+                    .foregroundColor(theme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(theme.toolbarBackground)
+
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GeneralSubgroupCard(title: "Document Status", theme: theme) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            summaryRow("Format", value: isSwagger ? "Swagger / OpenAPI" : "GitHub Markdown")
+                            summaryRow("File", value: viewModel.currentFileURL?.lastPathComponent ?? viewModel.defaultUntitledFilename)
+                            summaryRow("Lines", value: "\(lineCount)")
+                            if isSwagger {
+                                if let title = viewModel.swaggerSpecTitle, !title.isEmpty {
+                                    summaryRow("API Title", value: title)
+                                }
+                                summaryRow("Endpoints", value: "\(viewModel.swaggerEndpointCount)")
+                            } else {
+                                summaryRow("Words", value: "\(viewModel.markdownWordCount)")
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private func summaryRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 
     private var bpmnInspectorView: some View {

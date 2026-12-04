@@ -4,19 +4,33 @@ import Foundation
 public enum BPMNSupport {
     public static let bpmnExtensions: Set<String> = ["bpmn", "bpmn2"]
 
-    /// Detects whether a document should open in PlantUML or BPMN 2.0 mode.
+    /// Detects whether a document should open in PlantUML, BPMN 2.0, Markdown, or Swagger/OpenAPI mode.
     public static func detectMode(for url: URL?, content: String) -> DiagramDocumentMode {
-        if let ext = url?.pathExtension.lowercased(), !ext.isEmpty {
+        let ext = url?.pathExtension.lowercased() ?? ""
+        if !ext.isEmpty {
             if bpmnExtensions.contains(ext) {
                 return .bpmn
             }
             if WorkspaceScanner.plantUMLExtensions.contains(ext) {
                 return .plantUML
             }
+            if WorkspaceScanner.markdownExtensions.contains(ext) {
+                return .markdown
+            }
+            if let url, WorkspaceScanner.isSwaggerFilename(url) {
+                return .swagger
+            }
+            if (ext == "json" || ext == "yaml" || ext == "yml") && SwaggerValidator.isSwaggerContent(content) {
+                return .swagger
+            }
         }
 
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .plantUML }
+
+        if url == nil && SwaggerValidator.isSwaggerContent(content) {
+            return .swagger
+        }
 
         let sample = String(trimmed.prefix(2048)).lowercased()
         if sample.contains("http://www.omg.org/spec/bpmn/20100524/model")

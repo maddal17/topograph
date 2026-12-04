@@ -5,6 +5,8 @@ public enum WorkspaceFileKind: String, Sendable, Equatable {
     case directory
     case plantUML
     case bpmn
+    case markdown
+    case swagger
     case textDocument
     case other
 }
@@ -37,8 +39,12 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
     public var isDirectory: Bool { kind == .directory }
     public var isPlantUMLFile: Bool { kind == .plantUML }
     public var isBPMNFile: Bool { kind == .bpmn }
+    public var isMarkdownFile: Bool { kind == .markdown }
+    public var isSwaggerFile: Bool { kind == .swagger }
     public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn }
-    public var isEditableText: Bool { kind == .plantUML || kind == .bpmn || kind == .textDocument }
+    public var isEditableText: Bool {
+        kind == .plantUML || kind == .bpmn || kind == .markdown || kind == .swagger || kind == .textDocument
+    }
 }
 
 /// Aggregated result of scanning a workspace root folder.
@@ -113,12 +119,23 @@ public struct UnsavedFileBuffer: Sendable, Equatable {
 public enum WorkspaceScanner {
     public static let plantUMLExtensions: Set<String> = ["puml", "plantuml", "iuml", "wsd", "pu"]
     public static let bpmnExtensions: Set<String> = BPMNSupport.bpmnExtensions
+    public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
     public static let textDocumentExtensions: Set<String> = ["md", "markdown", "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"]
     private static let ignoredDirectories: Set<String> = [
         ".git", ".svn", ".hg", ".build", ".swiftpm",
         "node_modules", "deriveddata", "pods", "carthage",
         "build", "target", "venv", ".venv", "__pycache__"
     ]
+
+    /// Returns true if the URL looks like a Swagger or OpenAPI JSON specification filename.
+    public static func isSwaggerFilename(_ url: URL) -> Bool {
+        guard url.pathExtension.lowercased() == "json" else { return false }
+        let name = url.lastPathComponent.lowercased()
+        return name.hasSuffix("swagger.json")
+            || name.hasSuffix("openapi.json")
+            || name.contains("swagger")
+            || name.contains("openapi")
+    }
 
     /// Returns the canonical standardized path for consistent node identity comparisons.
     public static func canonicalPath(for url: URL) -> String {
@@ -136,6 +153,12 @@ public enum WorkspaceScanner {
         }
         if bpmnExtensions.contains(ext) {
             return .bpmn
+        }
+        if markdownExtensions.contains(ext) {
+            return .markdown
+        }
+        if isSwaggerFilename(url) {
+            return .swagger
         }
         if textDocumentExtensions.contains(ext) {
             return .textDocument

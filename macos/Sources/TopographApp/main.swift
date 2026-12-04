@@ -198,9 +198,17 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
         case #selector(menuCompareSavedOnDisk(_:)):
-            return viewModel.canCompareSavedOnDisk
+            return viewModel.documentMode.isDiagramFormat && viewModel.canCompareSavedOnDisk
         case #selector(menuCompareWithGitHead(_:)):
-            return viewModel.canCompareActiveWithGitHead
+            return viewModel.documentMode.isDiagramFormat && viewModel.canCompareActiveWithGitHead
+        case #selector(menuCompareWithFile(_:)),
+             #selector(menuComparePastedCode(_:)),
+             #selector(menuCaptureCompareSnapshot(_:)),
+             #selector(menuCopyJPEG(_:)),
+             #selector(menuExportJPEG(_:)),
+             #selector(menuExportPNG(_:)),
+             #selector(menuExportSVG(_:)):
+            return viewModel.documentMode.isDiagramFormat
         case #selector(menuShowGitSidebar(_:)):
             menuItem.state = (viewModel.isSidebarVisible && viewModel.sidebarTab == .git) ? .on : .off
             return viewModel.workspaceFolderURL != nil

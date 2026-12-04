@@ -3,6 +3,12 @@ import Foundation
 public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case plantUML
     case bpmn
+    case markdown
+    case swagger
+
+    public var isDiagramFormat: Bool {
+        self == .plantUML || self == .bpmn
+    }
 }
 
 public enum LayoutDirection: String, CaseIterable, Sendable, Equatable, Identifiable {

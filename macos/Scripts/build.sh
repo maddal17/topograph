@@ -102,6 +102,18 @@ if [ -d "$REPO_ROOT/shared/compare" ]; then
     echo "  Bundled shared Compare overlay resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/swagger" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/swagger"
+    cp -R "$REPO_ROOT/shared/swagger" "$DIST_APP/Contents/Resources/swagger"
+    echo "  Bundled shared Swagger / OpenAPI viewer resources."
+fi
+
+if [ -d "$REPO_ROOT/shared/markdown" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/markdown"
+    cp -R "$REPO_ROOT/shared/markdown" "$DIST_APP/Contents/Resources/markdown"
+    echo "  Bundled shared Markdown preview resources."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

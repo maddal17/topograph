@@ -348,9 +348,21 @@ struct CodeEditorView: NSViewRepresentable {
                 .foregroundColor: palette.foreground
             ], range: fullRange)
 
-            let tokens = parent.documentMode == .bpmn
-                ? XMLSyntaxHighlighter.tokenize(text)
-                : PlantUMLSyntaxHighlighter.tokenize(text)
+            let tokens: [HighlightToken]
+            if fullRange.length > 250_000 {
+                tokens = []
+            } else {
+                switch parent.documentMode {
+                case .bpmn:
+                    tokens = XMLSyntaxHighlighter.tokenize(text)
+                case .plantUML:
+                    tokens = PlantUMLSyntaxHighlighter.tokenize(text)
+                case .markdown:
+                    tokens = MarkdownSyntaxHighlighter.tokenize(text)
+                case .swagger:
+                    tokens = JSONSyntaxHighlighter.tokenize(text)
+                }
+            }
             for token in tokens {
                 guard NSMaxRange(token.range) <= fullRange.length else { continue }
                 storage.addAttributes(attributes(for: token.kind, palette: palette), range: token.range)

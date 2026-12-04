@@ -42,6 +42,7 @@ struct TestRunner {
             try testBPMNDiffEngine()
             try await testPlantUMLDiffEngine()
             try testGitService()
+            try testMarkdownAndSwaggerSupport()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1142,5 +1143,72 @@ struct TestRunner {
         try assertEqual(v1Content, archV1, "Parent revision content must match v1")
 
         print("  PASS testGitService")
+    }
+
+    static func testMarkdownAndSwaggerSupport() throws {
+        print("Running testMarkdownAndSwaggerSupport...")
+
+        // 1. WorkspaceScanner file classification
+        let mdURL = URL(fileURLWithPath: "/tmp/README.md")
+        let mdKind = WorkspaceScanner.classifyFile(url: mdURL, isDirectory: false)
+        try assertEqual(mdKind, .markdown, ".md must classify as .markdown")
+        let mdNode = FileTreeNode(id: mdURL.path, url: mdURL, name: "README.md", kind: .markdown)
+        try assertTrue(!mdNode.isDiagramFile, "Markdown node must not count as diagram file")
+        try assertTrue(mdNode.isEditableText, "Markdown node must be editable")
+
+        for name in ["swagger.json", "api-contracts-swagger.json", "openapi.json"] {
+            let url = URL(fileURLWithPath: "/tmp/\(name)")
+            let kind = WorkspaceScanner.classifyFile(url: url, isDirectory: false)
+            try assertEqual(kind, .swagger, "\(name) must classify as .swagger")
+            let node = FileTreeNode(id: url.path, url: url, name: name, kind: .swagger)
+            try assertTrue(!node.isDiagramFile, "\(name) must not count as diagram file")
+            try assertTrue(node.isEditableText, "\(name) must be editable")
+        }
+
+        let plainJSONURL = URL(fileURLWithPath: "/tmp/package.json")
+        try assertEqual(WorkspaceScanner.classifyFile(url: plainJSONURL, isDirectory: false), .textDocument, "package.json must remain .textDocument")
+
+        // 2. Mode detection
+        try assertEqual(BPMNSupport.detectMode(for: mdURL, content: "# Title"), .markdown, "Markdown file must detect .markdown mode")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/swagger.json"), content: "{}"), .swagger, "swagger.json must detect .swagger mode")
+
+        let openAPI3 = """
+        {
+          "openapi": "3.0.3",
+          "info": { "title": "Orders API", "version": "1.0.0" },
+          "paths": { "/orders": { "get": { "summary": "List" } } }
+        }
+        """
+        let swagger2 = """
+        {
+          "swagger": "2.0",
+          "info": { "title": "Legacy API", "version": "1.0" },
+          "paths": {}
+        }
+        """
+        let yamlSpec = """
+        openapi: 3.0.0
+        info:
+          title: YAML API
+          version: 1.0.0
+        """
+        let genericJSONURL = URL(fileURLWithPath: "/tmp/api.json")
+        try assertEqual(BPMNSupport.detectMode(for: genericJSONURL, content: openAPI3), .swagger, "Generic .json with openapi 3.0 must detect .swagger")
+        try assertEqual(BPMNSupport.detectMode(for: genericJSONURL, content: swagger2), .swagger, "Generic .json with swagger 2.0 must detect .swagger")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/api.yaml"), content: yamlSpec), .swagger, "YAML with openapi: must detect .swagger")
+
+        // 3. SwaggerValidator
+        try assertTrue(SwaggerValidator.validate(openAPI3) == nil, "Valid OpenAPI 3.0 JSON must pass validation")
+        try assertTrue(SwaggerValidator.validate(swagger2) == nil, "Valid Swagger 2.0 JSON must pass validation")
+        try assertTrue(SwaggerValidator.validate(#"{ "info": { "title": "Not Swagger" } }"#) != nil, "JSON missing openapi/swagger must fail validation")
+        try assertTrue(SwaggerValidator.validate("{\n  \"openapi\": \"3.0.3\",\n  \"broken\": \n}") != nil, "Malformed JSON must fail validation")
+
+        // 4. Highlighters
+        let mdTokens = MarkdownSyntaxHighlighter.tokenize("# Heading\n\n`code` **bold** [link](https://example.com)")
+        try assertTrue(!mdTokens.isEmpty, "Markdown highlighter must produce tokens")
+        let jsonTokens = JSONSyntaxHighlighter.tokenize(openAPI3)
+        try assertTrue(!jsonTokens.isEmpty, "JSON highlighter must produce tokens")
+
+        print("  PASS testMarkdownAndSwaggerSupport")
     }
 }

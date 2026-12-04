@@ -624,9 +624,9 @@ struct StudioMainWindowView: View {
                             viewModel.focusBreadcrumbSegment(segment)
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: segment.isDirectory ? "folder" : (viewModel.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext"))
+                                Image(systemName: segment.isDirectory ? "folder" : documentModeIconName(viewModel.documentMode))
                                     .font(.system(size: 10))
-                                    .foregroundStyle(segment.isActiveFile ? theme.accent : theme.secondaryText)
+                                    .foregroundStyle(segment.isActiveFile ? documentModeIconColor(viewModel.documentMode, theme: theme) : theme.secondaryText)
 
                                 Text(segment.name)
                                     .font(.system(
@@ -690,9 +690,9 @@ struct StudioMainWindowView: View {
 
             Text(viewModel.isCompareModeActive
                  ? "COMPARE:\(viewModel.compareLens.rawValue.uppercased())"
-                 : (viewModel.documentMode == .bpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML"))
+                 : telemetryModeLabel)
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle((viewModel.isCompareModeActive || viewModel.documentMode == .bpmn) ? theme.accent : theme.secondaryText)
+                .foregroundStyle((viewModel.isCompareModeActive || viewModel.documentMode != .plantUML) ? theme.accent : theme.secondaryText)
 
             telemetryDivider
 
@@ -735,6 +735,14 @@ struct StudioMainWindowView: View {
             HStack(spacing: 8) {
                 if viewModel.documentMode == .bpmn && viewModel.bpmnElementCount > 0 {
                     Text("NODES:\(viewModel.bpmnElementCount)")
+                        .foregroundStyle(theme.secondaryText)
+                    telemetryDivider
+                } else if viewModel.documentMode == .swagger && viewModel.swaggerEndpointCount > 0 {
+                    Text("ENDPOINTS:\(viewModel.swaggerEndpointCount)")
+                        .foregroundStyle(theme.secondaryText)
+                    telemetryDivider
+                } else if viewModel.documentMode == .markdown && viewModel.markdownWordCount > 0 {
+                    Text("WORDS:\(viewModel.markdownWordCount)")
                         .foregroundStyle(theme.secondaryText)
                     telemetryDivider
                 }
@@ -852,7 +860,7 @@ struct StudioMainWindowView: View {
     }
 
     private var lineCount: Int {
-        max(1, viewModel.sourceCode.components(separatedBy: "\n").count)
+        viewModel.lineCount
     }
 
     // MARK: - Center Live Preview Pane
@@ -993,13 +1001,15 @@ struct StudioMainWindowView: View {
                     .pointingHandCursor()
                     .help("Zoom In")
 
-                    Button("Fit") {
-                        viewModel.zoomToFit()
+                    if viewModel.documentMode.isDiagramFormat {
+                        Button("Fit") {
+                            viewModel.zoomToFit()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                        .help("Fit diagram in viewport")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .pointingHandCursor()
-                    .help("Fit diagram in viewport")
 
                     Picker("Backdrop", selection: $viewModel.canvasBackdrop) {
                         ForEach(CanvasBackdrop.allCases) { mode in
@@ -1013,103 +1023,105 @@ struct StudioMainWindowView: View {
                 }
                 .fixedSize()
 
-                Divider()
-                    .frame(height: 14)
+                if viewModel.documentMode.isDiagramFormat {
+                    Divider()
+                        .frame(height: 14)
 
-                // Compare Mode Menu
-                Menu {
-                    Button("Compare with File… (⇧⌘D)") {
-                        viewModel.openCompareFilePanel()
-                    }
-                    Button("Compare with Git HEAD (⌥⌘D)") {
-                        viewModel.compareActiveWithGitHead()
-                    }
-                    .disabled(!viewModel.canCompareActiveWithGitHead)
-                    Button("Compare Unsaved vs. Saved on Disk") {
-                        viewModel.startCompareWithSavedOnDisk()
-                    }
-                    .disabled(!viewModel.canCompareSavedOnDisk)
-                    Button("Compare with Pasted Code…") {
-                        viewModel.openCompareSnapshotSheet()
-                    }
-                    Button("Capture Snapshot as Base") {
-                        viewModel.captureSnapshotAndCompare()
-                    }
-                    if viewModel.isCompareModeActive {
-                        Divider()
-                        Button("Swap Base ↔ Target") {
-                            viewModel.swapCompareSides()
-                        }
-                        Button("Exit Compare Mode") {
-                            viewModel.exitCompareMode()
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.on.square.dashed")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
-                            .font(.caption.weight(.medium))
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
-                    .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cornerRadius)
-                            .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .pointingHandCursor()
-                .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
-
-                Divider()
-                    .frame(height: 14)
-
-                // Compact Export Action + Format Menu
-                HStack(spacing: 2) {
-                    Button {
-                        viewModel.openExportJPEGSheet()
-                    } label: {
-                        Label("Export JPEG…", systemImage: "photo")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .pointingHandCursor()
-                    .help("Export crisp high-resolution JPEG (⇧⌘E)")
-
+                    // Compare Mode Menu
                     Menu {
-                        Button("Copy High-Res JPEG to Clipboard") {
-                            viewModel.copyJPEGToClipboard()
+                        Button("Compare with File… (⇧⌘D)") {
+                            viewModel.openCompareFilePanel()
                         }
-                        Divider()
-                        Button("Export High-Res JPEG…") {
-                            viewModel.openExportJPEGSheet()
+                        Button("Compare with Git HEAD (⌥⌘D)") {
+                            viewModel.compareActiveWithGitHead()
                         }
-                        Button("Export PNG (2×)…") {
-                            viewModel.exportPNGPanel()
+                        .disabled(!viewModel.canCompareActiveWithGitHead)
+                        Button("Compare Unsaved vs. Saved on Disk") {
+                            viewModel.startCompareWithSavedOnDisk()
                         }
-                        Button("Export Vector SVG…") {
-                            viewModel.exportSVGPanel()
+                        .disabled(!viewModel.canCompareSavedOnDisk)
+                        Button("Compare with Pasted Code…") {
+                            viewModel.openCompareSnapshotSheet()
+                        }
+                        Button("Capture Snapshot as Base") {
+                            viewModel.captureSnapshotAndCompare()
+                        }
+                        if viewModel.isCompareModeActive {
+                            Divider()
+                            Button("Swap Base ↔ Target") {
+                                viewModel.swapCompareSides()
+                            }
+                            Button("Exit Compare Mode") {
+                                viewModel.exitCompareMode()
+                            }
                         }
                     } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .frame(width: 18, height: 20)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.on.square.dashed")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
+                                .font(.caption.weight(.medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
+                        .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+                        )
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .pointingHandCursor()
-                    .help("More export formats (PNG / SVG)")
+                    .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
+
+                    Divider()
+                        .frame(height: 14)
+
+                    // Compact Export Action + Format Menu
+                    HStack(spacing: 2) {
+                        Button {
+                            viewModel.openExportJPEGSheet()
+                        } label: {
+                            Label("Export JPEG…", systemImage: "photo")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                        .help("Export crisp high-resolution JPEG (⇧⌘E)")
+
+                        Menu {
+                            Button("Copy High-Res JPEG to Clipboard") {
+                                viewModel.copyJPEGToClipboard()
+                            }
+                            Divider()
+                            Button("Export High-Res JPEG…") {
+                                viewModel.openExportJPEGSheet()
+                            }
+                            Button("Export PNG (2×)…") {
+                                viewModel.exportPNGPanel()
+                            }
+                            Button("Export Vector SVG…") {
+                                viewModel.exportSVGPanel()
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .frame(width: 18, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .pointingHandCursor()
+                        .help("More export formats (PNG / SVG)")
+                    }
+                    .fixedSize()
                 }
-                .fixedSize()
 
                 Divider()
                     .frame(height: 14)
@@ -1520,6 +1532,69 @@ struct StudioMainWindowView: View {
                     }
                 )
             }
+
+        case .markdown:
+            MarkdownPreviewWebView(
+                markdownSource: viewModel.sourceCode,
+                contentRevision: viewModel.webPreviewRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                documentURL: viewModel.currentFileURL,
+                workspaceRootURL: viewModel.workspaceFolderURL,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                reloadNonce: viewModel.previewReloadNonce,
+                onRendered: { durationMs, wordCount in
+                    viewModel.handleMarkdownRendered(durationMs: durationMs, wordCount: wordCount)
+                },
+                onOpenLinkedFile: { linkedURL in
+                    if viewModel.confirmDiscardIfDirty() {
+                        viewModel.openFile(at: linkedURL)
+                    }
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                },
+                onResetZoomRequested: {
+                    viewModel.resetZoom()
+                }
+            )
+
+        case .swagger:
+            SwaggerPreviewWebView(
+                specSource: viewModel.sourceCode,
+                specRevision: viewModel.webPreviewRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                reloadNonce: viewModel.previewReloadNonce,
+                onRendered: { durationMs, endpointCount, title in
+                    viewModel.handleSwaggerRendered(durationMs: durationMs, endpointCount: endpointCount, title: title)
+                },
+                onError: { err in
+                    viewModel.handleSwaggerError(err)
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                },
+                onResetZoomRequested: {
+                    viewModel.resetZoom()
+                }
+            )
+        }
+    }
+
+    private var telemetryModeLabel: String {
+        switch viewModel.documentMode {
+        case .plantUML: return "MODE:PLANTUML"
+        case .bpmn: return "MODE:BPMN-2.0"
+        case .markdown: return "MODE:MARKDOWN"
+        case .swagger: return "MODE:SWAGGER"
         }
     }
 
@@ -1544,7 +1619,8 @@ struct StudioMainWindowView: View {
             let ext = url.pathExtension.lowercased()
             let supported = WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
-                .union(["xml", "txt", "md", "markdown"])
+                .union(WorkspaceScanner.markdownExtensions)
+                .union(["xml", "txt", "json", "yaml", "yml"])
             guard supported.contains(ext) else { return }
             Task { @MainActor in
                 if viewModel.confirmDiscardIfDirty() {
@@ -1553,6 +1629,24 @@ struct StudioMainWindowView: View {
             }
         }
         return true
+    }
+}
+
+private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
+    switch mode {
+    case .bpmn: return "rectangle.connected.to.line.below"
+    case .markdown: return "doc.richtext"
+    case .swagger: return "curlybraces.square"
+    case .plantUML: return "doc.plaintext"
+    }
+}
+
+private func documentModeIconColor(_ mode: DiagramDocumentMode, theme: StudioThemeColors) -> Color {
+    switch mode {
+    case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
+    case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
+    case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+    case .plantUML: return theme.accent
     }
 }
 
@@ -1664,9 +1758,9 @@ private struct EditorTabItemView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: item.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
+            Image(systemName: documentModeIconName(item.documentMode))
                 .font(.system(size: 10.5))
-                .foregroundStyle(item.documentMode == .bpmn ? theme.accent : theme.secondaryText)
+                .foregroundStyle(documentModeIconColor(item.documentMode, theme: theme))
 
             Text(item.title)
                 .font(.system(size: 11.5, weight: item.isActive ? .semibold : .regular, design: theme.isBlueprint ? .monospaced : .default))

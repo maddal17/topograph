@@ -34,6 +34,10 @@ extension StudioViewModel {
     }
 
     public func openCompareFilePanel() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+            return
+        }
         let panel = NSOpenPanel()
         panel.title = "Compare Against Diagram File (Base)"
         panel.message = "Choose a \(documentMode == .bpmn ? "BPMN 2.0" : "PlantUML") diagram file to overlay with your active diagram"
@@ -49,6 +53,10 @@ extension StudioViewModel {
     }
 
     public func startCompareWithFile(_ url: URL) {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+            return
+        }
         let standardized = url.standardizedFileURL
         let canonical = WorkspaceScanner.canonicalPath(for: standardized)
 
@@ -92,6 +100,10 @@ extension StudioViewModel {
     }
 
     public func startCompareWithSavedOnDisk() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+            return
+        }
         let diskContent: String
         let label: String
         if let url = currentFileURL {
@@ -130,6 +142,10 @@ extension StudioViewModel {
     }
 
     public func openCompareSnapshotSheet() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+            return
+        }
         isCompareSnapshotSheetPresented = true
     }
 
@@ -154,6 +170,10 @@ extension StudioViewModel {
     }
 
     public func captureSnapshotAndCompare() {
+        guard documentMode.isDiagramFormat else {
+            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+            return
+        }
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"
         let stamp = fmt.string(from: Date())
@@ -522,6 +542,8 @@ extension StudioViewModel {
             var types = exts.compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
+        case .markdown, .swagger:
+            return [.plainText]
         }
     }
 }

@@ -522,7 +522,8 @@ public enum TopographCLI {
             )
 
             let mode = BPMNSupport.detectMode(for: loaded.documentURL, content: loaded.source)
-            if mode == .bpmn {
+            switch mode {
+            case .bpmn:
                 await service.shutdown()
                 if let err = BPMNXMLValidator.validate(loaded.source) {
                     throw PlantUMLServiceError.syntaxError(err)
@@ -540,6 +541,41 @@ public enum TopographCLI {
                     print("Valid BPMN 2.0 XML document")
                 }
                 return 0
+            case .swagger:
+                await service.shutdown()
+                if let err = SwaggerValidator.validate(loaded.source) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "valid": true,
+                        "mode": "swagger",
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ])
+                } else {
+                    print("Valid Swagger / OpenAPI specification")
+                }
+                return 0
+            case .markdown:
+                await service.shutdown()
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "valid": true,
+                        "mode": "markdown",
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ])
+                } else {
+                    print("Valid Markdown document")
+                }
+                return 0
+            case .plantUML:
+                break
             }
 
             let result = try await service.renderSVG(source: loaded.source, documentURL: loaded.documentURL)

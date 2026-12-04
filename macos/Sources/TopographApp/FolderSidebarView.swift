@@ -959,6 +959,10 @@ private struct FileTreeRowView: View {
             return "point.3.connected.trianglepath.dotted"
         case .bpmn:
             return "rectangle.connected.to.line.below"
+        case .markdown:
+            return "doc.richtext"
+        case .swagger:
+            return "curlybraces.square"
         case .textDocument:
             return "doc.plaintext"
         case .other:
@@ -974,6 +978,10 @@ private struct FileTreeRowView: View {
             return theme.accent
         case .bpmn:
             return theme.isBlueprint ? theme.accentAmber : .teal
+        case .markdown:
+            return theme.isBlueprint ? Color.indigo : Color.purple
+        case .swagger:
+            return theme.isBlueprint ? Color.mint : Color.green
         case .textDocument:
             return theme.secondaryText
         case .other:
@@ -1036,9 +1044,9 @@ private struct OpenEditorSidebarRow: View {
             .buttonStyle(.plain)
             .help(item.isDirty ? "Unsaved changes — click to close" : "Close editor")
 
-            Image(systemName: item.documentMode == .bpmn ? "rectangle.connected.to.line.below" : "doc.plaintext")
+            Image(systemName: openEditorIconName(for: item.documentMode))
                 .font(.system(size: 11))
-                .foregroundStyle(item.documentMode == .bpmn ? (theme.isBlueprint ? theme.accentAmber : .teal) : theme.accent)
+                .foregroundStyle(openEditorIconColor(for: item.documentMode))
 
             Text(item.title)
                 .font(.system(size: 11.5, weight: item.isActive ? .semibold : .regular))
@@ -1112,6 +1120,24 @@ private struct OpenEditorSidebarRow: View {
             Button("Close All") {
                 onCloseAll()
             }
+        }
+    }
+
+    private func openEditorIconName(for mode: DiagramDocumentMode) -> String {
+        switch mode {
+        case .bpmn: return "rectangle.connected.to.line.below"
+        case .markdown: return "doc.richtext"
+        case .swagger: return "curlybraces.square"
+        case .plantUML: return "doc.plaintext"
+        }
+    }
+
+    private func openEditorIconColor(for mode: DiagramDocumentMode) -> Color {
+        switch mode {
+        case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
+        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
+        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+        case .plantUML: return theme.accent
         }
     }
 }
