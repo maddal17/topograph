@@ -14,7 +14,7 @@
                        FontSize="11.5"
                        HorizontalAlignment="Center"
                        Foreground="{DynamicResource SecondaryTextBrush}" />
-            <TextBlock Text="Open a Git-tracked folder to view working-tree changes, commit history, and visual overlay diffs."
+            <TextBlock Text="Open a Git-tracked folder to view working-tree changes, commit &amp; push updates, and compare visual diffs."
                        TextWrapping="Wrap"
                        TextAlignment="Center"
                        FontSize="11.5"
@@ -34,55 +34,177 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Git Branch & Controls Header -->
+            <!-- Git Branch Selector & Remote Controls Header -->
             <DockPanel Grid.Row="0" Margin="8,6">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="FetchButton"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="5,2"
+                            Click="OnFetchClick"
+                            ToolTip="Fetch from remote (git fetch --prune)">
+                        <TextBlock Text="⇣" FontSize="11.5" FontWeight="Bold" />
+                    </Button>
+                    <Button x:Name="PullButton"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="5,2"
+                            Click="OnPullClick"
+                            ToolTip="Pull from remote">
+                        <TextBlock x:Name="PullButtonLabel" Text="↓" FontSize="11.5" FontWeight="Bold" />
+                    </Button>
+                    <Button x:Name="PushButton"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="5,2"
+                            Click="OnPushClick"
+                            ToolTip="Push to remote">
+                        <TextBlock x:Name="PushButtonLabel" Text="↑" FontSize="11.5" FontWeight="Bold" />
+                    </Button>
                     <ToggleButton x:Name="GitDiagFilterToggle"
                                   Padding="6,2"
-                                  Margin="4,0,4,0"
+                                  Margin="3,0,2,0"
                                   Click="OnGitDiagFilterClick"
                                   ToolTip="Show only PlantUML &amp; BPMN diagram files">
                         <TextBlock Text="DIAG" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" FontWeight="Bold" />
                     </ToggleButton>
                     <Button x:Name="RefreshGitButton"
                             Style="{StaticResource FlatIconButtonStyle}"
-                            Padding="6,2"
+                            Padding="5,2"
                             Click="OnRefreshGitClick"
-                            ToolTip="Refresh Git changes and commits">
+                            ToolTip="Refresh Git status and commits">
                         <TextBlock Text="↻" FontSize="12" FontWeight="Bold" />
                     </Button>
                 </StackPanel>
 
-                <Border Background="{DynamicResource ControlBgBrush}"
-                        BorderBrush="{DynamicResource HairlineBrush}"
-                        BorderThickness="1"
-                        CornerRadius="4"
-                        Padding="6,2"
-                        VerticalAlignment="Center">
+                <Button x:Name="BranchButton"
+                        Style="{StaticResource BlueprintButtonStyle}"
+                        Padding="7,2"
+                        HorizontalAlignment="Left"
+                        Click="OnBranchButtonClick"
+                        ToolTip="Switch branch or create a new branch">
                     <TextBlock x:Name="BranchBadgeText"
                                FontFamily="Cascadia Mono, Consolas"
                                FontWeight="SemiBold"
-                               FontSize="11"
+                               FontSize="10.5"
                                Foreground="{DynamicResource AccentBrush}"
                                TextTrimming="CharacterEllipsis" />
-                </Border>
+                </Button>
             </DockPanel>
 
             <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
 
-            <!-- Changes + Commits Scroll Content -->
+            <!-- Composer + Changes + Commits Scroll Content -->
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Margin="0,4,0,12">
+                <StackPanel Margin="0,6,0,12">
+                    <!-- Running Status Banner -->
+                    <Border x:Name="GitRunningBanner"
+                            Visibility="Collapsed"
+                            Background="{DynamicResource AccentTintBrush}"
+                            Margin="8,0,8,6"
+                            Padding="8,5"
+                            CornerRadius="4">
+                        <TextBlock x:Name="GitRunningText"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="10.5"
+                                   Foreground="{DynamicResource AccentBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Border>
+
+                    <!-- Error Banner -->
+                    <Border x:Name="GitErrorBanner"
+                            Visibility="Collapsed"
+                            Background="#28F87171"
+                            BorderBrush="{DynamicResource AccentDangerBrush}"
+                            BorderThickness="1"
+                            Margin="8,0,8,6"
+                            Padding="8,5"
+                            CornerRadius="4">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right"
+                                    Style="{StaticResource FlatIconButtonStyle}"
+                                    Padding="4,0"
+                                    Content="✕"
+                                    FontSize="10"
+                                    Click="OnDismissGitErrorClick" />
+                            <TextBlock x:Name="GitErrorText"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource AccentDangerBrush}"
+                                       TextWrapping="Wrap" />
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Commit Composer -->
+                    <StackPanel Margin="8,0,8,8">
+                        <TextBox x:Name="CommitMessageBox"
+                                 Style="{StaticResource BlueprintTextBoxStyle}"
+                                 FontSize="11.5"
+                                 AcceptsReturn="False"
+                                 TextChanged="OnCommitMessageChanged"
+                                 KeyDown="OnCommitMessageKeyDown"
+                                 ToolTip="Commit message (press Enter or Ctrl+Enter to commit)" />
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="CommitButton"
+                                    Grid.Column="0"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Padding="6,4"
+                                    Content="✓ Commit"
+                                    Click="OnCommitClick" />
+                            <Button x:Name="CommitAndPushButton"
+                                    Grid.Column="2"
+                                    Style="{StaticResource BlueprintButtonStyle}"
+                                    Padding="6,4"
+                                    Content="↑ Commit &amp; Push"
+                                    Click="OnCommitAndPushClick" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{DynamicResource HairlineBrush}" Margin="0,2,0,4" />
+
+                    <!-- Staged Changes Section -->
+                    <StackPanel x:Name="StagedSectionPanel" Visibility="Collapsed">
+                        <DockPanel Margin="8,4">
+                            <Button Style="{StaticResource FlatIconButtonStyle}"
+                                    DockPanel.Dock="Right"
+                                    Padding="5,1"
+                                    Content="− All"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    FontSize="9.5"
+                                    ToolTip="Unstage all staged changes"
+                                    Click="OnUnstageAllClick" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="STAGED" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource AccentNominalBrush}" />
+                                <Border Background="{DynamicResource ControlBgBrush}" CornerRadius="8" Padding="5,0" Margin="6,0,0,0">
+                                    <TextBlock x:Name="StagedCountText" Text="0" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="9.5" Foreground="{DynamicResource AccentNominalBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </DockPanel>
+                        <StackPanel x:Name="StagedHostPanel" Margin="4,0,4,6" />
+                        <Border Height="1" Background="{DynamicResource HairlineBrush}" Margin="0,2,0,4" />
+                    </StackPanel>
+
                     <!-- Working Tree Changes Section -->
                     <DockPanel Margin="8,4">
-                        <Button x:Name="CompareActiveHeadButton"
-                                DockPanel.Dock="Right"
-                                Style="{StaticResource BlueprintButtonStyle}"
-                                Padding="6,1"
-                                Click="OnCompareActiveHeadClick"
-                                ToolTip="Compare Active Diagram vs. Git HEAD (Ctrl+Alt+D)">
-                            <TextBlock Text="HEAD diff" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" />
-                        </Button>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="StageAllButton"
+                                    Style="{StaticResource FlatIconButtonStyle}"
+                                    Padding="5,1"
+                                    Margin="0,0,4,0"
+                                    Content="+ All"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    FontSize="9.5"
+                                    ToolTip="Stage all changes (git add -A)"
+                                    Click="OnStageAllClick" />
+                            <Button x:Name="CompareActiveHeadButton"
+                                    Style="{StaticResource BlueprintButtonStyle}"
+                                    Padding="6,1"
+                                    Click="OnCompareActiveHeadClick"
+                                    ToolTip="Compare Active Diagram vs. Git HEAD (Ctrl+Alt+D)">
+                                <TextBlock Text="HEAD diff" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" />
+                            </Button>
+                        </StackPanel>
                         <Button Style="{StaticResource FlatIconButtonStyle}"
                                 Padding="2,1"
                                 HorizontalAlignment="Left"

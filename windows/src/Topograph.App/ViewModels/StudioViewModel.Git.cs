@@ -26,6 +26,10 @@ public sealed partial class StudioViewModel
     private GitHistoryScope _gitHistoryScope = GitHistoryScope.File;
     private bool _isLoadingActiveFileCommits;
     private bool _gitShowDiagramsOnly = true;
+    private string _gitCommitMessage = string.Empty;
+    private bool _isRunningGitAction;
+    private string? _gitActionStatusText;
+    private string? _gitLastErrorMessage;
 
     private readonly HashSet<string> _expandedGitCommitHashes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<GitCommitFileChange>> _gitCommitFilesCache = new(StringComparer.Ordinal);
@@ -84,7 +88,42 @@ public sealed partial class StudioViewModel
     }
 
     public bool CanCompareActiveWithGitHead =>
-        _gitSnapshot.IsGitRepo && _currentFilePath is not null && GitRelativePathForActiveFile is not null;
+        _hasActiveDocument && _documentMode.IsDiagramFormat() && _gitSnapshot.IsGitRepo && _currentFilePath is not null && GitRelativePathForActiveFile is not null;
+
+    public string GitCommitMessage
+    {
+        get => _gitCommitMessage;
+        set
+        {
+            if (SetProperty(ref _gitCommitMessage, value))
+            {
+                OnPropertyChanged(nameof(CanGitCommit));
+                GitStateChanged?.Invoke();
+            }
+        }
+    }
+
+    public bool IsRunningGitAction => _isRunningGitAction;
+    public string? GitActionStatusText => _gitActionStatusText;
+    public string? GitLastErrorMessage => _gitLastErrorMessage;
+
+    public IReadOnlyList<GitChangedFile> StagedGitChanges =>
+        VisibleGitChanges.Where(c => c.StagedStatus is not null).ToList();
+
+    public IReadOnlyList<GitChangedFile> UnstagedGitChanges =>
+        VisibleGitChanges.Where(c => c.UnstagedStatus is not null || c.StagedStatus is null).ToList();
+
+    public bool CanGitCommit =>
+        _gitSnapshot.IsGitRepo
+        && !_isRunningGitAction
+        && !string.IsNullOrWhiteSpace(_gitCommitMessage)
+        && (GitWorkingChangesCount > 0 || HasAnyUnsavedChanges);
+
+    public bool CanGitPush =>
+        _gitSnapshot.IsGitRepo
+        && !_isRunningGitAction
+        && !_gitSnapshot.IsDetachedHead
+        && _gitSnapshot.HasRemote;
 
     public IReadOnlyList<GitChangedFile> EffectiveGitChanges
     {
@@ -210,6 +249,10 @@ public sealed partial class StudioViewModel
         _expandedGitCommitHashes.Clear();
         _gitCommitFilesCache.Clear();
         _loadingGitCommitHashes.Clear();
+        _gitCommitMessage = string.Empty;
+        _isRunningGitAction = false;
+        _gitActionStatusText = null;
+        _gitLastErrorMessage = null;
         if (_sidebarTab == SidebarTab.Git) _sidebarTab = SidebarTab.Files;
         NotifyGitProperties();
     }
@@ -600,6 +643,271 @@ public sealed partial class StudioViewModel
         });
     }
 
+    // MARK: - Git Write, Branch & Remote Actions
+
+    public void DismissGitError()
+    {
+        _gitLastErrorMessage = null;
+        OnPropertyChanged(nameof(GitLastErrorMessage));
+        GitStateChanged?.Invoke();
+    }
+
+    public void GitStageFile(GitChangedFile change)
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        if (!SaveDirtyBufferIfNeeded(change)) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        var relPath = change.RelativePath;
+        PerformGitAction(
+            $"Staging {change.FileName}\u2026",
+            $"Staged {change.FileName}",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.StageFiles([relPath], repoRoot));
+    }
+
+    public void GitUnstageFile(GitChangedFile change)
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        var relPath = change.RelativePath;
+        PerformGitAction(
+            $"Unstaging {change.FileName}\u2026",
+            $"Unstaged {change.FileName}",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.UnstageFiles([relPath], repoRoot));
+    }
+
+    public void GitStageAll()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        if (HasAnyUnsavedChanges && !SaveAllDocuments()) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            "Staging all changes\u2026",
+            "Staged all changes",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.StageAll(repoRoot));
+    }
+
+    public void GitUnstageAll()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            "Unstaging all changes\u2026",
+            "Unstaged all changes",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.UnstageAll(repoRoot));
+    }
+
+    public void GitDiscardFile(GitChangedFile change)
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        bool isDeleteUntracked = change.EffectiveStatus == GitChangeStatus.Untracked && !change.IsStaged;
+        var title = isDeleteUntracked
+            ? $"Delete untracked file \"{change.FileName}\"?"
+            : $"Discard changes in \"{change.FileName}\"?";
+        var msg = isDeleteUntracked
+            ? "This untracked file will be permanently removed from disk."
+            : $"All uncommitted changes to {change.RelativePath} will be lost.";
+
+        if (ConfirmActionRequested is not null && !ConfirmActionRequested.Invoke(title, msg)) return;
+
+        ClearUnsavedBufferForDiscard(change.CanonicalPath);
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            $"Discarding {change.FileName}\u2026",
+            $"Discarded {change.FileName}",
+            reloadWorkspaceAndBuffer: true,
+            () => GitService.DiscardFileChanges(change, repoRoot));
+    }
+
+    public void GitCommit(bool andPush = false)
+    {
+        var trimmed = (_gitCommitMessage ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            _gitLastErrorMessage = "Enter a commit message before committing.";
+            OnPropertyChanged(nameof(GitLastErrorMessage));
+            ShowTransientStatus("Enter a commit message", isWarning: true);
+            GitStateChanged?.Invoke();
+            return;
+        }
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        if (HasAnyUnsavedChanges && !SaveAllDocuments()) return;
+
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            andPush ? "Committing & pushing\u2026" : "Committing changes\u2026",
+            andPush ? "Committed changes" : $"Committed: {trimmed}",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.Commit(trimmed, stageAllIfNoneStaged: true, repoRoot),
+            onSuccess: _ =>
+            {
+                GitCommitMessage = string.Empty;
+                if (andPush)
+                {
+                    GitPush();
+                }
+            });
+    }
+
+    public void GitPush()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        var branch = _gitSnapshot.IsDetachedHead ? null : _gitSnapshot.BranchName;
+        PerformGitAction(
+            "Pushing to remote\u2026",
+            "Pushed to remote",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.Push(repoRoot, branch, setUpstreamIfNeeded: true));
+    }
+
+    public void GitPull()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        if (HasAnyUnsavedChanges && !ConfirmDiscardIfDirty()) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            "Pulling from remote\u2026",
+            "Pulled latest changes",
+            reloadWorkspaceAndBuffer: true,
+            () => GitService.Pull(repoRoot));
+    }
+
+    public void GitFetch()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            "Fetching from remote\u2026",
+            "Fetched remote updates",
+            reloadWorkspaceAndBuffer: false,
+            () => GitService.Fetch(repoRoot));
+    }
+
+    public void GitSwitchBranch(string branchName)
+    {
+        if (branchName == _gitSnapshot.BranchName || !_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction)
+            return;
+        if (HasAnyUnsavedChanges && !ConfirmDiscardIfDirty()) return;
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            $"Switching to {branchName}\u2026",
+            $"Switched to branch {branchName}",
+            reloadWorkspaceAndBuffer: true,
+            () => GitService.CheckoutBranch(branchName, createNew: false, repoRoot));
+    }
+
+    public void PromptGitNewBranch()
+    {
+        if (!_gitSnapshot.IsGitRepo || _gitSnapshot.RepoRootPath is null || _isRunningGitAction) return;
+        if (HasAnyUnsavedChanges && !ConfirmDiscardIfDirty()) return;
+        var entered = PromptTextRequested?.Invoke("Create New Git Branch", $"Enter a name for the new branch checked out from {_gitSnapshot.BranchName}:");
+        if (entered is null) return;
+        var branchName = entered.Trim();
+        if (branchName.Length == 0)
+        {
+            ShowTransientStatus("Branch name cannot be empty", isWarning: true);
+            return;
+        }
+        var repoRoot = _gitSnapshot.RepoRootPath;
+        PerformGitAction(
+            $"Creating branch {branchName}\u2026",
+            $"Switched to new branch {branchName}",
+            reloadWorkspaceAndBuffer: true,
+            () => GitService.CheckoutBranch(branchName, createNew: true, repoRoot));
+    }
+
+    private void PerformGitAction(
+        string statusText,
+        string successStatus,
+        bool reloadWorkspaceAndBuffer,
+        Func<GitCommandResult> operation,
+        Action<GitCommandResult>? onSuccess = null)
+    {
+        _gitLastErrorMessage = null;
+        _gitActionStatusText = statusText;
+        _isRunningGitAction = true;
+        NotifyGitProperties();
+
+        _ = Task.Run(() =>
+        {
+            var result = operation();
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                _isRunningGitAction = false;
+                _gitActionStatusText = null;
+                if (result.Succeeded)
+                {
+                    ShowTransientStatus(successStatus);
+                    if (reloadWorkspaceAndBuffer)
+                    {
+                        RefreshWorkspaceTree(silent: true);
+                        ReloadActiveFileFromDiskIfClean();
+                    }
+                    RefreshGitStatus();
+                    onSuccess?.Invoke(result);
+                }
+                else
+                {
+                    _gitLastErrorMessage = result.DisplayMessage;
+                    ShowTransientStatus("Git command failed", isWarning: true);
+                    RefreshGitStatus();
+                }
+            });
+        });
+    }
+
+    private bool SaveDirtyBufferIfNeeded(GitChangedFile change)
+    {
+        if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == change.CanonicalPath)
+        {
+            return _isDirty ? SaveDocument() : true;
+        }
+        if (_unsavedBuffers.TryGetValue(change.CanonicalPath, out var buf))
+        {
+            try
+            {
+                File.WriteAllText(buf.FilePath, buf.Content, Encoding.UTF8);
+                _unsavedBuffers.Remove(change.CanonicalPath);
+                OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+                OnPropertyChanged(nameof(UnsavedBufferCount));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ErrorAlertRequested?.Invoke("Save Failed", ex.Message);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void ClearUnsavedBufferForDiscard(string canonicalPath)
+    {
+        _unsavedBuffers.Remove(canonicalPath);
+        if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == canonicalPath)
+        {
+            _isDirty = false;
+            OnPropertyChanged(nameof(IsDirty));
+        }
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(UnsavedBufferCount));
+    }
+
+    private void ReloadActiveFileFromDiskIfClean()
+    {
+        if (_currentFilePath is null || _isDirty || !File.Exists(_currentFilePath)) return;
+        try
+        {
+            var text = File.ReadAllText(_currentFilePath, Encoding.UTF8);
+            LoadFreshContent(text, _currentFilePath, text, dirty: false);
+        }
+        catch { }
+    }
+
     private void NotifyGitProperties()
     {
         OnPropertyChanged(nameof(GitSnapshot));
@@ -607,6 +915,11 @@ public sealed partial class StudioViewModel
         OnPropertyChanged(nameof(IsLoadingGit));
         OnPropertyChanged(nameof(GitWorkingChangesCount));
         OnPropertyChanged(nameof(CanCompareActiveWithGitHead));
+        OnPropertyChanged(nameof(IsRunningGitAction));
+        OnPropertyChanged(nameof(GitActionStatusText));
+        OnPropertyChanged(nameof(GitLastErrorMessage));
+        OnPropertyChanged(nameof(CanGitCommit));
+        OnPropertyChanged(nameof(CanGitPush));
         OnPropertyChanged(nameof(SidebarTab));
         GitStateChanged?.Invoke();
     }

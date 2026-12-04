@@ -35,7 +35,10 @@ public partial class InspectorPanelControl : UserControl
                 or nameof(StudioViewModel.CompareShowModified)
                 or nameof(StudioViewModel.CompareShowMoved)
                 or nameof(StudioViewModel.SelectedDiffItemId)
-                or nameof(StudioViewModel.CompareLayoutDriftPx))
+                or nameof(StudioViewModel.CompareLayoutDriftPx)
+                or nameof(StudioViewModel.MarkdownWordCount)
+                or nameof(StudioViewModel.SwaggerEndpointCount)
+                or nameof(StudioViewModel.SwaggerSpecTitle))
             {
                 RefreshUI();
             }
@@ -50,11 +53,29 @@ public partial class InspectorPanelControl : UserControl
         {
             PlantUmlInspectorGrid.Visibility = Visibility.Collapsed;
             BpmnInspectorGrid.Visibility = Visibility.Collapsed;
+            WebDocInspectorGrid.Visibility = Visibility.Collapsed;
             CompareInspectorGrid.Visibility = Visibility.Visible;
             BuildCompareInspector();
             return;
         }
         CompareInspectorGrid.Visibility = Visibility.Collapsed;
+        if (_vm.DocumentMode is DiagramDocumentMode.Markdown or DiagramDocumentMode.Swagger)
+        {
+            PlantUmlInspectorGrid.Visibility = Visibility.Collapsed;
+            BpmnInspectorGrid.Visibility = Visibility.Collapsed;
+            WebDocInspectorGrid.Visibility = Visibility.Visible;
+            bool isSwagger = _vm.DocumentMode == DiagramDocumentMode.Swagger;
+            WebDocHeaderTitle.Text = isSwagger ? "SWAGGER // OPENAPI" : "MARKDOWN // READER";
+            WebDocFormatText.Text = isSwagger ? "OpenAPI Spec" : "GitHub Markdown";
+            WebDocSpecRow.Visibility = (isSwagger && !string.IsNullOrEmpty(_vm.SwaggerSpecTitle)) ? Visibility.Visible : Visibility.Collapsed;
+            WebDocSpecTitleText.Text = _vm.SwaggerSpecTitle ?? string.Empty;
+            WebDocMetricLabel.Text = isSwagger ? "Endpoints" : "Words";
+            WebDocMetricValue.Text = (isSwagger ? _vm.SwaggerEndpointCount : _vm.MarkdownWordCount).ToString();
+            WebDocZoomText.Text = $"{_vm.ZoomPercent}%";
+            return;
+        }
+
+        WebDocInspectorGrid.Visibility = Visibility.Collapsed;
         bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
         PlantUmlInspectorGrid.Visibility = isBpmn ? Visibility.Collapsed : Visibility.Visible;
         BpmnInspectorGrid.Visibility = isBpmn ? Visibility.Visible : Visibility.Collapsed;
@@ -693,4 +714,6 @@ public partial class InspectorPanelControl : UserControl
     }
 
     private void OnExportJpegClick(object sender, RoutedEventArgs e) => _vm?.OpenExportJpegSheet();
+    private void OnToggleSourceEditorClick(object sender, RoutedEventArgs e) => _vm?.ToggleTextPane();
+    private void OnReloadWebDocClick(object sender, RoutedEventArgs e) => _vm?.ReloadDiagramPreview();
 }

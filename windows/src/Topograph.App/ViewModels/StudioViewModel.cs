@@ -31,6 +31,16 @@ public sealed record NavigationHistoryEntry(
     string? SourceElementId = null,
     string? CalledElement = null);
 
+public sealed record OpenEditorItem(
+    string Id,
+    string? FilePath,
+    string Title,
+    string? SubtitlePath,
+    DiagramDocumentMode DocumentMode,
+    bool IsDirty,
+    bool IsActive,
+    bool IsPreview);
+
 public sealed record CallActivityNavigationError(
     string CalledElement,
     string? SourceElementId,
@@ -64,16 +74,28 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private bool _isSyncingFromBpmnCanvas;
     private bool _bpmnSessionTextVisible;
     private bool _bpmnSessionInspectorVisible;
+    private bool _markdownSessionTextVisible;
+    private bool _markdownSessionInspectorVisible;
+    private bool _swaggerSessionTextVisible;
+    private bool _swaggerSessionInspectorVisible;
     private bool _plantUmlSessionTextVisible = true;
-    private bool _plantUmlSessionInspectorVisible = true;
+    private bool _plantUmlSessionInspectorVisible;
+    private int _diagramZoomPercent = 100;
+    private int _webDocZoomPercent = 100;
     private string? _currentSavedBaseline;
     private Guid _untitledSessionId = Guid.NewGuid();
     private CancellationTokenSource? _renderCts;
     private CancellationTokenSource? _bpmnImportCts;
+    private CancellationTokenSource? _webPreviewCts;
     private CancellationTokenSource? _statusClearCts;
     private CancellationTokenSource? _watchRefreshCts;
     private FileSystemWatcher? _folderWatcher;
     private IBpmnCanvasBridge? _bpmnBridge;
+
+    private bool _hasActiveDocument;
+    private bool _isDiagramFullScreen;
+    private readonly List<string> _openEditorPaths = [];
+    private string? _previewEditorCanonicalPath;
 
     private string _sourceCode = string.Empty;
     private DiagramParameters _params = new();
@@ -82,6 +104,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private DiagramDocumentMode _documentMode = DiagramDocumentMode.PlantUML;
     private string _bpmnCanvasXml = string.Empty;
     private ulong _bpmnImportRevision;
+    private ulong _webPreviewRevision;
+    private int _swaggerEndpointCount;
+    private string? _swaggerSpecTitle;
+    private int _markdownWordCount;
     private bool _isBpmnSimulationActive;
     private Guid _bpmnSimulationToggleNonce = Guid.NewGuid();
     private Guid _bpmnSimulationResetNonce = Guid.NewGuid();
@@ -106,7 +132,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private bool _isSidebarVisible = true;
     private bool _isTextVisible = true;
     private bool _isDiagramVisible = true;
-    private bool _isInspectorVisible = true;
+    private bool _isInspectorVisible;
 
     private string? _workspaceFolderPath;
     private WorkspaceScanResult? _workspaceScanResult;
@@ -137,7 +163,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public event Action<StudioAppearanceTheme>? ThemeChanged;
     public event Action<string, string>? ErrorAlertRequested;
     public event Func<string, string, bool?>? SaveBeforeDiscardRequested;
+    public event Func<string, string, bool>? ConfirmActionRequested;
     public event Func<string, string, string?>? PromptTextRequested;
+    public event Action? OpenEditorsChanged;
 
     public StudioViewModel()
     {
@@ -155,9 +183,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         ReloadTemplates();
         var first = Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
         _suggestedUntitledStem = first.Kind.SuggestedFileStem();
-        _sourceCode = first.Code;
-        _currentSavedBaseline = first.Code;
-        _params = DiagramParamsSyncEngine.Parse(first.Code);
+        _hasActiveDocument = false;
+        _sourceCode = string.Empty;
+        _currentSavedBaseline = null;
+        _params = new DiagramParameters();
 
         RebuildBreadcrumbs();
 
@@ -167,12 +196,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             {
                 _expandedFolderPaths.Add(p);
             }
-            OpenFolder(settings.LastWorkspaceFolderPath, autoSelectFirstDiagramIfCleanUntitled: true, preserveExpanded: true);
+            OpenFolder(settings.LastWorkspaceFolderPath, autoSelectFirstDiagramIfCleanUntitled: false, preserveExpanded: true);
         }
-
-        ScheduleRender(15);
     }
 
+    public bool HasActiveDocument => _hasActiveDocument;
+    public bool IsDiagramFullScreen => _isDiagramFullScreen;
     public string SourceCode => _sourceCode;
     public DiagramParameters Params => _params;
     public string? CurrentFilePath => _currentFilePath;
@@ -180,6 +209,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public DiagramDocumentMode DocumentMode => _documentMode;
     public string BpmnCanvasXml => _bpmnCanvasXml;
     public ulong BpmnImportRevision => _bpmnImportRevision;
+    public ulong WebPreviewRevision => _webPreviewRevision;
+    public int SwaggerEndpointCount => _swaggerEndpointCount;
+    public string? SwaggerSpecTitle => _swaggerSpecTitle;
+    public int MarkdownWordCount => _markdownWordCount;
     public bool IsBpmnSimulationActive => _isBpmnSimulationActive;
     public Guid BpmnSimulationToggleNonce => _bpmnSimulationToggleNonce;
     public Guid BpmnSimulationResetNonce => _bpmnSimulationResetNonce;
@@ -266,11 +299,22 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     }
     public bool HasAnyUnsavedChanges => _isDirty || _unsavedBuffers.Count > 0;
     public int UnsavedBufferCount => _unsavedBuffers.Count;
-    public string DefaultUntitledFilename => _documentMode == DiagramDocumentMode.Bpmn ? "Untitled.bpmn" : "Untitled.puml";
+    public string DefaultUntitledFilename => _documentMode switch
+    {
+        DiagramDocumentMode.Bpmn => "Untitled.bpmn",
+        DiagramDocumentMode.Markdown => "Untitled.md",
+        DiagramDocumentMode.Swagger => "Untitled.swagger.json",
+        _ => "Untitled.puml"
+    };
     public string WindowTitle
     {
         get
         {
+            if (!_hasActiveDocument)
+            {
+                var folder = _workspaceFolderPath is not null ? $" \u2014 {Path.GetFileName(_workspaceFolderPath)}" : string.Empty;
+                return $"Topograph{folder}";
+            }
             var filename = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : DefaultUntitledFilename;
             var dirtyMarker = _isDirty ? " \u2014 Edited" : string.Empty;
             var ws = _workspaceFolderPath is not null ? $" \u2022 {Path.GetFileName(_workspaceFolderPath)}" : string.Empty;
@@ -280,13 +324,23 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public string DocumentBaseName => _currentFilePath is not null
         ? Path.GetFileNameWithoutExtension(_currentFilePath)
         : _suggestedUntitledStem;
-    public string ActiveDocumentIdentity => _currentFilePath is not null
-        ? WorkspaceScanner.CanonicalPath(_currentFilePath)
-        : $"untitled-{_untitledSessionId}";
+    public string ActiveDocumentIdentity => !_hasActiveDocument
+        ? "welcome-start"
+        : (_currentFilePath is not null ? WorkspaceScanner.CanonicalPath(_currentFilePath) : $"untitled-{_untitledSessionId}");
     public int LineCount => Math.Max(1, _sourceCode.Split('\n').Length);
-    public string TelemetryBufferPath => _currentFilePath is not null
-        ? RelativeWorkspacePath(_currentFilePath)
-        : $"BUFFER:{DefaultUntitledFilename.ToUpperInvariant()}";
+    public string TelemetryBufferPath
+    {
+        get
+        {
+            if (!_hasActiveDocument)
+            {
+                return _workspaceFolderPath is not null ? Path.GetFileName(_workspaceFolderPath) : "NO FOLDER OPEN";
+            }
+            return _currentFilePath is not null
+                ? RelativeWorkspacePath(_currentFilePath)
+                : $"BUFFER:{DefaultUntitledFilename.ToUpperInvariant()}";
+        }
+    }
 
     public IEnumerable<DiagramTemplate> BuiltInTemplates => Templates.Where(t => t.IsBuiltIn);
     public IEnumerable<DiagramTemplate> CustomTemplates => Templates.Where(t => !t.IsBuiltIn);
@@ -332,11 +386,98 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             ScheduleBpmnImportFromEditor(220);
         }
+        else if (_documentMode is DiagramDocumentMode.Markdown or DiagramDocumentMode.Swagger)
+        {
+            ScheduleWebPreviewRefresh(220);
+        }
         else
         {
             ScheduleRender(120);
         }
         SyncActiveDocumentIntoCompareIfNeeded();
+    }
+
+    public void HandleMarkdownRendered(int durationMs, int wordCount)
+    {
+        if (_documentMode != DiagramDocumentMode.Markdown) return;
+        _isRendering = false;
+        _syntaxError = null;
+        _engineErrorMessage = null;
+        _renderDurationMs = Math.Max(1, durationMs);
+        _markdownWordCount = Math.Max(0, wordCount);
+        OnPropertyChanged(nameof(IsRendering));
+        OnPropertyChanged(nameof(SyntaxError));
+        OnPropertyChanged(nameof(EngineErrorMessage));
+        OnPropertyChanged(nameof(RenderDurationMs));
+        OnPropertyChanged(nameof(MarkdownWordCount));
+    }
+
+    public void HandleSwaggerRendered(int durationMs, int endpointCount, string? title)
+    {
+        if (_documentMode != DiagramDocumentMode.Swagger) return;
+        _isRendering = false;
+        _syntaxError = null;
+        _engineErrorMessage = null;
+        _renderDurationMs = Math.Max(1, durationMs);
+        _swaggerEndpointCount = Math.Max(0, endpointCount);
+        _swaggerSpecTitle = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+        OnPropertyChanged(nameof(IsRendering));
+        OnPropertyChanged(nameof(SyntaxError));
+        OnPropertyChanged(nameof(EngineErrorMessage));
+        OnPropertyChanged(nameof(RenderDurationMs));
+        OnPropertyChanged(nameof(SwaggerEndpointCount));
+        OnPropertyChanged(nameof(SwaggerSpecTitle));
+    }
+
+    public void HandleSwaggerError(int line, string message)
+    {
+        if (_documentMode != DiagramDocumentMode.Swagger) return;
+        _isRendering = false;
+        _syntaxError = new DiagramSyntaxError(Math.Max(1, line), message);
+        OnPropertyChanged(nameof(IsRendering));
+        OnPropertyChanged(nameof(SyntaxError));
+    }
+
+    private void ScheduleWebPreviewRefresh(int debounceMs)
+    {
+        if (_documentMode is not (DiagramDocumentMode.Markdown or DiagramDocumentMode.Swagger)) return;
+        _webPreviewCts?.Cancel();
+        _webPreviewCts = new CancellationTokenSource();
+        var token = _webPreviewCts.Token;
+        var mode = _documentMode;
+        var sourceSnapshot = _sourceCode;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (debounceMs > 0) await Task.Delay(debounceMs, token);
+                DiagramSyntaxError? swaggerErr = mode == DiagramDocumentMode.Swagger
+                    ? SwaggerValidator.Validate(sourceSnapshot)
+                    : null;
+                if (token.IsCancellationRequested) return;
+
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (swaggerErr is not null)
+                    {
+                        _isRendering = false;
+                        _syntaxError = swaggerErr;
+                        OnPropertyChanged(nameof(IsRendering));
+                        OnPropertyChanged(nameof(SyntaxError));
+                    }
+                    else
+                    {
+                        _syntaxError = null;
+                        _webPreviewRevision++;
+                        OnPropertyChanged(nameof(SyntaxError));
+                        OnPropertyChanged(nameof(WebPreviewRevision));
+                    }
+                });
+            }
+            catch (OperationCanceledException) { }
+        }, token);
     }
 
     public void UpdateParamsFromInspector(DiagramParameters newParams)
@@ -532,8 +673,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if (!ConfirmDiscardIfDirty()) return;
         var dlg = new OpenFileDialog
         {
-            Title = "Open Diagram File",
-            Filter = "All Supported Diagrams|*.puml;*.plantuml;*.iuml;*.wsd;*.pu;*.bpmn;*.bpmn2;*.xml|PlantUML Diagrams|*.puml;*.plantuml;*.iuml;*.wsd;*.pu|BPMN 2.0 Diagrams|*.bpmn;*.bpmn2;*.xml|All Files|*.*",
+            Title = "Open File",
+            Filter = "All Supported Files|*.puml;*.plantuml;*.iuml;*.wsd;*.pu;*.bpmn;*.bpmn2;*.xml;*.md;*.markdown;*.json;*.yaml;*.yml|PlantUML Diagrams|*.puml;*.plantuml;*.iuml;*.wsd;*.pu|BPMN 2.0 Diagrams|*.bpmn;*.bpmn2;*.xml|Markdown Documents|*.md;*.markdown|Swagger / OpenAPI|*.json;*.yaml;*.yml|All Files|*.*",
             InitialDirectory = _workspaceFolderPath ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
         };
         if (dlg.ShowDialog() == true)
@@ -551,7 +692,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         };
         if (dlg.ShowDialog() == true && !string.IsNullOrEmpty(dlg.FolderName))
         {
-            OpenFolder(dlg.FolderName);
+            OpenFolder(dlg.FolderName, autoSelectFirstDiagramIfCleanUntitled: false);
         }
     }
 
@@ -593,9 +734,13 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public void CloseWorkspaceFolder()
     {
+        if (!ConfirmDiscardIfDirty()) return;
         StopWatchingFolder();
         ClearNavigationHistory();
         ClearGitState();
+        _previewEditorCanonicalPath = null;
+        _openEditorPaths.Clear();
+        ClearToWelcomePage();
         _workspaceFolderPath = null;
         _workspaceScanResult = null;
         _expandedFolderPaths.Clear();
@@ -603,11 +748,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(WorkspaceFolderPath));
         OnPropertyChanged(nameof(WorkspaceScanResult));
         OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(TelemetryBufferPath));
+        OpenEditorsChanged?.Invoke();
         RebuildBreadcrumbs();
         SaveSettings();
+        ShowTransientStatus("Closed workspace folder");
     }
 
-    public void OpenFile(string filePath, bool preserveNavigationHistory = false)
+    public void OpenFile(string filePath, bool preserveNavigationHistory = false, bool asPreview = false)
     {
         if (!File.Exists(filePath)) return;
         if (!preserveNavigationHistory)
@@ -623,19 +771,24 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var fullPath = Path.GetFullPath(filePath);
         var canonical = WorkspaceScanner.CanonicalPath(fullPath);
 
-        if (_currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == canonical)
+        if (_hasActiveDocument && _currentFilePath is not null && WorkspaceScanner.CanonicalPath(_currentFilePath) == canonical)
         {
+            if (!asPreview && _previewEditorCanonicalPath == canonical)
+            {
+                _previewEditorCanonicalPath = null;
+                OpenEditorsChanged?.Invoke();
+            }
             return;
         }
 
-        if (_currentFilePath is not null)
+        if (_hasActiveDocument && _currentFilePath is not null)
         {
             SyncActiveBufferDirtyState();
         }
 
         if (_unsavedBuffers.TryGetValue(canonical, out var buffered))
         {
-            LoadFreshContent(buffered.Content, buffered.FilePath, buffered.SavedBaseline, dirty: true);
+            LoadFreshContent(buffered.Content, buffered.FilePath, buffered.SavedBaseline, dirty: true, asPreview: false);
             EnsureParentsExpanded(fullPath);
             _focusedTreeEntryId = canonical;
             OnPropertyChanged(nameof(FocusedTreeEntryId));
@@ -646,7 +799,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var text = File.ReadAllText(fullPath, Encoding.UTF8);
-            LoadFreshContent(text, fullPath, text, dirty: false);
+            LoadFreshContent(text, fullPath, text, dirty: false, asPreview: asPreview);
             EnsureParentsExpanded(fullPath);
             _focusedTreeEntryId = canonical;
             OnPropertyChanged(nameof(FocusedTreeEntryId));
@@ -659,7 +812,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    public void SelectTreeNode(FileTreeNode node)
+    public void SelectTreeNode(FileTreeNode node, bool asPreview = false)
     {
         _focusedTreeEntryId = node.Id;
         OnPropertyChanged(nameof(FocusedTreeEntryId));
@@ -670,7 +823,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         if (node.IsEditableText)
         {
-            OpenFile(node.FullPath);
+            OpenFile(node.FullPath, asPreview: asPreview);
         }
     }
 
@@ -741,6 +894,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public bool SaveDocument()
     {
+        if (!_hasActiveDocument) return false;
         if (_currentFilePath is null)
         {
             return SaveDocumentAs();
@@ -750,15 +904,39 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public bool SaveDocumentAs()
     {
-        var isBpmn = _documentMode == DiagramDocumentMode.Bpmn;
+        if (!_hasActiveDocument) return false;
+        string title;
+        string filter;
+        string defaultExt;
+        switch (_documentMode)
+        {
+            case DiagramDocumentMode.Bpmn:
+                title = "Save BPMN 2.0 File";
+                filter = "BPMN 2.0 Diagram (*.bpmn)|*.bpmn|BPMN 2 XML (*.bpmn2)|*.bpmn2|XML (*.xml)|*.xml";
+                defaultExt = ".bpmn";
+                break;
+            case DiagramDocumentMode.Markdown:
+                title = "Save Markdown Document";
+                filter = "Markdown (*.md)|*.md|Markdown (*.markdown)|*.markdown|All Files|*.*";
+                defaultExt = ".md";
+                break;
+            case DiagramDocumentMode.Swagger:
+                title = "Save Swagger / OpenAPI Spec";
+                filter = "OpenAPI JSON (*.json)|*.json|OpenAPI YAML (*.yaml;*.yml)|*.yaml;*.yml|All Files|*.*";
+                defaultExt = ".json";
+                break;
+            default:
+                title = "Save PlantUML File";
+                filter = "PlantUML Diagram (*.puml)|*.puml|PlantUML (*.plantuml)|*.plantuml|All Files|*.*";
+                defaultExt = ".puml";
+                break;
+        }
         var dlg = new SaveFileDialog
         {
-            Title = isBpmn ? "Save BPMN 2.0 File" : "Save PlantUML File",
-            Filter = isBpmn
-                ? "BPMN 2.0 Diagram (*.bpmn)|*.bpmn|BPMN 2 XML (*.bpmn2)|*.bpmn2|XML (*.xml)|*.xml"
-                : "PlantUML Diagram (*.puml)|*.puml|PlantUML (*.plantuml)|*.plantuml|All Files|*.*",
-            DefaultExt = isBpmn ? ".bpmn" : ".puml",
-            FileName = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : $"{DocumentBaseName}.{(isBpmn ? "bpmn" : "puml")}",
+            Title = title,
+            Filter = filter,
+            DefaultExt = defaultExt,
+            FileName = _currentFilePath is not null ? Path.GetFileName(_currentFilePath) : $"{DocumentBaseName}{defaultExt}",
             InitialDirectory = _currentFilePath is not null
                 ? Path.GetDirectoryName(_currentFilePath)
                 : (_workspaceFolderPath ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments))
@@ -826,6 +1004,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             _currentFilePath = fullPath;
             _currentSavedBaseline = _sourceCode;
             _isDirty = false;
+            RegisterOpenEditor(fullPath, asPreview: false);
 
             OnPropertyChanged(nameof(CurrentFilePath));
             OnPropertyChanged(nameof(IsDirty));
@@ -833,6 +1012,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             OnPropertyChanged(nameof(UnsavedBufferCount));
             OnPropertyChanged(nameof(WindowTitle));
             OnPropertyChanged(nameof(TelemetryBufferPath));
+            OpenEditorsChanged?.Invoke();
             RebuildBreadcrumbs();
             RefreshWorkspaceTree(silent: true);
             ShowTransientStatus($"Saved {Path.GetFileName(fullPath)}");
@@ -925,6 +1105,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public void OpenExportJpegSheet()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Export is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         if (_documentMode == DiagramDocumentMode.PlantUML && _params.CanvasBackgroundColor is { } bg)
         {
             ExportOptions.BackgroundColorHex = bg;
@@ -989,6 +1174,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public async Task CopyJpegToClipboardAsync()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Copy JPEG is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var opts = new JpegExportOptions
         {
             SizingMode = ExportOptions.SizingMode,
@@ -1019,6 +1209,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public async Task ExportPngWithDialogAsync()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("PNG Export is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var dlg = new SaveFileDialog
         {
             Title = "Export PNG Image",
@@ -1050,6 +1245,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public async Task ExportSvgWithDialogAsync()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("SVG Export is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var dlg = new SaveFileDialog
         {
             Title = "Export Vector SVG",
@@ -1083,8 +1283,45 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public void ToggleSidebarPane()
     {
+        if (_isDiagramFullScreen) _isDiagramFullScreen = false;
         _isSidebarVisible = !_isSidebarVisible;
+        OnPropertyChanged(nameof(IsDiagramFullScreen));
         OnPropertyChanged(nameof(IsSidebarVisible));
+    }
+
+    public void ToggleActivityTab(SidebarTab tab)
+    {
+        if (_isDiagramFullScreen)
+        {
+            _isDiagramFullScreen = false;
+            SidebarTab = tab;
+            _isSidebarVisible = true;
+            OnPropertyChanged(nameof(IsDiagramFullScreen));
+            OnPropertyChanged(nameof(IsSidebarVisible));
+            return;
+        }
+        if (_isSidebarVisible && _sidebarTab == tab)
+        {
+            _isSidebarVisible = false;
+        }
+        else
+        {
+            SidebarTab = tab;
+            _isSidebarVisible = true;
+        }
+        OnPropertyChanged(nameof(IsSidebarVisible));
+    }
+
+    public void ToggleDiagramFullScreen()
+    {
+        if (!_hasActiveDocument) return;
+        if (!_isDiagramFullScreen && !_isDiagramVisible)
+        {
+            _isDiagramVisible = true;
+            OnPropertyChanged(nameof(IsDiagramVisible));
+        }
+        _isDiagramFullScreen = !_isDiagramFullScreen;
+        OnPropertyChanged(nameof(IsDiagramFullScreen));
     }
 
     public void ToggleTextPane()
@@ -1096,8 +1333,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         _isTextVisible = !_isTextVisible;
         OnPropertyChanged(nameof(IsTextVisible));
-        if (_documentMode == DiagramDocumentMode.Bpmn) _bpmnSessionTextVisible = _isTextVisible;
-        else _plantUmlSessionTextVisible = _isTextVisible;
+        SaveSessionVisibilityForMode(_documentMode);
     }
 
     public void ToggleDiagramPane()
@@ -1120,8 +1356,268 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         _isInspectorVisible = !_isInspectorVisible;
         OnPropertyChanged(nameof(IsInspectorVisible));
-        if (_documentMode == DiagramDocumentMode.Bpmn) _bpmnSessionInspectorVisible = _isInspectorVisible;
-        else _plantUmlSessionInspectorVisible = _isInspectorVisible;
+        SaveSessionVisibilityForMode(_documentMode);
+    }
+
+    // MARK: - Open Editors & Start Page
+
+    public IReadOnlyList<OpenEditorItem> OpenEditorsList
+    {
+        get
+        {
+            if (!_hasActiveDocument) return [];
+            var activeCanon = _currentFilePath is not null ? WorkspaceScanner.CanonicalPath(_currentFilePath) : null;
+            var items = _openEditorPaths.Select(p =>
+            {
+                var full = Path.GetFullPath(p);
+                var canonical = WorkspaceScanner.CanonicalPath(full);
+                bool isActive = activeCanon == canonical;
+                bool dirty = isActive ? _isDirty : _unsavedBuffers.ContainsKey(canonical);
+                var mode = isActive ? _documentMode : BpmnSupport.DetectMode(full, string.Empty);
+                return new OpenEditorItem(
+                    Id: canonical,
+                    FilePath: full,
+                    Title: Path.GetFileName(full),
+                    SubtitlePath: OpenEditorSubtitlePath(full),
+                    DocumentMode: mode,
+                    IsDirty: dirty,
+                    IsActive: isActive,
+                    IsPreview: string.Equals(_previewEditorCanonicalPath, canonical, StringComparison.Ordinal) && !dirty);
+            }).ToList();
+
+            if (_currentFilePath is null)
+            {
+                items.Insert(0, new OpenEditorItem(
+                    Id: $"untitled:{_untitledSessionId}",
+                    FilePath: null,
+                    Title: DefaultUntitledFilename,
+                    SubtitlePath: null,
+                    DocumentMode: _documentMode,
+                    IsDirty: _isDirty,
+                    IsActive: true,
+                    IsPreview: false));
+            }
+            return items;
+        }
+    }
+
+    public void ClearToWelcomePage()
+    {
+        if (_isCompareModeActive) ExitCompareMode();
+        _isSyncingFromInspector = true;
+        _isSyncingFromBpmnCanvas = true;
+        _renderCts?.Cancel();
+        _bpmnImportCts?.Cancel();
+        _webPreviewCts?.Cancel();
+
+        _hasActiveDocument = false;
+        _isDiagramFullScreen = false;
+        _currentFilePath = null;
+        _currentSavedBaseline = null;
+        _isDirty = false;
+        _documentMode = DiagramDocumentMode.PlantUML;
+        _isBpmnSimulationActive = false;
+        _sourceCode = string.Empty;
+        _lastValidSvg = string.Empty;
+        _syntaxError = null;
+        _rawErrorSvg = null;
+        _showRawErrorDiagram = false;
+        _engineErrorMessage = null;
+        _bpmnElementCount = 0;
+        _swaggerEndpointCount = 0;
+        _swaggerSpecTitle = null;
+        _markdownWordCount = 0;
+        _params = new DiagramParameters();
+        _isSyncingFromInspector = false;
+        _isSyncingFromBpmnCanvas = false;
+
+        OnPropertyChanged(nameof(HasActiveDocument));
+        OnPropertyChanged(nameof(IsDiagramFullScreen));
+        OnPropertyChanged(nameof(CurrentFilePath));
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(DocumentMode));
+        OnPropertyChanged(nameof(SourceCode));
+        OnPropertyChanged(nameof(DisplayedSvg));
+        OnPropertyChanged(nameof(SyntaxError));
+        OnPropertyChanged(nameof(EngineErrorMessage));
+        OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(TelemetryBufferPath));
+        OnPropertyChanged(nameof(ActiveDocumentIdentity));
+        OnPropertyChanged(nameof(LineCount));
+        OnPropertyChanged(nameof(Params));
+        OnPropertyChanged(nameof(CanCompareActiveWithGitHead));
+        OpenEditorsChanged?.Invoke();
+        RebuildBreadcrumbs();
+    }
+
+    public void SelectOpenEditor(OpenEditorItem item)
+    {
+        if (item.FilePath is not null)
+        {
+            bool keepPreview = item.IsPreview;
+            OpenFile(item.FilePath, asPreview: keepPreview);
+        }
+    }
+
+    public void PinOpenEditor(OpenEditorItem item)
+    {
+        if (item.FilePath is null) return;
+        if (_previewEditorCanonicalPath == item.Id)
+        {
+            _previewEditorCanonicalPath = null;
+            OpenEditorsChanged?.Invoke();
+        }
+    }
+
+    public bool CanCloseOpenEditorsToRight(OpenEditorItem item)
+    {
+        var items = OpenEditorsList.ToList();
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].Id == item.Id) return i < items.Count - 1;
+        }
+        return false;
+    }
+
+    public void CloseOpenEditorsToRight(OpenEditorItem item)
+    {
+        var items = OpenEditorsList.ToList();
+        int idx = items.FindIndex(i => i.Id == item.Id);
+        if (idx < 0 || idx >= items.Count - 1) return;
+        foreach (var target in items.Skip(idx + 1).ToList())
+        {
+            CloseOpenEditor(target);
+        }
+    }
+
+    public void CloseOpenEditor(OpenEditorItem item)
+    {
+        if (item.IsDirty && !ConfirmDiscardEditor(item)) return;
+
+        if (item.FilePath is not null)
+        {
+            _unsavedBuffers.Remove(item.Id);
+            if (_previewEditorCanonicalPath == item.Id) _previewEditorCanonicalPath = null;
+            int removedIdx = _openEditorPaths.FindIndex(p => WorkspaceScanner.CanonicalPath(p) == item.Id);
+            if (removedIdx >= 0) _openEditorPaths.RemoveAt(removedIdx);
+
+            if (item.IsActive)
+            {
+                if (_openEditorPaths.Count > 0)
+                {
+                    int nextIdx = Math.Min(Math.Max(0, removedIdx), _openEditorPaths.Count - 1);
+                    OpenFile(_openEditorPaths[nextIdx], asPreview: _previewEditorCanonicalPath == WorkspaceScanner.CanonicalPath(_openEditorPaths[nextIdx]));
+                }
+                else
+                {
+                    ClearToWelcomePage();
+                }
+            }
+            else
+            {
+                OpenEditorsChanged?.Invoke();
+            }
+        }
+        else if (item.IsActive)
+        {
+            if (_openEditorPaths.Count > 0)
+            {
+                OpenFile(_openEditorPaths[0]);
+            }
+            else
+            {
+                ClearToWelcomePage();
+            }
+        }
+        OnPropertyChanged(nameof(HasAnyUnsavedChanges));
+        OnPropertyChanged(nameof(UnsavedBufferCount));
+        RebuildVisibleTree();
+    }
+
+    public void CloseAllOpenEditors()
+    {
+        var items = OpenEditorsList.ToList();
+        if (items.Count == 0) return;
+        if (!ConfirmDiscardIfDirty()) return;
+        _unsavedBuffers.Clear();
+        _previewEditorCanonicalPath = null;
+        _openEditorPaths.Clear();
+        ClearToWelcomePage();
+        RebuildVisibleTree();
+    }
+
+    private bool ConfirmDiscardEditor(OpenEditorItem item)
+    {
+        if (!item.IsDirty || SaveBeforeDiscardRequested is null) return true;
+        bool? choice = SaveBeforeDiscardRequested.Invoke($"Save changes to \"{item.Title}\"?", "Your unsaved edits will be lost if you don't save them.");
+        if (choice == true)
+        {
+            if (item.IsActive) return SaveDocument();
+            if (item.FilePath is not null && _unsavedBuffers.TryGetValue(item.Id, out var buf))
+            {
+                try
+                {
+                    File.WriteAllText(buf.FilePath, buf.Content, Encoding.UTF8);
+                    _unsavedBuffers.Remove(item.Id);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    ErrorAlertRequested?.Invoke("Save Failed", ex.Message);
+                    return false;
+                }
+            }
+        }
+        return choice == false;
+    }
+
+    private void RegisterOpenEditor(string filePath, bool asPreview)
+    {
+        var full = Path.GetFullPath(filePath);
+        var canonical = WorkspaceScanner.CanonicalPath(full);
+
+        if (_openEditorPaths.Any(p => WorkspaceScanner.CanonicalPath(p) == canonical))
+        {
+            if (!asPreview && _previewEditorCanonicalPath == canonical)
+            {
+                _previewEditorCanonicalPath = null;
+            }
+            OpenEditorsChanged?.Invoke();
+            return;
+        }
+
+        if (asPreview)
+        {
+            if (_previewEditorCanonicalPath is { } prevCanon && !_unsavedBuffers.ContainsKey(prevCanon))
+            {
+                int prevIdx = _openEditorPaths.FindIndex(p => WorkspaceScanner.CanonicalPath(p) == prevCanon);
+                if (prevIdx >= 0)
+                {
+                    _openEditorPaths[prevIdx] = full;
+                    _previewEditorCanonicalPath = canonical;
+                    OpenEditorsChanged?.Invoke();
+                    return;
+                }
+            }
+            _openEditorPaths.Add(full);
+            _previewEditorCanonicalPath = canonical;
+        }
+        else
+        {
+            _openEditorPaths.Add(full);
+        }
+        OpenEditorsChanged?.Invoke();
+    }
+
+    private string? OpenEditorSubtitlePath(string filePath)
+    {
+        var dir = Path.GetDirectoryName(filePath);
+        if (string.IsNullOrEmpty(dir)) return null;
+        if (_workspaceFolderPath is null) return Path.GetFileName(dir);
+        var rel = RelativeWorkspacePath(filePath);
+        var slashIdx = rel.LastIndexOf('/');
+        return slashIdx > 0 ? rel[..slashIdx] : null;
     }
 
     public void ToggleBpmnSimulation()
@@ -1507,6 +2003,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _gitFileHistoryCts?.Cancel();
         _renderCts?.Cancel();
         _bpmnImportCts?.Cancel();
+        _webPreviewCts?.Cancel();
         _statusClearCts?.Cancel();
         _watchRefreshCts?.Cancel();
         StopWatchingFolder();
@@ -1547,44 +2044,85 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(UnsavedBufferCount));
         OnPropertyChanged(nameof(WindowTitle));
         OnPropertyChanged(nameof(GitWorkingChangesCount));
+        OpenEditorsChanged?.Invoke();
         GitStateChanged?.Invoke();
         RebuildVisibleTree();
     }
 
+    private void SaveSessionVisibilityForMode(DiagramDocumentMode mode)
+    {
+        switch (mode)
+        {
+            case DiagramDocumentMode.PlantUML:
+                _plantUmlSessionTextVisible = _isTextVisible;
+                _plantUmlSessionInspectorVisible = _isInspectorVisible;
+                break;
+            case DiagramDocumentMode.Bpmn:
+                _bpmnSessionTextVisible = _isTextVisible;
+                _bpmnSessionInspectorVisible = _isInspectorVisible;
+                break;
+            case DiagramDocumentMode.Markdown:
+                _markdownSessionTextVisible = _isTextVisible;
+                _markdownSessionInspectorVisible = _isInspectorVisible;
+                break;
+            case DiagramDocumentMode.Swagger:
+                _swaggerSessionTextVisible = _isTextVisible;
+                _swaggerSessionInspectorVisible = _isInspectorVisible;
+                break;
+        }
+    }
+
     private void ApplyPaneVisibility(DiagramDocumentMode previousMode, DiagramDocumentMode nextMode)
     {
-        if (previousMode == DiagramDocumentMode.PlantUML)
+        if (_hasActiveDocument)
         {
-            _plantUmlSessionTextVisible = _isTextVisible;
-            _plantUmlSessionInspectorVisible = _isInspectorVisible;
-        }
-        else
-        {
-            _bpmnSessionTextVisible = _isTextVisible;
-            _bpmnSessionInspectorVisible = _isInspectorVisible;
+            SaveSessionVisibilityForMode(previousMode);
         }
 
         if (previousMode == nextMode) return;
 
-        if (nextMode == DiagramDocumentMode.Bpmn)
+        if (_hasActiveDocument && previousMode.IsDiagramFormat() != nextMode.IsDiagramFormat())
         {
-            _isTextVisible = _bpmnSessionTextVisible;
-            _isInspectorVisible = _bpmnSessionInspectorVisible;
-            if (!_isTextVisible && !_isInspectorVisible) _isDiagramVisible = true;
+            if (previousMode.IsDiagramFormat())
+            {
+                _diagramZoomPercent = _zoomPercent;
+                ZoomPercent = _webDocZoomPercent;
+            }
+            else
+            {
+                _webDocZoomPercent = _zoomPercent;
+                ZoomPercent = _diagramZoomPercent;
+            }
         }
-        else
+
+        switch (nextMode)
         {
-            _isTextVisible = _plantUmlSessionTextVisible;
-            _isInspectorVisible = _plantUmlSessionInspectorVisible;
-            if (!_isTextVisible && !_isDiagramVisible && !_isInspectorVisible) _isTextVisible = true;
+            case DiagramDocumentMode.Bpmn:
+                _isTextVisible = _bpmnSessionTextVisible;
+                _isInspectorVisible = _bpmnSessionInspectorVisible;
+                break;
+            case DiagramDocumentMode.Markdown:
+                _isTextVisible = _markdownSessionTextVisible;
+                _isInspectorVisible = _markdownSessionInspectorVisible;
+                break;
+            case DiagramDocumentMode.Swagger:
+                _isTextVisible = _swaggerSessionTextVisible;
+                _isInspectorVisible = _swaggerSessionInspectorVisible;
+                break;
+            default:
+                _isTextVisible = _plantUmlSessionTextVisible;
+                _isInspectorVisible = _plantUmlSessionInspectorVisible;
+                break;
         }
+
+        if (!_isTextVisible && !_isDiagramVisible && !_isInspectorVisible) _isDiagramVisible = true;
 
         OnPropertyChanged(nameof(IsTextVisible));
         OnPropertyChanged(nameof(IsDiagramVisible));
         OnPropertyChanged(nameof(IsInspectorVisible));
     }
 
-    private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty)
+    private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty, bool asPreview = false)
     {
         if (_isCompareModeActive)
         {
@@ -1594,6 +2132,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _isSyncingFromBpmnCanvas = true;
         _renderCts?.Cancel();
         _bpmnImportCts?.Cancel();
+        _webPreviewCts?.Cancel();
 
         if (filePath is null) _untitledSessionId = Guid.NewGuid();
 
@@ -1601,17 +2140,26 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var detectedMode = BpmnSupport.DetectMode(filePath, code);
         ApplyPaneVisibility(previousMode, detectedMode);
 
+        _hasActiveDocument = true;
         _documentMode = detectedMode;
         _isBpmnSimulationActive = false;
         _sourceCode = code;
         _currentFilePath = filePath;
+        if (filePath is not null)
+        {
+            RegisterOpenEditor(filePath, asPreview: asPreview && !dirty);
+        }
         _currentSavedBaseline = savedBaseline;
         _isDirty = dirty;
         _syntaxError = null;
         _rawErrorSvg = null;
         _showRawErrorDiagram = false;
         _engineErrorMessage = null;
+        _swaggerEndpointCount = 0;
+        _swaggerSpecTitle = null;
+        _markdownWordCount = 0;
 
+        OnPropertyChanged(nameof(HasActiveDocument));
         OnPropertyChanged(nameof(DocumentMode));
         OnPropertyChanged(nameof(IsBpmnSimulationActive));
         OnPropertyChanged(nameof(SourceCode));
@@ -1626,7 +2174,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(TelemetryBufferPath));
         OnPropertyChanged(nameof(LineCount));
         OnPropertyChanged(nameof(ActiveDocumentIdentity));
+        OnPropertyChanged(nameof(SwaggerEndpointCount));
+        OnPropertyChanged(nameof(SwaggerSpecTitle));
+        OnPropertyChanged(nameof(MarkdownWordCount));
         OnPropertyChanged(nameof(CanCompareActiveWithGitHead));
+        OpenEditorsChanged?.Invoke();
         RebuildBreadcrumbs();
         RefreshActiveFileGitHistory();
 
@@ -1640,7 +2192,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             _isSyncingFromBpmnCanvas = false;
             ScheduleRender(10);
         }
-        else
+        else if (detectedMode == DiagramDocumentMode.Bpmn)
         {
             _params = new DiagramParameters();
             OnPropertyChanged(nameof(Params));
@@ -1661,6 +2213,33 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 OnPropertyChanged(nameof(IsRendering));
                 OnPropertyChanged(nameof(BpmnCanvasXml));
                 OnPropertyChanged(nameof(BpmnImportRevision));
+            }
+        }
+        else
+        {
+            _bpmnElementCount = 0;
+            _diagramPixelWidth = 0;
+            _diagramPixelHeight = 0;
+            _lastValidSvg = string.Empty;
+            _params = new DiagramParameters();
+            OnPropertyChanged(nameof(BpmnElementCount));
+            OnPropertyChanged(nameof(DiagramPixelWidth));
+            OnPropertyChanged(nameof(DiagramPixelHeight));
+            OnPropertyChanged(nameof(DisplayedSvg));
+            OnPropertyChanged(nameof(Params));
+            _isSyncingFromInspector = false;
+            _isSyncingFromBpmnCanvas = false;
+            if (detectedMode == DiagramDocumentMode.Swagger && SwaggerValidator.Validate(code) is { } swaggerErr)
+            {
+                _isRendering = false;
+                _syntaxError = swaggerErr;
+                OnPropertyChanged(nameof(IsRendering));
+                OnPropertyChanged(nameof(SyntaxError));
+            }
+            else
+            {
+                _webPreviewRevision++;
+                OnPropertyChanged(nameof(WebPreviewRevision));
             }
         }
     }

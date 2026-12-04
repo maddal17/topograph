@@ -96,6 +96,25 @@ public sealed record GitCommitFileChange(
     }
 }
 
+public sealed record GitCommandResult(
+    bool Succeeded,
+    int ExitCode,
+    string Stdout,
+    string Stderr)
+{
+    public string DisplayMessage
+    {
+        get
+        {
+            var err = (Stderr ?? string.Empty).Trim();
+            if (err.Length > 0) return err;
+            var outText = (Stdout ?? string.Empty).Trim();
+            if (outText.Length > 0) return outText;
+            return Succeeded ? "Completed" : $"Git exited with code {ExitCode}";
+        }
+    }
+}
+
 public sealed record GitRepositorySnapshot(
     bool IsGitRepo,
     string? RepoRootPath,
@@ -103,6 +122,9 @@ public sealed record GitRepositorySnapshot(
     bool IsDetachedHead,
     int AheadCount,
     int BehindCount,
+    bool HasUpstream,
+    bool HasRemote,
+    IReadOnlyList<string> LocalBranches,
     IReadOnlyList<GitChangedFile> Changes,
     IReadOnlyDictionary<string, GitChangeStatus> StatusByCanonicalPath,
     IReadOnlyList<GitCommitEntry> RecentCommits)
@@ -114,6 +136,9 @@ public sealed record GitRepositorySnapshot(
         IsDetachedHead: false,
         AheadCount: 0,
         BehindCount: 0,
+        HasUpstream: false,
+        HasRemote: false,
+        LocalBranches: [],
         Changes: [],
         StatusByCanonicalPath: new Dictionary<string, GitChangeStatus>(StringComparer.Ordinal),
         RecentCommits: []);
@@ -185,18 +210,36 @@ public static class GitService
             }
         }
 
+        var upstreamRes = RunGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], repoRootPath);
+        bool hasUpstream = upstreamRes.ExitCode == 0;
+
+        var remotesRes = RunGit(["remote"], repoRootPath);
+        bool hasRemote = remotesRes.ExitCode == 0
+            && remotesRes.Stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length > 0;
+
         int aheadCount = 0;
         int behindCount = 0;
-        var abRes = RunGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], repoRootPath);
-        if (abRes.ExitCode == 0 && !string.IsNullOrWhiteSpace(abRes.Stdout))
+        if (hasUpstream)
         {
-            var parts = abRes.Stdout.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 2)
+            var abRes = RunGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], repoRootPath);
+            if (abRes.ExitCode == 0 && !string.IsNullOrWhiteSpace(abRes.Stdout))
             {
-                _ = int.TryParse(parts[0], out aheadCount);
-                _ = int.TryParse(parts[1], out behindCount);
+                var parts = abRes.Stdout.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2)
+                {
+                    _ = int.TryParse(parts[0], out aheadCount);
+                    _ = int.TryParse(parts[1], out behindCount);
+                }
             }
         }
+
+        var branchesRes = RunGit(["for-each-ref", "--format=%(refname:short)", "refs/heads"], repoRootPath);
+        var localBranches = branchesRes.ExitCode == 0
+            ? branchesRes.Stdout
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .OrderBy(b => b, StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : new List<string>();
 
         var statusRes = RunGit(["status", "--porcelain=v1", "-z", "-uall"], repoRootPath);
         var changes = statusRes.ExitCode == 0 ? ParsePorcelainStatus(statusRes.Stdout, repoRootPath) : [];
@@ -218,6 +261,9 @@ public static class GitService
             IsDetachedHead: isDetachedHead,
             AheadCount: aheadCount,
             BehindCount: behindCount,
+            HasUpstream: hasUpstream,
+            HasRemote: hasRemote,
+            LocalBranches: localBranches,
             Changes: changes,
             StatusByCanonicalPath: statusMap,
             RecentCommits: commits);
@@ -267,6 +313,164 @@ public static class GitService
         var rel = canonicalFile[prefix.Length..].Replace('\\', '/');
         return string.IsNullOrEmpty(rel) ? null : rel;
     }
+
+    // MARK: - Write, Branch & Remote Commands
+
+    public static GitCommandResult StageFiles(IEnumerable<string> relativePaths, string repoRootPath)
+    {
+        var cleaned = relativePaths
+            .Select(p => p.Replace('\\', '/'))
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToList();
+        if (cleaned.Count == 0)
+        {
+            return new GitCommandResult(true, 0, string.Empty, string.Empty);
+        }
+        var args = new List<string> { "add", "--" };
+        args.AddRange(cleaned);
+        return MakeCommandResult(RunGit(args, repoRootPath));
+    }
+
+    public static GitCommandResult StageAll(string repoRootPath) =>
+        MakeCommandResult(RunGit(["add", "-A"], repoRootPath));
+
+    public static GitCommandResult UnstageFiles(IEnumerable<string> relativePaths, string repoRootPath)
+    {
+        var cleaned = relativePaths
+            .Select(p => p.Replace('\\', '/'))
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToList();
+        if (cleaned.Count == 0)
+        {
+            return new GitCommandResult(true, 0, string.Empty, string.Empty);
+        }
+        bool hasHead = RunGit(["rev-parse", "--verify", "--quiet", "HEAD"], repoRootPath).ExitCode == 0;
+        var args = hasHead
+            ? new List<string> { "reset", "HEAD", "--" }
+            : new List<string> { "rm", "--cached", "-f", "--" };
+        args.AddRange(cleaned);
+        return MakeCommandResult(RunGit(args, repoRootPath));
+    }
+
+    public static GitCommandResult UnstageAll(string repoRootPath)
+    {
+        bool hasHead = RunGit(["rev-parse", "--verify", "--quiet", "HEAD"], repoRootPath).ExitCode == 0;
+        return hasHead
+            ? MakeCommandResult(RunGit(["reset", "HEAD"], repoRootPath))
+            : MakeCommandResult(RunGit(["rm", "--cached", "-r", "-f", "."], repoRootPath));
+    }
+
+    public static GitCommandResult DiscardFileChanges(GitChangedFile change, string repoRootPath)
+    {
+        if (change.EffectiveStatus == GitChangeStatus.Untracked && !change.IsStaged)
+        {
+            var canonicalTarget = WorkspaceScanner.CanonicalPath(change.FullPath);
+            var canonicalRoot = WorkspaceScanner.CanonicalPath(repoRootPath);
+            var sep = canonicalRoot.EndsWith(Path.DirectorySeparatorChar) ? string.Empty : Path.DirectorySeparatorChar.ToString();
+            var prefix = canonicalRoot + sep;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!canonicalTarget.StartsWith(prefix, comparison))
+            {
+                return new GitCommandResult(false, 1, string.Empty, "Refused to delete file outside repository root.");
+            }
+            try
+            {
+                if (File.Exists(change.FullPath))
+                {
+                    File.Delete(change.FullPath);
+                }
+                return new GitCommandResult(true, 0, $"Removed {change.RelativePath}", string.Empty);
+            }
+            catch (Exception ex)
+            {
+                return new GitCommandResult(false, 1, string.Empty, ex.Message);
+            }
+        }
+
+        var normalized = change.RelativePath.Replace('\\', '/');
+        return MakeCommandResult(RunGit(["checkout", "--", normalized], repoRootPath));
+    }
+
+    public static GitCommandResult Commit(string message, bool stageAllIfNoneStaged, string repoRootPath)
+    {
+        var trimmed = (message ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return new GitCommandResult(false, 1, string.Empty, "Commit message cannot be empty.");
+        }
+
+        if (stageAllIfNoneStaged)
+        {
+            var diffCheck = RunGit(["diff", "--cached", "--quiet"], repoRootPath);
+            if (diffCheck.ExitCode == 0)
+            {
+                var stageRes = StageAll(repoRootPath);
+                if (!stageRes.Succeeded)
+                {
+                    return stageRes;
+                }
+            }
+        }
+
+        return MakeCommandResult(RunGit(["commit", "-m", trimmed], repoRootPath));
+    }
+
+    public static GitCommandResult Push(string repoRootPath, string? branchName = null, bool setUpstreamIfNeeded = true)
+    {
+        var upstreamCheck = RunGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], repoRootPath);
+        if (upstreamCheck.ExitCode == 0 || !setUpstreamIfNeeded)
+        {
+            return MakeCommandResult(RunGit(["push"], repoRootPath));
+        }
+
+        var remotesRes = RunGit(["remote"], repoRootPath);
+        var remotes = remotesRes.Stdout
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var remote = remotes.Contains("origin", StringComparer.Ordinal) ? "origin" : remotes.FirstOrDefault();
+        if (string.IsNullOrEmpty(remote))
+        {
+            return new GitCommandResult(false, 1, string.Empty, "No Git remote is configured for this repository.");
+        }
+
+        string resolvedBranch;
+        if (!string.IsNullOrWhiteSpace(branchName))
+        {
+            resolvedBranch = branchName.Trim();
+        }
+        else
+        {
+            var symRes = RunGit(["symbolic-ref", "--quiet", "--short", "HEAD"], repoRootPath);
+            var sym = symRes.Stdout.Trim();
+            if (symRes.ExitCode != 0 || sym.Length == 0)
+            {
+                return new GitCommandResult(false, 1, string.Empty, "Cannot push from a detached HEAD.");
+            }
+            resolvedBranch = sym;
+        }
+
+        return MakeCommandResult(RunGit(["push", "-u", remote, resolvedBranch], repoRootPath));
+    }
+
+    public static GitCommandResult Pull(string repoRootPath) =>
+        MakeCommandResult(RunGit(["pull"], repoRootPath));
+
+    public static GitCommandResult Fetch(string repoRootPath) =>
+        MakeCommandResult(RunGit(["fetch", "--prune"], repoRootPath));
+
+    public static GitCommandResult CheckoutBranch(string branchName, bool createNew, string repoRootPath)
+    {
+        var trimmed = (branchName ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return new GitCommandResult(false, 1, string.Empty, "Branch name cannot be empty.");
+        }
+        return createNew
+            ? MakeCommandResult(RunGit(["checkout", "-b", trimmed], repoRootPath))
+            : MakeCommandResult(RunGit(["checkout", trimmed], repoRootPath));
+    }
+
+    private static GitCommandResult MakeCommandResult((int ExitCode, string Stdout, string Stderr) raw) =>
+        new(raw.ExitCode == 0, raw.ExitCode, raw.Stdout, raw.Stderr);
 
     private static (bool IsPlantUml, bool IsBpmn) ClassifyExtension(string relativePath)
     {

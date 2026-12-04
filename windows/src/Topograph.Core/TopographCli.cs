@@ -479,6 +479,51 @@ public static class TopographCli
                 return 0;
             }
 
+            if (mode == DiagramDocumentMode.Swagger)
+            {
+                if (SwaggerValidator.Validate(source) is { } swaggerErr)
+                    throw PlantUmlServiceException.FromSyntaxError(swaggerErr);
+
+                if (opts.JsonOutput)
+                {
+                    PrintJson(new Dictionary<string, object>
+                    {
+                        ["ok"] = true,
+                        ["valid"] = true,
+                        ["mode"] = "swagger",
+                        ["diagramWidth"] = 0,
+                        ["diagramHeight"] = 0,
+                        ["renderDurationMs"] = 0
+                    });
+                }
+                else
+                {
+                    Console.WriteLine("Valid Swagger / OpenAPI specification");
+                }
+                return 0;
+            }
+
+            if (mode == DiagramDocumentMode.Markdown)
+            {
+                if (opts.JsonOutput)
+                {
+                    PrintJson(new Dictionary<string, object>
+                    {
+                        ["ok"] = true,
+                        ["valid"] = true,
+                        ["mode"] = "markdown",
+                        ["diagramWidth"] = 0,
+                        ["diagramHeight"] = 0,
+                        ["renderDurationMs"] = 0
+                    });
+                }
+                else
+                {
+                    Console.WriteLine("Valid Markdown document");
+                }
+                return 0;
+            }
+
             var result = await service.RenderSvgAsync(source, docPath).ConfigureAwait(false);
             if (result.SyntaxError is { } err)
                 throw PlantUmlServiceException.FromSyntaxError(err);

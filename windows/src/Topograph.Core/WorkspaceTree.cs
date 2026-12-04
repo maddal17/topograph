@@ -5,6 +5,8 @@ public enum WorkspaceFileKind
     Directory,
     PlantUML,
     Bpmn,
+    Markdown,
+    Swagger,
     TextDocument,
     Other
 }
@@ -20,8 +22,10 @@ public sealed record FileTreeNode(
     public bool IsDirectory => Kind == WorkspaceFileKind.Directory;
     public bool IsPlantUmlFile => Kind == WorkspaceFileKind.PlantUML;
     public bool IsBpmnFile => Kind == WorkspaceFileKind.Bpmn;
+    public bool IsMarkdownFile => Kind == WorkspaceFileKind.Markdown;
+    public bool IsSwaggerFile => Kind == WorkspaceFileKind.Swagger;
     public bool IsDiagramFile => Kind is WorkspaceFileKind.PlantUML or WorkspaceFileKind.Bpmn;
-    public bool IsEditableText => Kind is WorkspaceFileKind.PlantUML or WorkspaceFileKind.Bpmn or WorkspaceFileKind.TextDocument;
+    public bool IsEditableText => Kind is WorkspaceFileKind.PlantUML or WorkspaceFileKind.Bpmn or WorkspaceFileKind.Markdown or WorkspaceFileKind.Swagger or WorkspaceFileKind.TextDocument;
 }
 
 public sealed record WorkspaceScanResult(
@@ -64,9 +68,12 @@ public static class WorkspaceScanner
 
     public static readonly HashSet<string> BpmnExtensions = BpmnSupport.BpmnExtensions;
 
+    public static readonly HashSet<string> MarkdownExtensions = BpmnSupport.MarkdownExtensions;
+    public static readonly HashSet<string> SwaggerExtensions = BpmnSupport.SwaggerExtensions;
+
     public static readonly HashSet<string> TextDocumentExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "md", "markdown", "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"
+        "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"
     };
 
     private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -90,8 +97,42 @@ public static class WorkspaceScanner
         var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
         if (PlantUmlExtensions.Contains(ext)) return WorkspaceFileKind.PlantUML;
         if (BpmnExtensions.Contains(ext)) return WorkspaceFileKind.Bpmn;
+        if (MarkdownExtensions.Contains(ext)) return WorkspaceFileKind.Markdown;
+        if (SwaggerExtensions.Contains(ext))
+        {
+            var name = Path.GetFileName(path);
+            if (name.Contains("swagger", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("openapi", StringComparison.OrdinalIgnoreCase))
+            {
+                return WorkspaceFileKind.Swagger;
+            }
+            if (IsSwaggerSpecFileOnDisk(path))
+            {
+                return WorkspaceFileKind.Swagger;
+            }
+        }
         if (TextDocumentExtensions.Contains(ext)) return WorkspaceFileKind.TextDocument;
         return WorkspaceFileKind.Other;
+    }
+
+    private static bool IsSwaggerSpecFileOnDisk(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var fi = new FileInfo(path);
+            if (fi.Length == 0 || fi.Length > 20_000_000) return false;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var buf = new char[4096];
+            int read = sr.Read(buf, 0, buf.Length);
+            if (read <= 0) return false;
+            return SwaggerValidator.IsSwaggerContent(new string(buf, 0, read));
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static WorkspaceScanResult Scan(string rootPath, int maxDepth = 10, int maxEntries = 6000)
@@ -171,7 +212,10 @@ public static class WorkspaceScanner
         if (trimmed.Length == 0)
         {
             return collected
-                .Select(item => new QuickOpenCandidate(item.Node, item.RelativePath, item.Node.IsDiagramFile ? 100 : 50))
+                .Select(item => new QuickOpenCandidate(
+                    item.Node,
+                    item.RelativePath,
+                    item.Node.IsDiagramFile ? 100 : (item.Node.IsMarkdownFile || item.Node.IsSwaggerFile ? 80 : 50)))
                 .OrderByDescending(c => c.Score)
                 .ThenBy(c => c.RelativePath, StringComparer.OrdinalIgnoreCase)
                 .Take(limit)

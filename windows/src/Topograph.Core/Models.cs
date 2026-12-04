@@ -3,7 +3,15 @@ namespace Topograph.Core;
 public enum DiagramDocumentMode
 {
     PlantUML,
-    Bpmn
+    Bpmn,
+    Markdown,
+    Swagger
+}
+
+public static class DiagramDocumentModeExtensions
+{
+    public static bool IsDiagramFormat(this DiagramDocumentMode mode) =>
+        mode is DiagramDocumentMode.PlantUML or DiagramDocumentMode.Bpmn;
 }
 
 public enum LayoutDirection

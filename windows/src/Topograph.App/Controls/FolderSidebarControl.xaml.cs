@@ -12,6 +12,7 @@ public partial class FolderSidebarControl : UserControl
 {
     private StudioViewModel? _vm;
     private bool _isUpdatingSelection;
+    private bool _isOpenEditorsExpanded = true;
 
     public FolderSidebarControl()
     {
@@ -23,6 +24,7 @@ public partial class FolderSidebarControl : UserControl
         _vm = viewModel;
         GitSidebar.Bind(viewModel);
         _vm.VisibleWorkspaceEntries.CollectionChanged += (_, _) => RebuildRows();
+        _vm.OpenEditorsChanged += RebuildOpenEditors;
         _vm.GitStateChanged += RefreshHeaderAndRows;
         _vm.PropertyChanged += (_, e) =>
         {
@@ -30,6 +32,7 @@ public partial class FolderSidebarControl : UserControl
                 or nameof(StudioViewModel.WorkspaceScanResult)
                 or nameof(StudioViewModel.HasAnyUnsavedChanges)
                 or nameof(StudioViewModel.UnsavedBufferCount)
+                or nameof(StudioViewModel.HasActiveDocument)
                 or nameof(StudioViewModel.FocusedTreeEntryId)
                 or nameof(StudioViewModel.FilterPlantUmlOnly)
                 or nameof(StudioViewModel.IsCompareModeActive)
@@ -47,6 +50,8 @@ public partial class FolderSidebarControl : UserControl
     private void RefreshHeaderAndRows()
     {
         if (_vm is null) return;
+
+        RebuildOpenEditors();
 
         bool hasFolder = _vm.WorkspaceFolderPath is not null;
         WorkspacePanel.Visibility = hasFolder ? Visibility.Visible : Visibility.Collapsed;
@@ -78,6 +83,131 @@ public partial class FolderSidebarControl : UserControl
         }
         FilterDiagramsToggle.IsChecked = _vm.FilterPlantUmlOnly;
         RebuildRows();
+    }
+
+    private void RebuildOpenEditors()
+    {
+        if (_vm is null) return;
+        var items = _vm.OpenEditorsList;
+        OpenEditorsSection.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        OpenEditorsCountText.Text = items.Count.ToString();
+        OpenEditorsChevron.Text = _isOpenEditorsExpanded ? "▾ " : "▸ ";
+        OpenEditorsHostPanel.Visibility = _isOpenEditorsExpanded ? Visibility.Visible : Visibility.Collapsed;
+        OpenEditorsHostPanel.Children.Clear();
+        if (!_isOpenEditorsExpanded || items.Count == 0) return;
+
+        foreach (var item in items)
+        {
+            var rowDock = new DockPanel();
+
+            var closeBtn = new Button
+            {
+                Content = "×",
+                FontSize = 11.5,
+                Padding = new Thickness(5, 0, 5, 0),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Close"
+            };
+            closeBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            closeBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _vm.CloseOpenEditor(item);
+            };
+            DockPanel.SetDock(closeBtn, Dock.Right);
+            rowDock.Children.Add(closeBtn);
+
+            if (item.IsDirty)
+            {
+                var dot = new System.Windows.Shapes.Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Margin = new Thickness(4, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentAmberBrush");
+                DockPanel.SetDock(dot, Dock.Right);
+                rowDock.Children.Add(dot);
+            }
+
+            var modeIcon = item.DocumentMode switch
+            {
+                DiagramDocumentMode.Bpmn => "⬡",
+                DiagramDocumentMode.Markdown => "M↓",
+                DiagramDocumentMode.Swagger => "{}",
+                _ => "◈"
+            };
+            var iconBlock = new TextBlock
+            {
+                Text = modeIcon,
+                FontFamily = new FontFamily("Segoe UI Symbol, Cascadia Mono"),
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            iconBlock.SetResourceReference(TextBlock.ForegroundProperty, item.DocumentMode switch
+            {
+                DiagramDocumentMode.Bpmn => "AccentAmberBrush",
+                DiagramDocumentMode.Swagger => "AccentNominalBrush",
+                _ => "AccentBrush"
+            });
+            DockPanel.SetDock(iconBlock, Dock.Left);
+            rowDock.Children.Add(iconBlock);
+
+            var titleBlock = new TextBlock
+            {
+                Text = item.Title,
+                FontSize = 11.5,
+                FontStyle = item.IsPreview ? FontStyles.Italic : FontStyles.Normal,
+                FontWeight = item.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            titleBlock.SetResourceReference(TextBlock.ForegroundProperty, "PrimaryTextBrush");
+            rowDock.Children.Add(titleBlock);
+
+            var rowBtn = new Button
+            {
+                Content = rowDock,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(6, 2.5, 4, 2.5),
+                Margin = new Thickness(0, 1, 0, 1),
+                ToolTip = item.FilePath ?? item.Title
+            };
+            rowBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            if (item.IsActive)
+            {
+                rowBtn.SetResourceReference(Control.BackgroundProperty, "AccentTintBrush");
+            }
+            rowBtn.Click += (_, _) => _vm.SelectOpenEditor(item);
+            rowBtn.MouseDoubleClick += (_, _) => _vm.PinOpenEditor(item);
+
+            var ctx = new ContextMenu();
+            if (item.IsPreview)
+            {
+                var keep = new MenuItem { Header = "Keep Open" };
+                keep.Click += (_, _) => _vm.PinOpenEditor(item);
+                ctx.Items.Add(keep);
+            }
+            var closeItem = new MenuItem { Header = "Close" };
+            closeItem.Click += (_, _) => _vm.CloseOpenEditor(item);
+            ctx.Items.Add(closeItem);
+            var closeRight = new MenuItem
+            {
+                Header = "Close All to the Right",
+                IsEnabled = _vm.CanCloseOpenEditorsToRight(item)
+            };
+            closeRight.Click += (_, _) => _vm.CloseOpenEditorsToRight(item);
+            ctx.Items.Add(closeRight);
+            var closeAll = new MenuItem { Header = "Close All" };
+            closeAll.Click += (_, _) => _vm.CloseAllOpenEditors();
+            ctx.Items.Add(closeAll);
+            rowBtn.ContextMenu = ctx;
+
+            OpenEditorsHostPanel.Children.Add(rowBtn);
+        }
     }
 
     private void RebuildRows()
@@ -250,6 +380,8 @@ public partial class FolderSidebarControl : UserControl
             WorkspaceFileKind.Directory => entry.IsExpanded ? "▾ 📁" : "▸ 📁",
             WorkspaceFileKind.PlantUML => "◈",
             WorkspaceFileKind.Bpmn => "⬡",
+            WorkspaceFileKind.Markdown => "M↓",
+            WorkspaceFileKind.Swagger => "{}",
             WorkspaceFileKind.TextDocument => "▤",
             _ => "·"
         };
@@ -262,9 +394,14 @@ public partial class FolderSidebarControl : UserControl
             Margin = new Thickness(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        iconText.SetResourceReference(TextBlock.ForegroundProperty, node.IsPlantUmlFile
-            ? "AccentBrush"
-            : (node.IsBpmnFile ? "AccentAmberBrush" : "SecondaryTextBrush"));
+        iconText.SetResourceReference(TextBlock.ForegroundProperty, node.Kind switch
+        {
+            WorkspaceFileKind.PlantUML => "AccentBrush",
+            WorkspaceFileKind.Bpmn => "AccentAmberBrush",
+            WorkspaceFileKind.Markdown => "AccentBrush",
+            WorkspaceFileKind.Swagger => "AccentNominalBrush",
+            _ => "SecondaryTextBrush"
+        });
         DockPanel.SetDock(iconText, Dock.Left);
         panel.Children.Add(iconText);
 
@@ -459,7 +596,7 @@ public partial class FolderSidebarControl : UserControl
         {
             if (!entry.Node.IsDirectory && entry.Node.IsEditableText)
             {
-                _vm.SelectTreeNode(entry.Node);
+                _vm.SelectTreeNode(entry.Node, asPreview: true);
             }
             else
             {
@@ -467,6 +604,14 @@ public partial class FolderSidebarControl : UserControl
             }
         }
     }
+
+    private void OnToggleOpenEditorsClick(object sender, RoutedEventArgs e)
+    {
+        _isOpenEditorsExpanded = !_isOpenEditorsExpanded;
+        RebuildOpenEditors();
+    }
+
+    private void OnCloseAllEditorsClick(object sender, RoutedEventArgs e) => _vm?.CloseAllOpenEditors();
 
     private void OnFilesTabClick(object sender, RoutedEventArgs e)
     {
@@ -483,7 +628,7 @@ public partial class FolderSidebarControl : UserControl
         if (_vm is null) return;
         if (TreeListBox.SelectedItem is ListBoxItem lbi && lbi.Tag is FlatTreeEntry entry)
         {
-            _vm.SelectTreeNode(entry.Node);
+            _vm.SelectTreeNode(entry.Node, asPreview: false);
         }
     }
 }

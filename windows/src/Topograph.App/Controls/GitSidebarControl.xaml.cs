@@ -12,6 +12,7 @@ public partial class GitSidebarControl : UserControl
     private StudioViewModel? _vm;
     private bool _isChangesExpanded = true;
     private bool _isCommitsExpanded = true;
+    private bool _isSyncingCommitMessage;
 
     public GitSidebarControl()
     {
@@ -27,7 +28,11 @@ public partial class GitSidebarControl : UserControl
             if (e.PropertyName is nameof(StudioViewModel.CurrentFilePath)
                 or nameof(StudioViewModel.IsLoadingGit)
                 or nameof(StudioViewModel.GitShowDiagramsOnly)
-                or nameof(StudioViewModel.GitHistoryScope))
+                or nameof(StudioViewModel.GitHistoryScope)
+                or nameof(StudioViewModel.IsRunningGitAction)
+                or nameof(StudioViewModel.GitActionStatusText)
+                or nameof(StudioViewModel.GitLastErrorMessage)
+                or nameof(StudioViewModel.GitCommitMessage))
             {
                 RefreshUI();
             }
@@ -53,9 +58,46 @@ public partial class GitSidebarControl : UserControl
         BranchBadgeText.Text = branchLabel;
         BranchBadgeText.ToolTip = snap.RepoRootPath;
 
+        bool busy = _vm.IsRunningGitAction;
+        FetchButton.IsEnabled = snap.HasRemote && !busy;
+        PullButton.IsEnabled = snap.HasRemote && !busy;
+        PullButtonLabel.Text = snap.BehindCount > 0 ? $"↓{snap.BehindCount}" : "↓";
+        PushButton.IsEnabled = _vm.CanGitPush;
+        PushButtonLabel.Text = snap.AheadCount > 0 ? $"↑{snap.AheadCount}" : "↑";
+
         GitDiagFilterToggle.IsChecked = _vm.GitShowDiagramsOnly;
-        RefreshGitButton.IsEnabled = !_vm.IsLoadingGit;
+        RefreshGitButton.IsEnabled = !_vm.IsLoadingGit && !busy;
         CompareActiveHeadButton.IsEnabled = _vm.CanCompareActiveWithGitHead;
+        StageAllButton.IsEnabled = !busy && _vm.GitWorkingChangesCount > 0;
+
+        if (!_isSyncingCommitMessage && CommitMessageBox.Text != _vm.GitCommitMessage)
+        {
+            _isSyncingCommitMessage = true;
+            CommitMessageBox.Text = _vm.GitCommitMessage;
+            _isSyncingCommitMessage = false;
+        }
+        CommitButton.IsEnabled = _vm.CanGitCommit;
+        CommitAndPushButton.IsEnabled = _vm.CanGitCommit && snap.HasRemote && !snap.IsDetachedHead;
+
+        if (busy && !string.IsNullOrEmpty(_vm.GitActionStatusText))
+        {
+            GitRunningBanner.Visibility = Visibility.Visible;
+            GitRunningText.Text = _vm.GitActionStatusText;
+        }
+        else
+        {
+            GitRunningBanner.Visibility = Visibility.Collapsed;
+        }
+
+        if (!string.IsNullOrEmpty(_vm.GitLastErrorMessage))
+        {
+            GitErrorBanner.Visibility = Visibility.Visible;
+            GitErrorText.Text = _vm.GitLastErrorMessage;
+        }
+        else
+        {
+            GitErrorBanner.Visibility = Visibility.Collapsed;
+        }
 
         BuildChangesList();
         BuildCommitsList();
@@ -65,19 +107,31 @@ public partial class GitSidebarControl : UserControl
     {
         if (_vm is null) return;
         ChangesChevronText.Text = _isChangesExpanded ? "▾ " : "▸ ";
+
+        var staged = _vm.StagedGitChanges;
+        StagedSectionPanel.Visibility = staged.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        StagedCountText.Text = staged.Count.ToString();
+        StagedHostPanel.Children.Clear();
+        var activeCanon = _vm.CurrentFilePath is not null ? WorkspaceScanner.CanonicalPath(_vm.CurrentFilePath) : null;
+        foreach (var change in staged)
+        {
+            bool isActive = activeCanon == change.CanonicalPath;
+            StagedHostPanel.Children.Add(MakeChangedFileButton(change, isActive, isStagedRow: true));
+        }
+
+        var unstaged = _vm.UnstagedGitChanges;
         var total = _vm.GitWorkingChangesCount;
-        ChangesCountText.Text = total.ToString();
+        ChangesCountText.Text = unstaged.Count.ToString();
         ChangesHostPanel.Children.Clear();
         ChangesHostPanel.Visibility = _isChangesExpanded ? Visibility.Visible : Visibility.Collapsed;
         if (!_isChangesExpanded) return;
 
-        var visible = _vm.VisibleGitChanges;
         if (total == 0)
         {
             ChangesHostPanel.Children.Add(MakeMutedHint("Working tree clean"));
             return;
         }
-        if (visible.Count == 0)
+        if (unstaged.Count == 0 && staged.Count == 0)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 4, 8, 4) };
             row.Children.Add(MakeMutedHint($"{total} non-diagram change(s) hidden  "));
@@ -89,12 +143,16 @@ public partial class GitSidebarControl : UserControl
             ChangesHostPanel.Children.Add(row);
             return;
         }
+        if (unstaged.Count == 0)
+        {
+            ChangesHostPanel.Children.Add(MakeMutedHint("No unstaged changes"));
+            return;
+        }
 
-        var activeCanon = _vm.CurrentFilePath is not null ? WorkspaceScanner.CanonicalPath(_vm.CurrentFilePath) : null;
-        foreach (var change in visible)
+        foreach (var change in unstaged)
         {
             bool isActive = activeCanon == change.CanonicalPath;
-            ChangesHostPanel.Children.Add(MakeChangedFileButton(change, isActive));
+            ChangesHostPanel.Children.Add(MakeChangedFileButton(change, isActive, isStagedRow: false));
         }
     }
 
@@ -152,44 +210,86 @@ public partial class GitSidebarControl : UserControl
         }
     }
 
-    private FrameworkElement MakeChangedFileButton(GitChangedFile change, bool isActive)
+    private FrameworkElement MakeChangedFileButton(GitChangedFile change, bool isActive, bool isStagedRow)
     {
         var dock = new DockPanel();
+        var effectiveStatus = isStagedRow
+            ? (change.StagedStatus ?? change.EffectiveStatus)
+            : (change.UnstagedStatus ?? change.EffectiveStatus);
 
         var badge = new TextBlock
         {
-            Text = change.EffectiveStatus.BadgeLetter(),
+            Text = effectiveStatus.BadgeLetter(),
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
             FontWeight = FontWeights.Bold,
             FontSize = 11,
-            Margin = new Thickness(6, 0, 0, 0),
+            Margin = new Thickness(4, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        badge.SetResourceReference(TextBlock.ForegroundProperty, StatusBrushResource(change.EffectiveStatus));
+        badge.SetResourceReference(TextBlock.ForegroundProperty, StatusBrushResource(effectiveStatus));
         DockPanel.SetDock(badge, Dock.Right);
         dock.Children.Add(badge);
 
-        if (change.IsStaged)
+        if (isStagedRow)
         {
-            var staged = new Border
+            var unstageBtn = new Button
             {
-                CornerRadius = new CornerRadius(3),
+                Content = "−",
+                FontWeight = FontWeights.Bold,
+                FontSize = 11,
                 Padding = new Thickness(4, 0, 4, 0),
                 Margin = new Thickness(4, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Unstage file"
             };
-            staged.SetResourceReference(Border.BackgroundProperty, "AccentTintBrush");
-            var stagedTxt = new TextBlock
+            unstageBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            unstageBtn.Click += (_, e) =>
             {
-                Text = "S",
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-                FontSize = 8.5,
-                FontWeight = FontWeights.Bold
+                e.Handled = true;
+                _vm?.GitUnstageFile(change);
             };
-            stagedTxt.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-            staged.Child = stagedTxt;
-            DockPanel.SetDock(staged, Dock.Right);
-            dock.Children.Add(staged);
+            DockPanel.SetDock(unstageBtn, Dock.Right);
+            dock.Children.Add(unstageBtn);
+        }
+        else
+        {
+            var stageBtn = new Button
+            {
+                Content = "+",
+                FontWeight = FontWeights.Bold,
+                FontSize = 11,
+                Padding = new Thickness(4, 0, 4, 0),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Stage file"
+            };
+            stageBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            stageBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _vm?.GitStageFile(change);
+            };
+            DockPanel.SetDock(stageBtn, Dock.Right);
+            dock.Children.Add(stageBtn);
+
+            var discardBtn = new Button
+            {
+                Content = "↺",
+                FontWeight = FontWeights.Bold,
+                FontSize = 10.5,
+                Padding = new Thickness(4, 0, 4, 0),
+                Margin = new Thickness(2, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = change.EffectiveStatus == GitChangeStatus.Untracked ? "Delete untracked file" : "Discard changes"
+            };
+            discardBtn.SetResourceReference(StyleProperty, "FlatIconButtonStyle");
+            discardBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _vm?.GitDiscardFile(change);
+            };
+            DockPanel.SetDock(discardBtn, Dock.Right);
+            dock.Children.Add(discardBtn);
         }
 
         var icon = new TextBlock
@@ -211,8 +311,8 @@ public partial class GitSidebarControl : UserControl
             FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        nameBlock.SetResourceReference(TextBlock.ForegroundProperty, change.EffectiveStatus == GitChangeStatus.Deleted ? "SecondaryTextBrush" : "PrimaryTextBrush");
-        if (change.EffectiveStatus == GitChangeStatus.Deleted)
+        nameBlock.SetResourceReference(TextBlock.ForegroundProperty, effectiveStatus == GitChangeStatus.Deleted ? "SecondaryTextBrush" : "PrimaryTextBrush");
+        if (effectiveStatus == GitChangeStatus.Deleted)
         {
             nameBlock.TextDecorations = TextDecorations.Strikethrough;
         }
@@ -236,7 +336,7 @@ public partial class GitSidebarControl : UserControl
         {
             Content = dock,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(8, 4, 8, 4),
+            Padding = new Thickness(8, 4, 6, 4),
             Margin = new Thickness(0, 1, 0, 1),
             ToolTip = change.IsDiagramFile
                 ? $"Click to compare HEAD \u2192 {change.FileName} in Overlay Mode"
@@ -250,6 +350,23 @@ public partial class GitSidebarControl : UserControl
         btn.Click += (_, _) => _vm?.CompareWorkingChangeWithGitHead(change);
 
         var ctx = new ContextMenu();
+        if (isStagedRow)
+        {
+            var unstageMenu = new MenuItem { Header = "Unstage Changes" };
+            unstageMenu.Click += (_, _) => _vm?.GitUnstageFile(change);
+            ctx.Items.Add(unstageMenu);
+        }
+        else
+        {
+            var stageMenu = new MenuItem { Header = "Stage Changes" };
+            stageMenu.Click += (_, _) => _vm?.GitStageFile(change);
+            ctx.Items.Add(stageMenu);
+
+            var discardMenu = new MenuItem { Header = effectiveStatus == GitChangeStatus.Untracked ? "Delete Untracked File\u2026" : "Discard Changes\u2026" };
+            discardMenu.Click += (_, _) => _vm?.GitDiscardFile(change);
+            ctx.Items.Add(discardMenu);
+        }
+        ctx.Items.Add(new Separator());
         if (change.IsDiagramFile)
         {
             var cmp = new MenuItem { Header = "Compare with Git HEAD" };
@@ -609,6 +726,58 @@ public partial class GitSidebarControl : UserControl
     };
 
     private void OnRefreshGitClick(object sender, RoutedEventArgs e) => _vm?.RefreshGitStatus();
+    private void OnFetchClick(object sender, RoutedEventArgs e) => _vm?.GitFetch();
+    private void OnPullClick(object sender, RoutedEventArgs e) => _vm?.GitPull();
+    private void OnPushClick(object sender, RoutedEventArgs e) => _vm?.GitPush();
+    private void OnStageAllClick(object sender, RoutedEventArgs e) => _vm?.GitStageAll();
+    private void OnUnstageAllClick(object sender, RoutedEventArgs e) => _vm?.GitUnstageAll();
+    private void OnCommitClick(object sender, RoutedEventArgs e) => _vm?.GitCommit(andPush: false);
+    private void OnCommitAndPushClick(object sender, RoutedEventArgs e) => _vm?.GitCommit(andPush: true);
+    private void OnDismissGitErrorClick(object sender, RoutedEventArgs e) => _vm?.DismissGitError();
+
+    private void OnCommitMessageChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isSyncingCommitMessage || _vm is null) return;
+        _isSyncingCommitMessage = true;
+        _vm.GitCommitMessage = CommitMessageBox.Text;
+        _isSyncingCommitMessage = false;
+    }
+
+    private void OnCommitMessageKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            e.Handled = true;
+            _vm?.GitCommit(andPush: false);
+        }
+    }
+
+    private void OnBranchButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        var menu = new ContextMenu();
+        foreach (var branch in _vm.GitSnapshot.LocalBranches)
+        {
+            var item = new MenuItem
+            {
+                Header = branch == _vm.GitSnapshot.BranchName ? $"\u2713 {branch}" : branch,
+                IsEnabled = branch != _vm.GitSnapshot.BranchName
+            };
+            item.Click += (_, _) => _vm.GitSwitchBranch(branch);
+            menu.Items.Add(item);
+        }
+        if (_vm.GitSnapshot.LocalBranches.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+        }
+        var newBranch = new MenuItem { Header = "+ Create New Branch\u2026" };
+        newBranch.Click += (_, _) => _vm.PromptGitNewBranch();
+        menu.Items.Add(newBranch);
+
+        menu.PlacementTarget = BranchButton;
+        menu.IsOpen = true;
+    }
+
     private void OnGitDiagFilterClick(object sender, RoutedEventArgs e)
     {
         if (_vm is not null) _vm.GitShowDiagramsOnly = GitDiagFilterToggle.IsChecked == true;

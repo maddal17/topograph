@@ -122,7 +122,8 @@ public sealed partial class StudioViewModel
         set => SetProperty(ref _isCompareBlinkingBase, value);
     }
 
-    public bool CanCompareSavedOnDisk => _currentFilePath is not null || (_currentSavedBaseline is not null && _isDirty);
+    public bool CanCompareSavedOnDisk =>
+        _hasActiveDocument && _documentMode.IsDiagramFormat() && (_currentFilePath is not null || (_currentSavedBaseline is not null && _isDirty));
 
     public IEnumerable<DiagramDiffItem> FilteredCompareDiffItems
     {
@@ -142,6 +143,11 @@ public sealed partial class StudioViewModel
 
     public void OpenCompareFilePanel()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var dlg = new OpenFileDialog
         {
             Title = "Compare Against Diagram File (Base)",
@@ -160,6 +166,11 @@ public sealed partial class StudioViewModel
 
     public void StartCompareWithFile(string filePath)
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var fullPath = Path.GetFullPath(filePath);
         var canonical = WorkspaceScanner.CanonicalPath(fullPath);
 
@@ -206,6 +217,11 @@ public sealed partial class StudioViewModel
 
     public void StartCompareWithSavedOnDisk()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         string diskContent;
         string label;
         if (_currentFilePath is not null)
@@ -250,7 +266,15 @@ public sealed partial class StudioViewModel
             _currentFilePath);
     }
 
-    public void OpenCompareSnapshotDialog() => OpenCompareSnapshotRequested?.Invoke();
+    public void OpenCompareSnapshotDialog()
+    {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
+        OpenCompareSnapshotRequested?.Invoke();
+    }
 
     public void StartCompareWithPastedSnapshot(string source, string label = "Pasted Snapshot")
     {
@@ -273,6 +297,11 @@ public sealed partial class StudioViewModel
 
     public void CaptureSnapshotAndCompare()
     {
+        if (!_hasActiveDocument || !_documentMode.IsDiagramFormat())
+        {
+            ShowTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams", isWarning: true);
+            return;
+        }
         var stamp = DateTime.Now.ToString("HH:mm:ss");
         EnterCompareMode(
             new CompareSideDescriptor(CompareSourceKind.CapturedSnapshot, $"Snapshot ({stamp})"),

@@ -51,6 +51,8 @@ public partial class QuickOpenWindow : Window
         {
             WorkspaceFileKind.PlantUML => "PUML",
             WorkspaceFileKind.Bpmn => "BPMN",
+            WorkspaceFileKind.Markdown => "MD",
+            WorkspaceFileKind.Swagger => "API",
             _ => System.IO.Path.GetExtension(cand.Node.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } e ? e : "FILE"
         };
 
@@ -68,7 +70,12 @@ public partial class QuickOpenWindow : Window
             FontSize = 9.5,
             FontWeight = FontWeights.Bold
         };
-        badgeLbl.SetResourceReference(TextBlock.ForegroundProperty, cand.Node.IsBpmnFile ? "AccentAmberBrush" : "AccentBrush");
+        badgeLbl.SetResourceReference(TextBlock.ForegroundProperty, cand.Node.Kind switch
+        {
+            WorkspaceFileKind.Bpmn => "AccentAmberBrush",
+            WorkspaceFileKind.Swagger => "AccentNominalBrush",
+            _ => "AccentBrush"
+        });
         badge.Child = badgeLbl;
         DockPanel.SetDock(badge, Dock.Right);
         dock.Children.Add(badge);

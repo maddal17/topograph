@@ -526,4 +526,97 @@ public class TopographCoreTests
             try { Directory.Delete(repoDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void MarkdownAndSwaggerSupport_DetectsValidatesAndHighlights()
+    {
+        Assert.Equal(DiagramDocumentMode.Markdown, BpmnSupport.DetectMode("README.md", "# Title"));
+        const string validSwagger = """
+        {
+          "openapi": "3.0.3",
+          "info": { "title": "Orders API", "version": "1.0.0" },
+          "paths": {}
+        }
+        """;
+        Assert.Equal(DiagramDocumentMode.Swagger, BpmnSupport.DetectMode("api.json", validSwagger));
+        Assert.Null(SwaggerValidator.Validate(validSwagger));
+
+        const string invalidJson = "{\n  \"openapi\": \"3.0.3\",\n  \"broken\": \n}";
+        var err = SwaggerValidator.Validate(invalidJson);
+        Assert.NotNull(err);
+        Assert.True(err!.Line >= 1);
+
+        Assert.NotNull(SwaggerValidator.Validate("{\"foo\": \"bar\"}"));
+
+        Assert.NotEmpty(MarkdownSyntaxHighlighter.Tokenize("# Heading\nSome `code` and **bold**"));
+        Assert.NotEmpty(JsonSyntaxHighlighter.Tokenize(validSwagger));
+
+        Assert.Equal(WorkspaceFileKind.Markdown, WorkspaceScanner.ClassifyFile("notes.md", false));
+        Assert.Equal(WorkspaceFileKind.Swagger, WorkspaceScanner.ClassifyFile("swagger.json", false));
+    }
+
+    [Fact]
+    public void GitService_WriteStageCommitBranchAndRemotePushPull()
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), $"TopographGitWrite-{Guid.NewGuid()}");
+        var bareRemote = Path.Combine(Path.GetTempPath(), $"TopographBareRemote-{Guid.NewGuid()}");
+        Directory.CreateDirectory(workDir);
+        Directory.CreateDirectory(bareRemote);
+        try
+        {
+            void RunGit(string cwd, params string[] args)
+            {
+                var psi = new ProcessStartInfo("git")
+                {
+                    WorkingDirectory = cwd,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi)!;
+                p.WaitForExit();
+                Assert.Equal(0, p.ExitCode);
+            }
+
+            RunGit(bareRemote, "init", "--bare");
+            RunGit(workDir, "init");
+            RunGit(workDir, "config", "user.name", "Topograph Test");
+            RunGit(workDir, "config", "user.email", "test@topograph.local");
+            RunGit(workDir, "remote", "add", "origin", bareRemote);
+
+            var flowFile = Path.Combine(workDir, "flow.puml");
+            File.WriteAllText(flowFile, "@startuml\nA -> B : V1\n@enduml\n", Encoding.UTF8);
+
+            Assert.True(GitService.StageFiles(["flow.puml"], workDir).Succeeded);
+            Assert.True(GitService.Commit("Initial flow", stageAllIfNoneStaged: false, workDir).Succeeded);
+
+            var pushRes = GitService.Push(workDir, setUpstreamIfNeeded: true);
+            Assert.True(pushRes.Succeeded, pushRes.DisplayMessage);
+
+            var snap = GitService.InspectRepository(workDir);
+            Assert.True(snap.HasRemote);
+            Assert.True(snap.HasUpstream);
+            Assert.Equal(0, snap.AheadCount);
+
+            File.WriteAllText(flowFile, "@startuml\nA -> B : V2\n@enduml\n", Encoding.UTF8);
+            var discardTarget = snap with { };
+            var modSnap = GitService.InspectRepository(workDir);
+            var modFile = modSnap.Changes.Single(c => c.RelativePath == "flow.puml");
+            Assert.True(GitService.StageFiles(["flow.puml"], workDir).Succeeded);
+            Assert.True(GitService.UnstageFiles(["flow.puml"], workDir).Succeeded);
+            Assert.True(GitService.DiscardFileChanges(modFile, workDir).Succeeded);
+            Assert.Contains("V1", File.ReadAllText(flowFile, Encoding.UTF8));
+
+            Assert.True(GitService.CheckoutBranch("feature/win-test", createNew: true, workDir).Succeeded);
+            Assert.Contains("feature/win-test", GitService.InspectRepository(workDir).LocalBranches);
+            Assert.True(GitService.Fetch(workDir).Succeeded);
+        }
+        finally
+        {
+            try { Directory.Delete(workDir, recursive: true); } catch { }
+            try { Directory.Delete(bareRemote, recursive: true); } catch { }
+        }
+    }
 }

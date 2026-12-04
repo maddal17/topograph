@@ -209,9 +209,13 @@ public partial class CodeEditorControl : UserControl
             {
                 _cachedText = docText;
                 _cachedMode = mode;
-                _cachedTokens = mode == DiagramDocumentMode.Bpmn
-                    ? XmlSyntaxHighlighter.Tokenize(docText)
-                    : PlantUmlSyntaxHighlighter.Tokenize(docText);
+                _cachedTokens = mode switch
+                {
+                    DiagramDocumentMode.Bpmn => XmlSyntaxHighlighter.Tokenize(docText),
+                    DiagramDocumentMode.Markdown => MarkdownSyntaxHighlighter.Tokenize(docText),
+                    DiagramDocumentMode.Swagger => JsonSyntaxHighlighter.Tokenize(docText),
+                    _ => PlantUmlSyntaxHighlighter.Tokenize(docText)
+                };
             }
 
             if (_cachedTokens.Count == 0) return;

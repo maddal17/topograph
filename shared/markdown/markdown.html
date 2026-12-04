@@ -167,15 +167,21 @@
     window.syncZoomState(percent);
   };
 
+  function postHostMessage(type, payload) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[type]) {
+      window.webkit.messageHandlers[type].postMessage(payload);
+    } else if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ type: type, payload: payload });
+    }
+  }
+
   window.addEventListener('wheel', function (e) {
     if (e.metaKey || e.ctrlKey) {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 10 : -10;
       const next = Math.max(25, Math.min(250, currentZoom + delta));
       window.syncZoomState(next);
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zoomChanged) {
-        window.webkit.messageHandlers.zoomChanged.postMessage(next);
-      }
+      postHostMessage('zoomChanged', next);
     }
   }, { passive: false });
 
@@ -238,7 +244,7 @@
           return;
         }
         const cleaned = src.replace(/^\.\//, '');
-        img.setAttribute('src', 'topograph-markdown://app/doc-asset/' + cleaned);
+        img.setAttribute('src', new URL('doc-asset/' + cleaned, window.location.href).href);
       });
 
       // Smooth-scroll in-document anchor links.
@@ -261,12 +267,10 @@
       const trimmed = text.trim();
       const wordCount = trimmed ? trimmed.split(/\s+/).length : 0;
       const durationMs = Math.max(1, Math.round(performance.now() - start));
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.markdownRendered) {
-        window.webkit.messageHandlers.markdownRendered.postMessage({
-          durationMs: durationMs,
-          wordCount: wordCount
-        });
-      }
+      postHostMessage('markdownRendered', {
+        durationMs: durationMs,
+        wordCount: wordCount
+      });
     } catch (err) {
       root.textContent = 'Failed to render Markdown: ' + (err && err.message ? err.message : String(err));
     }

@@ -180,5 +180,77 @@
                 <StackPanel x:Name="CompareItemsHost" Margin="10" />
             </ScrollViewer>
         </Grid>
+
+        <!-- Markdown / Swagger Document Inspector -->
+        <Grid x:Name="WebDocInspectorGrid" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="1" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="12,9">
+                <TextBlock x:Name="WebDocHeaderTitle"
+                           Text="DOCUMENT // READER"
+                           VerticalAlignment="Center"
+                           FontFamily="Cascadia Mono, Consolas"
+                           FontWeight="Bold"
+                           FontSize="11.5"
+                           Foreground="{DynamicResource PrimaryTextBrush}" />
+            </DockPanel>
+
+            <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="10">
+                    <Border Background="{DynamicResource CardBgBrush}"
+                            BorderBrush="{DynamicResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10"
+                            Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="DOCUMENT STATUS" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,8" />
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="Format" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11.5" />
+                                <TextBlock x:Name="WebDocFormatText" Text="Markdown" HorizontalAlignment="Right" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{DynamicResource PrimaryTextBrush}" />
+                            </DockPanel>
+                            <DockPanel x:Name="WebDocSpecRow" Margin="0,2" Visibility="Collapsed">
+                                <TextBlock Text="Title" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11.5" />
+                                <TextBlock x:Name="WebDocSpecTitleText" HorizontalAlignment="Right" MaxWidth="150" TextTrimming="CharacterEllipsis" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{DynamicResource PrimaryTextBrush}" />
+                            </DockPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock x:Name="WebDocMetricLabel" Text="Words" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11.5" />
+                                <TextBlock x:Name="WebDocMetricValue" Text="0" HorizontalAlignment="Right" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{DynamicResource PrimaryTextBrush}" />
+                            </DockPanel>
+                            <DockPanel Margin="0,2">
+                                <TextBlock Text="Zoom" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11.5" />
+                                <TextBlock x:Name="WebDocZoomText" Text="100%" HorizontalAlignment="Right" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{DynamicResource PrimaryTextBrush}" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="{DynamicResource CardBgBrush}"
+                            BorderBrush="{DynamicResource HairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10">
+                        <StackPanel>
+                            <TextBlock Text="QUICK ACTIONS" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,8" />
+                            <Button Style="{StaticResource AccentButtonStyle}" Click="OnToggleSourceEditorClick" Margin="0,0,0,6" Content="Show/Hide Source Editor" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="6" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" Style="{StaticResource BlueprintButtonStyle}" Click="OnResetZoomClick" Content="Reset 100%" />
+                                <Button Grid.Column="2" Style="{StaticResource BlueprintButtonStyle}" Click="OnReloadWebDocClick" Content="Reload" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
     </Grid>
 </UserControl>

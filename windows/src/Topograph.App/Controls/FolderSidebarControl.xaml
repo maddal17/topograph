@@ -37,7 +37,45 @@
 
         <!-- Workspace Content or Empty State -->
         <Grid Grid.Row="2">
-            <Grid x:Name="WorkspacePanel" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Collapsible Open Editors Section -->
+            <StackPanel x:Name="OpenEditorsSection" Grid.Row="0" Visibility="Collapsed">
+                <DockPanel Margin="8,5">
+                    <Button x:Name="CloseAllEditorsButton"
+                            DockPanel.Dock="Right"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="4,1"
+                            Click="OnCloseAllEditorsClick"
+                            ToolTip="Close All Open Editors">
+                        <TextBlock Text="✕ All" FontFamily="Cascadia Mono, Consolas" FontSize="9.5" />
+                    </Button>
+                    <Border DockPanel.Dock="Right"
+                            Background="{DynamicResource ControlBgBrush}"
+                            CornerRadius="8"
+                            Padding="5,0"
+                            Margin="0,0,4,0"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="OpenEditorsCountText" Text="0" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="9.5" Foreground="{DynamicResource SecondaryTextBrush}" />
+                    </Border>
+                    <Button Style="{StaticResource FlatIconButtonStyle}"
+                            Padding="2,1"
+                            HorizontalAlignment="Left"
+                            Click="OnToggleOpenEditorsClick">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="OpenEditorsChevron" Text="▾ " FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" />
+                            <TextBlock Text="OPEN EDITORS" FontFamily="Cascadia Mono, Consolas" FontWeight="Bold" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" />
+                        </StackPanel>
+                    </Button>
+                </DockPanel>
+                <StackPanel x:Name="OpenEditorsHostPanel" Margin="4,0,4,4" MaxHeight="180" />
+                <Border Height="1" Background="{DynamicResource HairlineBrush}" />
+            </StackPanel>
+
+            <Grid x:Name="WorkspacePanel" Grid.Row="1" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="1" />
@@ -182,6 +220,7 @@
 
             <!-- Empty Workspace State -->
             <StackPanel x:Name="EmptyStatePanel"
+                        Grid.Row="1"
                         VerticalAlignment="Center"
                         HorizontalAlignment="Center"
                         Margin="20">
@@ -191,7 +230,7 @@
                            FontSize="11.5"
                            HorizontalAlignment="Center"
                            Foreground="{DynamicResource SecondaryTextBrush}" />
-                <TextBlock Text="Open a folder to browse .puml and .bpmn files, drag-and-drop diagrams, or use Quick Open (Ctrl+P)."
+                <TextBlock Text="Open a folder to browse .puml, .bpmn, .md, and swagger files, drag-and-drop files, or use Quick Open (Ctrl+P)."
                            TextWrapping="Wrap"
                            TextAlignment="Center"
                            FontSize="11.5"

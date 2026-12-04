@@ -3,9 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<base href="http://topograph.local/spec.json" />
 <title>Topograph Swagger / OpenAPI Viewer</title>
-<link rel="stylesheet" href="topograph-swagger://app/swagger-ui.css" />
+<link rel="stylesheet" href="swagger-ui.css" />
 <style>
   :root {
     color-scheme: light dark;
@@ -162,9 +161,23 @@
 <body data-backdrop="light">
 <div id="swagger-error"></div>
 <div id="swagger-ui"></div>
-<script src="topograph-swagger://app/swagger-ui-bundle.js"></script>
+<script src="swagger-ui-bundle.js"></script>
 <script>
 (function () {
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+    const baseEl = document.createElement('base');
+    baseEl.setAttribute('href', 'http://topograph.local/spec.json');
+    document.head.appendChild(baseEl);
+  }
+
+  function postHostMessage(type, payload) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[type]) {
+      window.webkit.messageHandlers[type].postMessage(payload);
+    } else if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ type: type, payload: payload });
+    }
+  }
+
   let currentZoom = 100;
   let activeUI = null;
   let resizeTimer = null;
@@ -206,9 +219,7 @@
       const delta = e.deltaY < 0 ? 10 : -10;
       const next = Math.max(25, Math.min(250, currentZoom + delta));
       window.syncZoomState(next);
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zoomChanged) {
-        window.webkit.messageHandlers.zoomChanged.postMessage(next);
-      }
+      postHostMessage('zoomChanged', next);
     }
   }, { passive: false });
 
@@ -288,9 +299,7 @@
       errEl.appendChild(title);
       errEl.appendChild(body);
     }
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.swaggerError) {
-      window.webkit.messageHandlers.swaggerError.postMessage({ line: line, message: String(message) });
-    }
+    postHostMessage('swaggerError', { line: line, message: String(message) });
   }
 
   window.loadSpecFromURL = async function (url) {
@@ -359,14 +368,12 @@
         setTimeout(scheduleVirtualizerSync, 120);
 
         const durationMs = Math.max(1, Math.round(performance.now() - start));
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.swaggerRendered) {
-          window.webkit.messageHandlers.swaggerRendered.postMessage({
-            durationMs: durationMs,
-            endpointCount: endpointCount,
-            title: title,
-            version: version
-          });
-        }
+        postHostMessage('swaggerRendered', {
+          durationMs: durationMs,
+          endpointCount: endpointCount,
+          title: title,
+          version: version
+        });
       } else {
         const uiEl = document.getElementById('swagger-ui');
         if (uiEl) uiEl.innerHTML = '';
@@ -396,14 +403,12 @@
           const endpointCount = document.querySelectorAll('#swagger-ui .opblock').length;
           const titleEl = document.querySelector('#swagger-ui .info .title');
           const title = titleEl ? titleEl.textContent.trim() : '';
-          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.swaggerRendered) {
-            window.webkit.messageHandlers.swaggerRendered.postMessage({
-              durationMs: durationMs,
-              endpointCount: endpointCount,
-              title: title,
-              version: ''
-            });
-          }
+          postHostMessage('swaggerRendered', {
+            durationMs: durationMs,
+            endpointCount: endpointCount,
+            title: title,
+            version: ''
+          });
         }, 60);
       }
     } catch (err) {

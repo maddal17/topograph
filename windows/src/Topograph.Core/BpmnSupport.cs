@@ -10,6 +10,16 @@ public static class BpmnSupport
         "bpmn", "bpmn2"
     };
 
+    public static readonly HashSet<string> MarkdownExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "md", "markdown"
+    };
+
+    public static readonly HashSet<string> SwaggerExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "json", "yaml", "yml"
+    };
+
     public static DiagramDocumentMode DetectMode(string? filePath, string content)
     {
         if (!string.IsNullOrEmpty(filePath))
@@ -19,6 +29,17 @@ public static class BpmnSupport
             {
                 if (BpmnExtensions.Contains(ext)) return DiagramDocumentMode.Bpmn;
                 if (WorkspaceScanner.PlantUmlExtensions.Contains(ext)) return DiagramDocumentMode.PlantUML;
+                if (MarkdownExtensions.Contains(ext)) return DiagramDocumentMode.Markdown;
+                if (SwaggerExtensions.Contains(ext))
+                {
+                    var name = Path.GetFileName(filePath);
+                    if (name.Contains("swagger", StringComparison.OrdinalIgnoreCase)
+                        || name.Contains("openapi", StringComparison.OrdinalIgnoreCase)
+                        || SwaggerValidator.IsSwaggerContent(content))
+                    {
+                        return DiagramDocumentMode.Swagger;
+                    }
+                }
             }
         }
 
@@ -32,6 +53,11 @@ public static class BpmnSupport
             || (sample.Contains("<definitions", StringComparison.Ordinal) && sample.Contains("bpmndi", StringComparison.Ordinal)))
         {
             return DiagramDocumentMode.Bpmn;
+        }
+
+        if (SwaggerValidator.IsSwaggerContent(trimmed))
+        {
+            return DiagramDocumentMode.Swagger;
         }
 
         return DiagramDocumentMode.PlantUML;

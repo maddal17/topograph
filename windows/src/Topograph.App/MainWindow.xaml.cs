@@ -95,12 +95,19 @@ public partial class MainWindow : Window
             var dlg = new TextPromptDialog(title, message, _vm.AppearanceTheme) { Owner = this };
             return dlg.ShowDialog() == true ? dlg.EnteredText : null;
         };
+
+        _vm.ConfirmActionRequested += (title, message) =>
+        {
+            var res = MessageBox.Show(this, message, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+            return res == MessageBoxResult.OK;
+        };
     }
 
     private void WireControls()
     {
         SidebarControl.Bind(_vm);
         InspectorControl.Bind(_vm);
+        WelcomeStart.Bind(_vm);
         _vm.AttachBpmnBridge(BpmnPreview);
 
         CodeEditor.TextEdited += text => _vm.UpdateCodeFromEditor(text);
@@ -114,6 +121,13 @@ public partial class MainWindow : Window
         PlantUmlPreview.CopyJpegRequested += () => _ = _vm.CopyJpegToClipboardAsync();
         PlantUmlPreview.ExportJpegRequested += () => _vm.OpenExportJpegSheet();
         PlantUmlPreview.ZoomChangedFromViewport += z => _vm.ZoomPercent = z;
+
+        MarkdownPreview.Rendered += (ms, words) => Dispatcher.Invoke(() => _vm.HandleMarkdownRendered(ms, words));
+        MarkdownPreview.ZoomChangedFromViewport += z => Dispatcher.Invoke(() => _vm.ZoomPercent = z);
+
+        SwaggerPreview.Rendered += (ms, ep, title) => Dispatcher.Invoke(() => _vm.HandleSwaggerRendered(ms, ep, title));
+        SwaggerPreview.ErrorOccurred += (line, msg) => Dispatcher.Invoke(() => _vm.HandleSwaggerError(line, msg));
+        SwaggerPreview.ZoomChangedFromViewport += z => Dispatcher.Invoke(() => _vm.ZoomPercent = z);
 
         BpmnPreview.XmlChangedFromCanvas += (xml, w, h, count) => _vm.UpdateCodeFromBpmnCanvas(xml, w, h, count);
         BpmnPreview.Rendered += (w, h, ms, zp, count) => _vm.HandleBpmnRendered(w, h, ms, zp, count);
@@ -171,6 +185,11 @@ public partial class MainWindow : Window
         AddShortcut(Key.D, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.OpenCompareFilePanel());
         AddShortcut(Key.D, ModifierKeys.Control | ModifierKeys.Alt, () => _vm.CompareActiveWithGitHead());
         AddShortcut(Key.G, ModifierKeys.Control | ModifierKeys.Shift, () => _vm.ToggleGitSidebarFromStatusBar());
+        AddShortcut(Key.F11, ModifierKeys.None, () => _vm.ToggleDiagramFullScreen());
+        AddShortcut(Key.Escape, ModifierKeys.None, () =>
+        {
+            if (_vm.IsDiagramFullScreen) _vm.ToggleDiagramFullScreen();
+        });
     }
 
     private void ApplyTheme(StudioAppearanceTheme theme)
@@ -183,27 +202,113 @@ public partial class MainWindow : Window
     private void SyncAllUI()
     {
         Title = _vm.WindowTitle;
-        ActiveFileNameText.Text = _vm.CurrentFilePath is not null ? Path.GetFileName(_vm.CurrentFilePath) : _vm.DefaultUntitledFilename;
-        DirtyDot.Visibility = _vm.IsDirty ? Visibility.Visible : Visibility.Collapsed;
+        bool hasDoc = _vm.HasActiveDocument;
+        bool fullScreen = hasDoc && _vm.IsDiagramFullScreen;
+
+        var chromeVis = fullScreen ? Visibility.Collapsed : Visibility.Visible;
+        MainMenuBar.Visibility = chromeVis;
+        TopToolbarDock.Visibility = chromeVis;
+        ToolbarDivider1.Visibility = chromeVis;
+        BreadcrumbBar.Visibility = (fullScreen || !hasDoc) ? Visibility.Collapsed : Visibility.Visible;
+        ToolbarDivider2.Visibility = (fullScreen || !hasDoc) ? Visibility.Collapsed : Visibility.Visible;
+        FooterDivider.Visibility = chromeVis;
+        StatusBarBorder.Visibility = chromeVis;
+        ActivityBarBorder.Visibility = chromeVis;
+        ActivityBarSep.Visibility = chromeVis;
+        ActivityBarCol.Width = fullScreen ? new GridLength(0) : new GridLength(42);
+        ActivityBarSepCol.Width = fullScreen ? new GridLength(0) : new GridLength(1);
+        ExitFullScreenButton.Visibility = fullScreen ? Visibility.Visible : Visibility.Collapsed;
+
+        // Activity Bar states
+        SetToggleHighlight(ActivityFilesBtn, _vm.IsSidebarVisible && _vm.SidebarTab == SidebarTab.Files);
+        SetToggleHighlight(ActivitySearchBtn, false);
+        SetToggleHighlight(ActivityGitBtn, _vm.IsSidebarVisible && _vm.SidebarTab == SidebarTab.Git);
+        int gitCount = _vm.IsGitRepository ? _vm.GitWorkingChangesCount : 0;
+        ActivityGitBadge.Visibility = gitCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ActivityGitBadgeText.Text = gitCount.ToString();
+
+        // Top toolbar state
+        ActiveFileNameText.Text = hasDoc
+            ? (_vm.CurrentFilePath is not null ? Path.GetFileName(_vm.CurrentFilePath) : _vm.DefaultUntitledFilename)
+            : "Topograph";
+        DirtyDot.Visibility = (hasDoc && _vm.IsDirty) ? Visibility.Visible : Visibility.Collapsed;
 
         bool isBpmn = _vm.DocumentMode == DiagramDocumentMode.Bpmn;
+        bool isMarkdown = _vm.DocumentMode == DiagramDocumentMode.Markdown;
+        bool isSwagger = _vm.DocumentMode == DiagramDocumentMode.Swagger;
+        bool isDiagram = _vm.DocumentMode.IsDiagramFormat();
 
-        BpmnSimToolbarPanel.Visibility = (_vm.IsDiagramVisible && isBpmn && !_vm.IsCompareModeActive) ? Visibility.Visible : Visibility.Collapsed;
+        BpmnSimToolbarPanel.Visibility = (hasDoc && _vm.IsDiagramVisible && isBpmn && !_vm.IsCompareModeActive)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         SimToggleButton.Content = _vm.IsBpmnSimulationActive ? "■ Stop" : "▶ Simulate";
         SimResetButton.Visibility = _vm.IsBpmnSimulationActive ? Visibility.Visible : Visibility.Collapsed;
-        CompareToolbarButton.Content = _vm.IsCompareModeActive ? "Comparing ▾" : "Compare ▾";
-        CompareToolbarButton.SetResourceReference(Control.ForegroundProperty, _vm.IsCompareModeActive ? "AccentBrush" : "PrimaryTextBrush");
-        MenuCompareSaved.IsEnabled = _vm.CanCompareSavedOnDisk;
-        MenuCompareGitHead.IsEnabled = _vm.CanCompareActiveWithGitHead;
-        MenuExitCompare.IsEnabled = _vm.IsCompareModeActive;
 
-        ZoomToolbarPanel.Visibility = _vm.IsDiagramVisible ? Visibility.Visible : Visibility.Collapsed;
+        ZoomToolbarPanel.Visibility = (hasDoc && _vm.IsDiagramVisible) ? Visibility.Visible : Visibility.Collapsed;
         ZoomText.Text = $"{_vm.ZoomPercent}%";
         BackdropCombo.SelectedIndex = (int)_vm.CanvasBackdrop;
         QuickOpenButton.Visibility = _vm.WorkspaceFolderPath is not null ? Visibility.Visible : Visibility.Collapsed;
 
-        // Render status badge
-        if (_vm.IsRendering)
+        CompareToolbarButton.Visibility = (hasDoc && isDiagram) ? Visibility.Visible : Visibility.Collapsed;
+        CompareToolbarButton.Content = _vm.IsCompareModeActive ? "Comparing ▾" : "Compare ▾";
+        CompareToolbarButton.SetResourceReference(Control.ForegroundProperty, _vm.IsCompareModeActive ? "AccentBrush" : "PrimaryTextBrush");
+
+        ExportJpegPrimaryButton.Visibility = (hasDoc && isDiagram) ? Visibility.Visible : Visibility.Collapsed;
+        ExportMoreButton.Visibility = (hasDoc && isDiagram) ? Visibility.Visible : Visibility.Collapsed;
+
+        // Menu enabled states
+        bool hasFolder = _vm.WorkspaceFolderPath is not null;
+        MenuCloseFolder.IsEnabled = hasFolder;
+        MenuQuickOpen.IsEnabled = hasFolder;
+        MenuNewFolder.IsEnabled = hasFolder;
+        MenuLocateActive.IsEnabled = hasFolder && _vm.CurrentFilePath is not null;
+        MenuSave.IsEnabled = hasDoc;
+        MenuSaveAs.IsEnabled = hasDoc;
+        MenuSaveAll.IsEnabled = _vm.HasAnyUnsavedChanges;
+        MenuCopyJpeg.IsEnabled = hasDoc && isDiagram;
+        MenuExportJpeg.IsEnabled = hasDoc && isDiagram;
+        MenuExportPng.IsEnabled = hasDoc && isDiagram;
+        MenuExportSvg.IsEnabled = hasDoc && isDiagram;
+        MenuFullScreen.IsEnabled = hasDoc;
+        MenuFullScreen.IsChecked = fullScreen;
+        MenuZoomIn.IsEnabled = hasDoc;
+        MenuZoomOut.IsEnabled = hasDoc;
+        MenuResetZoom.IsEnabled = hasDoc;
+        MenuZoomFit.IsEnabled = hasDoc && isDiagram;
+        MenuCompareFile.IsEnabled = hasDoc && isDiagram;
+        MenuCompareSaved.IsEnabled = hasDoc && isDiagram && _vm.CanCompareSavedOnDisk;
+        MenuCompareGitHead.IsEnabled = hasDoc && isDiagram && _vm.CanCompareActiveWithGitHead;
+        MenuComparePasted.IsEnabled = hasDoc && isDiagram;
+        MenuCaptureSnapshot.IsEnabled = hasDoc && isDiagram;
+        MenuExitCompare.IsEnabled = _vm.IsCompareModeActive;
+        MenuToggleGitTab.IsEnabled = hasFolder;
+
+        bool gitBusy = _vm.IsRunningGitAction;
+        MenuGitRefresh.IsEnabled = _vm.IsGitRepository && !gitBusy;
+        MenuGitStageAll.IsEnabled = _vm.IsGitRepository && !gitBusy && _vm.GitWorkingChangesCount > 0;
+        MenuGitCommitPush.IsEnabled = _vm.IsGitRepository && !gitBusy;
+        MenuGitPush.IsEnabled = _vm.CanGitPush;
+        MenuGitPull.IsEnabled = _vm.IsGitRepository && !gitBusy && _vm.GitSnapshot.HasRemote;
+        MenuGitFetch.IsEnabled = _vm.IsGitRepository && !gitBusy && _vm.GitSnapshot.HasRemote;
+        MenuGitNewBranch.IsEnabled = _vm.IsGitRepository && !gitBusy;
+
+        // Render / header status badge
+        if (!hasDoc)
+        {
+            if (_vm.StatusMessage is { } startMsg)
+            {
+                RenderStatusText.Text = startMsg;
+                RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, _vm.StatusIsWarning ? "AccentAmberBrush" : "AccentNominalBrush");
+            }
+            else
+            {
+                RenderStatusText.Text = _vm.WorkspaceFolderPath is { } wsPath
+                    ? $"Folder: {Path.GetFileName(wsPath)}"
+                    : "Start";
+                RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+            }
+        }
+        else if (_vm.IsRendering)
         {
             RenderStatusText.Text = "Rendering\u2026";
             RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
@@ -223,6 +328,17 @@ public partial class MainWindow : Window
             RenderStatusText.Text = transient;
             RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, _vm.StatusIsWarning ? "AccentAmberBrush" : "AccentNominalBrush");
         }
+        else if (isMarkdown)
+        {
+            RenderStatusText.Text = $"Markdown \u2022 {_vm.MarkdownWordCount} words \u2022 {_vm.RenderDurationMs} ms";
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        }
+        else if (isSwagger)
+        {
+            var titlePrefix = string.IsNullOrEmpty(_vm.SwaggerSpecTitle) ? "Swagger" : _vm.SwaggerSpecTitle;
+            RenderStatusText.Text = $"{titlePrefix} \u2022 {_vm.SwaggerEndpointCount} endpoints \u2022 {_vm.RenderDurationMs} ms";
+            RenderStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        }
         else
         {
             var dimPart = _vm.DiagramPixelWidth > 0 ? $" ({_vm.DiagramPixelWidth}\u00D7{_vm.DiagramPixelHeight})" : string.Empty;
@@ -231,11 +347,13 @@ public partial class MainWindow : Window
         }
 
         // Syntax Error Banner
-        if (_vm.SyntaxError is { } bannerErr)
+        if (hasDoc && _vm.SyntaxError is { } bannerErr)
         {
             SyntaxErrorBanner.Visibility = Visibility.Visible;
             SyntaxErrorDetailText.Text = $"Line {bannerErr.Line}: {bannerErr.Message}";
-            ToggleErrorDiagramButton.Visibility = (!isBpmn && !string.IsNullOrEmpty(_vm.RawErrorSvg)) ? Visibility.Visible : Visibility.Collapsed;
+            ToggleErrorDiagramButton.Visibility = (isDiagram && !isBpmn && !string.IsNullOrEmpty(_vm.RawErrorSvg))
+                ? Visibility.Visible
+                : Visibility.Collapsed;
             ToggleErrorDiagramButton.Content = _vm.ShowRawErrorDiagram ? "Last Valid" : "Error View";
         }
         else
@@ -244,7 +362,7 @@ public partial class MainWindow : Window
         }
 
         // CallActivity Navigation History & Missing Target Banner
-        bool hasHistory = _vm.CanNavigateBack || _vm.CanNavigateForward;
+        bool hasHistory = hasDoc && (_vm.CanNavigateBack || _vm.CanNavigateForward);
         NavHistoryPanel.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
         if (_vm.NavigationBackEntry is { } backEntry)
         {
@@ -265,10 +383,10 @@ public partial class MainWindow : Window
         {
             NavForwardButton.Visibility = Visibility.Collapsed;
         }
-        MenuNavigateBack.IsEnabled = _vm.CanNavigateBack;
-        MenuNavigateForward.IsEnabled = _vm.CanNavigateForward;
+        MenuNavigateBack.IsEnabled = hasDoc && _vm.CanNavigateBack;
+        MenuNavigateForward.IsEnabled = hasDoc && _vm.CanNavigateForward;
 
-        if (isBpmn && _vm.CallActivityNavigationError is { } navErr)
+        if (hasDoc && isBpmn && _vm.CallActivityNavigationError is { } navErr)
         {
             CallNavErrorBanner.Visibility = Visibility.Visible;
             CallNavErrorText.Text = navErr.Message;
@@ -296,86 +414,190 @@ public partial class MainWindow : Window
         ApplyColumnVisibility();
 
         // Update Child Controls
-        CodeEditor.UpdateState(_vm.SourceCode, _vm.ActiveDocumentIdentity, _vm.DocumentMode, _vm.AppearanceTheme, _vm.SyntaxError?.Line);
-        if (_vm.IsCompareModeActive)
+        if (hasDoc)
         {
-            PlantUmlPreview.Visibility = Visibility.Collapsed;
-            BpmnPreview.Visibility = Visibility.Collapsed;
-            CompareHostGrid.Visibility = Visibility.Visible;
+            CodeEditor.UpdateState(_vm.SourceCode, _vm.ActiveDocumentIdentity, _vm.DocumentMode, _vm.AppearanceTheme, _vm.SyntaxError?.Line);
+            if (_vm.IsCompareModeActive)
+            {
+                PlantUmlPreview.Visibility = Visibility.Collapsed;
+                BpmnPreview.Visibility = Visibility.Collapsed;
+                MarkdownPreview.Visibility = Visibility.Collapsed;
+                SwaggerPreview.Visibility = Visibility.Collapsed;
+                CompareHostGrid.Visibility = Visibility.Visible;
 
-            CompareComputingText.Visibility = _vm.IsCompareComputing ? Visibility.Visible : Visibility.Collapsed;
-            CompareBaseLabel.Text = $"BASE: {_vm.CompareBaseDescriptor?.Label ?? "None"}";
-            CompareTargetLabel.Text = $"TARGET: {_vm.CompareTargetDescriptor?.Label ?? "Active"}";
+                CompareComputingText.Visibility = _vm.IsCompareComputing ? Visibility.Visible : Visibility.Collapsed;
+                CompareBaseLabel.Text = $"BASE: {_vm.CompareBaseDescriptor?.Label ?? "None"}";
+                CompareTargetLabel.Text = $"TARGET: {_vm.CompareTargetDescriptor?.Label ?? "Active"}";
 
-            SetToggleHighlight(LensDiffBtn, _vm.CompareLens == CompareLens.Diff);
-            SetToggleHighlight(LensOnionBtn, _vm.CompareLens == CompareLens.Onion);
-            SetToggleHighlight(LensSwipeBtn, _vm.CompareLens == CompareLens.Swipe);
-            SetToggleHighlight(LensSplitBtn, _vm.CompareLens == CompareLens.Split);
+                SetToggleHighlight(LensDiffBtn, _vm.CompareLens == CompareLens.Diff);
+                SetToggleHighlight(LensOnionBtn, _vm.CompareLens == CompareLens.Onion);
+                SetToggleHighlight(LensSwipeBtn, _vm.CompareLens == CompareLens.Swipe);
+                SetToggleHighlight(LensSplitBtn, _vm.CompareLens == CompareLens.Split);
 
-            OnionControlsPanel.Visibility = _vm.CompareLens == CompareLens.Onion ? Visibility.Visible : Visibility.Collapsed;
-            DiffControlsPanel.Visibility = _vm.CompareLens == CompareLens.Diff ? Visibility.Visible : Visibility.Collapsed;
-            bool isCompareBpmn = _vm.CompareDocumentMode == DiagramDocumentMode.Bpmn;
-            bool showOverlayAlign = isCompareBpmn || !_vm.ComparePreferUnifiedPlantUml || _vm.CompareReport?.Strategy == CompareStrategy.PlantUmlSvgOverlay;
-            OverlayAlignControlsPanel.Visibility = showOverlayAlign ? Visibility.Visible : Visibility.Collapsed;
-            TogglePlantUmlStrategyBtn.Visibility = (!isCompareBpmn && _vm.CompareCanToggleUnifiedPlantUml) ? Visibility.Visible : Visibility.Collapsed;
-            TogglePlantUmlStrategyBtn.Content = _vm.ComparePreferUnifiedPlantUml ? "Unified" : "SVG Overlay";
-            BlinkBaseBtn.Content = _vm.IsCompareBlinkingBase ? "Base ON" : "Blink";
+                OnionControlsPanel.Visibility = _vm.CompareLens == CompareLens.Onion ? Visibility.Visible : Visibility.Collapsed;
+                DiffControlsPanel.Visibility = _vm.CompareLens == CompareLens.Diff ? Visibility.Visible : Visibility.Collapsed;
+                bool isCompareBpmn = _vm.CompareDocumentMode == DiagramDocumentMode.Bpmn;
+                bool showOverlayAlign = isCompareBpmn || !_vm.ComparePreferUnifiedPlantUml || _vm.CompareReport?.Strategy == CompareStrategy.PlantUmlSvgOverlay;
+                OverlayAlignControlsPanel.Visibility = showOverlayAlign ? Visibility.Visible : Visibility.Collapsed;
+                TogglePlantUmlStrategyBtn.Visibility = (!isCompareBpmn && _vm.CompareCanToggleUnifiedPlantUml) ? Visibility.Visible : Visibility.Collapsed;
+                TogglePlantUmlStrategyBtn.Content = _vm.ComparePreferUnifiedPlantUml ? "Unified" : "SVG Overlay";
+                BlinkBaseBtn.Content = _vm.IsCompareBlinkingBase ? "Base ON" : "Blink";
 
-            if (Math.Abs(OnionOpacitySlider.Value - _vm.CompareOnionOpacity) > 0.01)
-                OnionOpacitySlider.Value = _vm.CompareOnionOpacity;
-            if (Math.Abs(ContextOpacitySlider.Value - _vm.CompareContextOpacity) > 0.01)
-                ContextOpacitySlider.Value = _vm.CompareContextOpacity;
-            CompareAutoAlignCheck.IsChecked = _vm.CompareAutoAlign;
+                if (Math.Abs(OnionOpacitySlider.Value - _vm.CompareOnionOpacity) > 0.01)
+                    OnionOpacitySlider.Value = _vm.CompareOnionOpacity;
+                if (Math.Abs(ContextOpacitySlider.Value - _vm.CompareContextOpacity) > 0.01)
+                    ContextOpacitySlider.Value = _vm.CompareContextOpacity;
+                CompareAutoAlignCheck.IsChecked = _vm.CompareAutoAlign;
 
-            ComparePreview.UpdateState(
-                _vm.ComparePayloadJson,
-                _vm.ComparePayloadRevision,
-                _vm.CompareSessionNonce,
-                _vm.CompareLens,
-                _vm.CompareOnionOpacity,
-                _vm.CompareContextOpacity,
-                _vm.CompareAutoAlign,
-                _vm.CompareShowAdded,
-                _vm.CompareShowRemoved,
-                _vm.CompareShowModified,
-                _vm.CompareShowMoved,
-                _vm.SelectedDiffItemId,
-                _vm.FocusDiffItemId,
-                _vm.FocusDiffItemNonce,
-                _vm.IsCompareBlinkingBase,
-                _vm.CanvasBackdrop,
-                _vm.ZoomPercent,
-                _vm.ZoomFitNonce);
-        }
-        else if (isBpmn)
-        {
-            CompareHostGrid.Visibility = Visibility.Collapsed;
-            PlantUmlPreview.Visibility = Visibility.Collapsed;
-            BpmnPreview.Visibility = Visibility.Visible;
-            BpmnPreview.UpdateState(
-                _vm.BpmnCanvasXml,
-                _vm.BpmnImportRevision,
-                _vm.ActiveDocumentIdentity,
-                _vm.ZoomPercent,
-                _vm.CanvasBackdrop,
-                _vm.ZoomFitNonce,
-                _vm.PreviewReloadNonce,
-                _vm.IsBpmnSimulationActive,
-                _vm.BpmnSimulationToggleNonce,
-                _vm.BpmnSimulationResetNonce);
+                ComparePreview.UpdateState(
+                    _vm.ComparePayloadJson,
+                    _vm.ComparePayloadRevision,
+                    _vm.CompareSessionNonce,
+                    _vm.CompareLens,
+                    _vm.CompareOnionOpacity,
+                    _vm.CompareContextOpacity,
+                    _vm.CompareAutoAlign,
+                    _vm.CompareShowAdded,
+                    _vm.CompareShowRemoved,
+                    _vm.CompareShowModified,
+                    _vm.CompareShowMoved,
+                    _vm.SelectedDiffItemId,
+                    _vm.FocusDiffItemId,
+                    _vm.FocusDiffItemNonce,
+                    _vm.IsCompareBlinkingBase,
+                    _vm.CanvasBackdrop,
+                    _vm.ZoomPercent,
+                    _vm.ZoomFitNonce);
+            }
+            else if (isBpmn)
+            {
+                CompareHostGrid.Visibility = Visibility.Collapsed;
+                PlantUmlPreview.Visibility = Visibility.Collapsed;
+                MarkdownPreview.Visibility = Visibility.Collapsed;
+                SwaggerPreview.Visibility = Visibility.Collapsed;
+                BpmnPreview.Visibility = Visibility.Visible;
+                BpmnPreview.UpdateState(
+                    _vm.BpmnCanvasXml,
+                    _vm.BpmnImportRevision,
+                    _vm.ActiveDocumentIdentity,
+                    _vm.ZoomPercent,
+                    _vm.CanvasBackdrop,
+                    _vm.ZoomFitNonce,
+                    _vm.PreviewReloadNonce,
+                    _vm.IsBpmnSimulationActive,
+                    _vm.BpmnSimulationToggleNonce,
+                    _vm.BpmnSimulationResetNonce);
+            }
+            else if (isMarkdown)
+            {
+                CompareHostGrid.Visibility = Visibility.Collapsed;
+                PlantUmlPreview.Visibility = Visibility.Collapsed;
+                BpmnPreview.Visibility = Visibility.Collapsed;
+                SwaggerPreview.Visibility = Visibility.Collapsed;
+                MarkdownPreview.Visibility = Visibility.Visible;
+                MarkdownPreview.UpdateState(
+                    _vm.SourceCode,
+                    _vm.CurrentFilePath,
+                    _vm.ActiveDocumentIdentity,
+                    _vm.WebPreviewRevision,
+                    _vm.ZoomPercent,
+                    _vm.CanvasBackdrop,
+                    _vm.PreviewReloadNonce);
+            }
+            else if (isSwagger)
+            {
+                CompareHostGrid.Visibility = Visibility.Collapsed;
+                PlantUmlPreview.Visibility = Visibility.Collapsed;
+                BpmnPreview.Visibility = Visibility.Collapsed;
+                MarkdownPreview.Visibility = Visibility.Collapsed;
+                SwaggerPreview.Visibility = Visibility.Visible;
+                SwaggerPreview.UpdateState(
+                    _vm.SourceCode,
+                    _vm.CurrentFilePath,
+                    _vm.ActiveDocumentIdentity,
+                    _vm.WebPreviewRevision,
+                    _vm.ZoomPercent,
+                    _vm.CanvasBackdrop,
+                    _vm.PreviewReloadNonce);
+            }
+            else
+            {
+                CompareHostGrid.Visibility = Visibility.Collapsed;
+                BpmnPreview.Visibility = Visibility.Collapsed;
+                MarkdownPreview.Visibility = Visibility.Collapsed;
+                SwaggerPreview.Visibility = Visibility.Collapsed;
+                PlantUmlPreview.Visibility = Visibility.Visible;
+                PlantUmlPreview.UpdateState(_vm.DisplayedSvg, _vm.ZoomPercent, _vm.CanvasBackdrop, _vm.ZoomFitNonce, _vm.PreviewReloadNonce);
+            }
         }
         else
         {
-            CompareHostGrid.Visibility = Visibility.Collapsed;
-            BpmnPreview.Visibility = Visibility.Collapsed;
-            PlantUmlPreview.Visibility = Visibility.Visible;
-            PlantUmlPreview.UpdateState(_vm.DisplayedSvg, _vm.ZoomPercent, _vm.CanvasBackdrop, _vm.ZoomFitNonce, _vm.PreviewReloadNonce);
+            WelcomeStart.RefreshUI();
         }
 
         // Telemetry Bar
-        TelemetryModeText.Text = _vm.IsCompareModeActive
-            ? $"COMPARE:{_vm.CompareLens.WireValue().ToUpperInvariant()}"
-            : (isBpmn ? "MODE:BPMN-2.0" : "MODE:PLANTUML");
+        if (!hasDoc)
+        {
+            TelemetryModeText.Text = "MODE:START";
+            TelemetryHealthText.Text = "READY";
+            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
+            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            TelemetryMetricsText.Text = string.Empty;
+        }
+        else
+        {
+            TelemetryModeText.Text = _vm.IsCompareModeActive
+                ? $"COMPARE:{_vm.CompareLens.WireValue().ToUpperInvariant()}"
+                : _vm.DocumentMode switch
+                {
+                    DiagramDocumentMode.Bpmn => "MODE:BPMN-2.0",
+                    DiagramDocumentMode.Markdown => "MODE:MARKDOWN",
+                    DiagramDocumentMode.Swagger => "MODE:SWAGGER",
+                    _ => "MODE:PLANTUML"
+                };
+
+            var modeMetric = _vm.DocumentMode switch
+            {
+                DiagramDocumentMode.Bpmn when _vm.BpmnElementCount > 0 => $"NODES:{_vm.BpmnElementCount}  |  ",
+                DiagramDocumentMode.Swagger when _vm.SwaggerEndpointCount > 0 => $"ENDPOINTS:{_vm.SwaggerEndpointCount}  |  ",
+                DiagramDocumentMode.Markdown when _vm.MarkdownWordCount > 0 => $"WORDS:{_vm.MarkdownWordCount}  |  ",
+                _ => string.Empty
+            };
+            var pxDim = _vm.DiagramPixelWidth > 0 ? $"{_vm.DiagramPixelWidth}\u00D7{_vm.DiagramPixelHeight}px  |  " : string.Empty;
+            TelemetryMetricsText.Text = $"{modeMetric}{pxDim}{_vm.RenderDurationMs}ms  |  {_vm.ZoomPercent}%  |  LN {_vm.CursorLine}:{_vm.CursorColumn} \u2022 {_vm.LineCount}L \u2022 UTF-8";
+
+            if (_vm.IsRendering)
+            {
+                TelemetryHealthText.Text = "RENDERING";
+                TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
+                TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            }
+            else if (_vm.EngineErrorMessage is not null)
+            {
+                TelemetryHealthText.Text = "ENGINE_ERR";
+                TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentDangerBrush");
+                TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentDangerBrush");
+            }
+            else if (_vm.SyntaxError is { } tErr)
+            {
+                TelemetryHealthText.Text = $"SYNTAX_ERR L{tErr.Line}";
+                TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentAmberBrush");
+                TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentAmberBrush");
+            }
+            else if (isBpmn && _vm.IsBpmnSimulationActive)
+            {
+                TelemetryHealthText.Text = "SIM:LIVE";
+                TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
+                TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+            }
+            else
+            {
+                TelemetryHealthText.Text = "NOMINAL";
+                TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
+                TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
+            }
+        }
+
         if (_vm.IsGitRepository)
         {
             TelemetryGitButton.Visibility = Visibility.Visible;
@@ -391,40 +613,6 @@ public partial class MainWindow : Window
         }
         TelemetryPathText.Text = _vm.TelemetryBufferPath;
         TelemetryThemeText.Text = _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint ? "UI:BLUEPRINT" : "UI:NATIVE";
-        var bpmnNodes = (isBpmn && _vm.BpmnElementCount > 0) ? $"NODES:{_vm.BpmnElementCount}  |  " : string.Empty;
-        var pxDim = _vm.DiagramPixelWidth > 0 ? $"{_vm.DiagramPixelWidth}\u00D7{_vm.DiagramPixelHeight}px  |  " : string.Empty;
-        TelemetryMetricsText.Text = $"{bpmnNodes}{pxDim}{_vm.RenderDurationMs}ms  |  {_vm.ZoomPercent}%  |  LN {_vm.CursorLine}:{_vm.CursorColumn} \u2022 {_vm.LineCount}L \u2022 UTF-8";
-
-        if (_vm.IsRendering)
-        {
-            TelemetryHealthText.Text = "RENDERING";
-            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
-            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-        }
-        else if (_vm.EngineErrorMessage is not null)
-        {
-            TelemetryHealthText.Text = "ENGINE_ERR";
-            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentDangerBrush");
-            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentDangerBrush");
-        }
-        else if (_vm.SyntaxError is { } tErr)
-        {
-            TelemetryHealthText.Text = $"SYNTAX_ERR L{tErr.Line}";
-            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentAmberBrush");
-            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentAmberBrush");
-        }
-        else if (isBpmn && _vm.IsBpmnSimulationActive)
-        {
-            TelemetryHealthText.Text = "SIM:LIVE";
-            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
-            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
-        }
-        else
-        {
-            TelemetryHealthText.Text = "NOMINAL";
-            TelemetryDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentNominalBrush");
-            TelemetryHealthText.SetResourceReference(TextBlock.ForegroundProperty, "AccentNominalBrush");
-        }
 
         // Menu check states + toggle button highlights
         MenuToggleSidebar.IsChecked = _vm.IsSidebarVisible;
@@ -437,6 +625,7 @@ public partial class MainWindow : Window
         SetToggleHighlight(PaneTextBtn, _vm.IsTextVisible);
         SetToggleHighlight(PaneDiagramBtn, _vm.IsDiagramVisible);
         SetToggleHighlight(PaneParamsBtn, _vm.IsInspectorVisible);
+        SetToggleHighlight(PaneFullScreenBtn, fullScreen);
         SetToggleHighlight(ThemeToggleBtn, _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint);
     }
 
@@ -448,15 +637,47 @@ public partial class MainWindow : Window
 
     private void ApplyColumnVisibility()
     {
-        bool s = _vm.IsSidebarVisible;
-        bool t = _vm.IsTextVisible;
-        bool d = _vm.IsDiagramVisible;
-        bool p = _vm.IsInspectorVisible;
+        bool hasDoc = _vm.HasActiveDocument;
+        bool fullScreen = hasDoc && _vm.IsDiagramFullScreen;
 
-        SidebarControl.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
-        SidebarCol.MinWidth = s ? 220 : 0;
-        SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
-        bool showS1 = s && (t || d || p);
+        if (!hasDoc)
+        {
+            bool s = _vm.IsSidebarVisible;
+            SidebarControl.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
+            SidebarCol.MinWidth = s ? 220 : 0;
+            SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
+            Splitter1.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
+            Splitter1Col.Width = s ? new GridLength(5) : new GridLength(0);
+
+            WelcomeStart.Visibility = Visibility.Visible;
+            EditorContainer.Visibility = Visibility.Collapsed;
+            PreviewContainer.Visibility = Visibility.Collapsed;
+            InspectorControl.Visibility = Visibility.Collapsed;
+            Splitter2.Visibility = Visibility.Collapsed;
+            Splitter3.Visibility = Visibility.Collapsed;
+
+            TextCol.MinWidth = 0;
+            TextCol.Width = new GridLength(1, GridUnitType.Star);
+            Splitter2Col.Width = new GridLength(0);
+            DiagramCol.MinWidth = 0;
+            DiagramCol.Width = new GridLength(0);
+            Splitter3Col.Width = new GridLength(0);
+            InspectorCol.MinWidth = 0;
+            InspectorCol.Width = new GridLength(0);
+            return;
+        }
+
+        WelcomeStart.Visibility = Visibility.Collapsed;
+
+        bool sPane = !fullScreen && _vm.IsSidebarVisible;
+        bool t = !fullScreen && _vm.IsTextVisible;
+        bool d = fullScreen || _vm.IsDiagramVisible;
+        bool p = !fullScreen && _vm.IsInspectorVisible;
+
+        SidebarControl.Visibility = sPane ? Visibility.Visible : Visibility.Collapsed;
+        SidebarCol.MinWidth = sPane ? 220 : 0;
+        SidebarCol.Width = sPane ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
+        bool showS1 = sPane && (t || d || p);
         Splitter1.Visibility = showS1 ? Visibility.Visible : Visibility.Collapsed;
         Splitter1Col.Width = showS1 ? new GridLength(5) : new GridLength(0);
 
@@ -575,6 +796,32 @@ public partial class MainWindow : Window
     private void OnToggleTextClick(object sender, RoutedEventArgs e) => _vm.ToggleTextPane();
     private void OnToggleDiagramClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramPane();
     private void OnToggleParamsClick(object sender, RoutedEventArgs e) => _vm.ToggleParamsPane();
+    private void OnToggleFullScreenClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramFullScreen();
+    private void OnActivityFilesClick(object sender, RoutedEventArgs e) => _vm.ToggleActivityTab(SidebarTab.Files);
+    private void OnActivitySearchClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.WorkspaceFolderPath is not null) _vm.OpenQuickOpen();
+        else _vm.OpenDocumentPanel();
+    }
+    private void OnActivityGitClick(object sender, RoutedEventArgs e) => _vm.ToggleActivityTab(SidebarTab.Git);
+    private void OnGitRefreshClick(object sender, RoutedEventArgs e) => _vm.RefreshGitStatus();
+    private void OnGitStageAllClick(object sender, RoutedEventArgs e) => _vm.GitStageAll();
+    private void OnGitCommitPushClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.CanGitCommit)
+        {
+            _vm.GitCommit(andPush: true);
+        }
+        else
+        {
+            _vm.ShowGitSidebarTab();
+            _vm.ShowTransientStatus("Enter a commit message in Source Control");
+        }
+    }
+    private void OnGitPushClick(object sender, RoutedEventArgs e) => _vm.GitPush();
+    private void OnGitPullClick(object sender, RoutedEventArgs e) => _vm.GitPull();
+    private void OnGitFetchClick(object sender, RoutedEventArgs e) => _vm.GitFetch();
+    private void OnGitNewBranchClick(object sender, RoutedEventArgs e) => _vm.PromptGitNewBranch();
     private void OnToggleThemeClick(object sender, RoutedEventArgs e) => _vm.ToggleAppearanceTheme();
     private void OnLocateActiveClick(object sender, RoutedEventArgs e) => _vm.LocateActiveFileInSidebar();
     private void OnNavigateBackClick(object sender, RoutedEventArgs e) => _vm.NavigateBack();
