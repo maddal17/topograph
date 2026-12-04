@@ -132,7 +132,13 @@ public final class StudioViewModel: ObservableObject {
     @Published public var engineErrorMessage: String?
 
     @Published public var zoomPercent: Int = 100
-    @Published public var canvasBackdrop: CanvasBackdrop = .light
+    @Published public var canvasBackdrop: CanvasBackdrop = .light {
+        didSet {
+            if hasFinishedInit && oldValue != canvasBackdrop {
+                persistWindowLayoutPreferences()
+            }
+        }
+    }
     @Published public var appearanceTheme: StudioAppearanceTheme = .blueprint
     @Published public var cursorLine: Int = 1
     @Published public var cursorColumn: Int = 1
@@ -148,6 +154,10 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isInspectorVisible: Bool = false
     @Published public var isDiagramFullScreen: Bool = false
     @Published public var diagramPlacement: DiagramPlacement = .beside
+    @Published public var sidebarWidth: CGFloat = 272
+    @Published public var textSplitRatio: CGFloat = 0.44
+    @Published public var verticalSplitRatio: CGFloat = 0.50
+    @Published public var inspectorWidth: CGFloat = 290
     @Published public private(set) var hasActiveDocument: Bool = false
     @Published public private(set) var openEditorURLs: [URL] = []
     @Published public private(set) var previewEditorCanonicalPath: String?
@@ -237,15 +247,38 @@ public final class StudioViewModel: ObservableObject {
     public let renderService = PlantUMLRenderService()
     public let templateStore: TemplateStore
 
+    private struct WindowLayoutPreferences: Codable {
+        var diagramPlacement: String
+        var isSidebarVisible: Bool
+        var sidebarTab: String
+        var isDiagramVisible: Bool
+        var plantUMLTextVisible: Bool
+        var plantUMLInspectorVisible: Bool
+        var bpmnTextVisible: Bool
+        var bpmnInspectorVisible: Bool
+        var markdownTextVisible: Bool
+        var markdownInspectorVisible: Bool
+        var swaggerTextVisible: Bool
+        var swaggerInspectorVisible: Bool
+        var sidebarWidth: Double
+        var textSplitRatio: Double
+        var verticalSplitRatio: Double
+        var inspectorWidth: Double
+        var canvasBackdrop: String
+    }
+
     private static let lastWorkspaceFolderDefaultsKey = "Topograph.lastOpenedWorkspaceFolderPath"
     private static let lastExpandedFoldersDefaultsKey = "Topograph.lastExpandedFolderPaths"
     private static let appearanceThemeDefaultsKey = "Topograph.appearanceTheme"
+    private static let windowLayoutDefaultsKey = "Topograph.windowLayoutPreferences"
     private static let legacyLastWorkspaceFolderDefaultsKey = "PlantUMLStudio.lastOpenedWorkspaceFolderPath"
     private static let legacyLastExpandedFoldersDefaultsKey = "PlantUMLStudio.lastExpandedFolderPaths"
     private static let legacyAppearanceThemeDefaultsKey = "PlantUMLStudio.appearanceTheme"
     private static let legacyBundleIdentifier = "com.plantumlstudio.app"
 
     private let userDefaults: UserDefaults
+    private let shouldPersistPreferences: Bool
+    private var hasFinishedInit = false
     private var isSyncingFromEditor = false
     private var isSyncingFromInspector = false
     private var isSyncingFromBPMNCanvas = false
@@ -303,6 +336,7 @@ public final class StudioViewModel: ObservableObject {
 
         self.templateStore = resolvedStore
         self.userDefaults = resolvedDefaults
+        self.shouldPersistPreferences = !isSelfTest || (userDefaults != nil)
         if userDefaults == nil && !isSelfTest {
             Self.migrateLegacyDefaultsIfNeeded(into: resolvedDefaults)
         }
@@ -345,9 +379,13 @@ public final class StudioViewModel: ObservableObject {
         if restoreWorkspace {
             restoreLastWorkspaceIfAvailable()
         }
+        if !isSelfTest || (userDefaults != nil) {
+            restoreWindowLayoutPreferences()
+        }
         if isSelfTest {
             scheduleRender(debounceNs: 10_000_000)
         }
+        self.hasFinishedInit = true
     }
 
     public var builtInTemplates: [DiagramTemplate] {
@@ -1908,7 +1946,7 @@ public final class StudioViewModel: ObservableObject {
             saveSessionVisibility(for: previousMode)
         }
 
-        guard previousMode != nextMode else { return }
+        if hasActiveDocument && previousMode == nextMode { return }
 
         if previousMode.isDiagramFormat != nextMode.isDiagramFormat {
             if previousMode.isDiagramFormat {
@@ -2246,9 +2284,11 @@ public final class StudioViewModel: ObservableObject {
         if isDiagramFullScreen {
             isDiagramFullScreen = false
             isSidebarVisible = true
+            persistWindowLayoutPreferences()
             return
         }
         isSidebarVisible.toggle()
+        persistWindowLayoutPreferences()
     }
 
     public func toggleActivityTab(_ tab: SidebarTab) {
@@ -2256,6 +2296,7 @@ public final class StudioViewModel: ObservableObject {
             isDiagramFullScreen = false
             sidebarTab = tab
             isSidebarVisible = true
+            persistWindowLayoutPreferences()
             return
         }
         if isSidebarVisible && sidebarTab == tab {
@@ -2264,6 +2305,7 @@ public final class StudioViewModel: ObservableObject {
             sidebarTab = tab
             isSidebarVisible = true
         }
+        persistWindowLayoutPreferences()
     }
 
     public func toggleDiagramPlacement() {
@@ -2274,6 +2316,7 @@ public final class StudioViewModel: ObservableObject {
             isDiagramVisible = true
         }
         diagramPlacement = (diagramPlacement == .beside) ? .below : .beside
+        persistWindowLayoutPreferences()
     }
 
     // MARK: - Open Editors Management
@@ -2516,6 +2559,7 @@ public final class StudioViewModel: ObservableObject {
             isDiagramFullScreen = false
             isTextVisible = true
             saveSessionVisibility(for: documentMode)
+            persistWindowLayoutPreferences()
             return
         }
         if isTextVisible && !isDiagramVisible && !isInspectorVisible {
@@ -2524,11 +2568,13 @@ public final class StudioViewModel: ObservableObject {
         }
         isTextVisible.toggle()
         saveSessionVisibility(for: documentMode)
+        persistWindowLayoutPreferences()
     }
 
     public func toggleDiagramPane() {
         if isDiagramFullScreen {
             isDiagramFullScreen = false
+            persistWindowLayoutPreferences()
             return
         }
         if isDiagramVisible && !isTextVisible && !isInspectorVisible {
@@ -2536,6 +2582,7 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         isDiagramVisible.toggle()
+        persistWindowLayoutPreferences()
     }
 
     public func toggleParamsPane() {
@@ -2543,6 +2590,7 @@ public final class StudioViewModel: ObservableObject {
             isDiagramFullScreen = false
             isInspectorVisible = true
             saveSessionVisibility(for: documentMode)
+            persistWindowLayoutPreferences()
             return
         }
         if isInspectorVisible && !isTextVisible && !isDiagramVisible {
@@ -2551,6 +2599,7 @@ public final class StudioViewModel: ObservableObject {
         }
         isInspectorVisible.toggle()
         saveSessionVisibility(for: documentMode)
+        persistWindowLayoutPreferences()
     }
 
     public func toggleDiagramFullScreen() {
@@ -2943,6 +2992,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func shutdown() {
+        persistWindowLayoutPreferences()
         compareTask?.cancel()
         gitRefreshTask?.cancel()
         gitFileHistoryTask?.cancel()
@@ -2961,6 +3011,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func shutdownAsync() async {
+        persistWindowLayoutPreferences()
         compareTask?.cancel()
         gitRefreshTask?.cancel()
         gitFileHistoryTask?.cancel()
@@ -2974,6 +3025,80 @@ public final class StudioViewModel: ObservableObject {
             appActiveObserver = nil
         }
         await renderService.shutdown()
+    }
+
+    public func persistWindowLayoutPreferences() {
+        guard shouldPersistPreferences else { return }
+        if hasActiveDocument {
+            saveSessionVisibility(for: documentMode)
+        }
+        let prefs = WindowLayoutPreferences(
+            diagramPlacement: diagramPlacement.rawValue,
+            isSidebarVisible: isSidebarVisible,
+            sidebarTab: sidebarTab.rawValue,
+            isDiagramVisible: isDiagramVisible,
+            plantUMLTextVisible: plantUMLSessionTextVisible,
+            plantUMLInspectorVisible: plantUMLSessionInspectorVisible,
+            bpmnTextVisible: bpmnSessionTextVisible,
+            bpmnInspectorVisible: bpmnSessionInspectorVisible,
+            markdownTextVisible: markdownSessionTextVisible,
+            markdownInspectorVisible: markdownSessionInspectorVisible,
+            swaggerTextVisible: swaggerSessionTextVisible,
+            swaggerInspectorVisible: swaggerSessionInspectorVisible,
+            sidebarWidth: Double(sidebarWidth),
+            textSplitRatio: Double(textSplitRatio),
+            verticalSplitRatio: Double(verticalSplitRatio),
+            inspectorWidth: Double(inspectorWidth),
+            canvasBackdrop: canvasBackdrop.rawValue
+        )
+        if let data = try? JSONEncoder().encode(prefs) {
+            userDefaults.set(data, forKey: Self.windowLayoutDefaultsKey)
+        }
+    }
+
+    private func restoreWindowLayoutPreferences() {
+        guard let data = userDefaults.data(forKey: Self.windowLayoutDefaultsKey),
+              let prefs = try? JSONDecoder().decode(WindowLayoutPreferences.self, from: data) else {
+            return
+        }
+        if let placement = DiagramPlacement(rawValue: prefs.diagramPlacement) {
+            diagramPlacement = placement
+        }
+        isSidebarVisible = prefs.isSidebarVisible
+        if let tab = SidebarTab(rawValue: prefs.sidebarTab) {
+            sidebarTab = tab
+        }
+        isDiagramVisible = prefs.isDiagramVisible
+        plantUMLSessionTextVisible = prefs.plantUMLTextVisible
+        plantUMLSessionInspectorVisible = prefs.plantUMLInspectorVisible
+        bpmnSessionTextVisible = prefs.bpmnTextVisible
+        bpmnSessionInspectorVisible = prefs.bpmnInspectorVisible
+        markdownSessionTextVisible = prefs.markdownTextVisible
+        markdownSessionInspectorVisible = prefs.markdownInspectorVisible
+        swaggerSessionTextVisible = prefs.swaggerTextVisible
+        swaggerSessionInspectorVisible = prefs.swaggerInspectorVisible
+
+        isTextVisible = plantUMLSessionTextVisible
+        isInspectorVisible = plantUMLSessionInspectorVisible
+        if !isTextVisible && !isDiagramVisible && !isInspectorVisible {
+            isDiagramVisible = true
+        }
+
+        if prefs.sidebarWidth.isFinite {
+            sidebarWidth = CGFloat(min(max(prefs.sidebarWidth, 220), 500))
+        }
+        if prefs.textSplitRatio.isFinite {
+            textSplitRatio = CGFloat(min(max(prefs.textSplitRatio, 0.15), 0.85))
+        }
+        if prefs.verticalSplitRatio.isFinite {
+            verticalSplitRatio = CGFloat(min(max(prefs.verticalSplitRatio, 0.15), 0.85))
+        }
+        if prefs.inspectorWidth.isFinite {
+            inspectorWidth = CGFloat(min(max(prefs.inspectorWidth, 250), 520))
+        }
+        if let backdrop = CanvasBackdrop(rawValue: prefs.canvasBackdrop) {
+            canvasBackdrop = backdrop
+        }
     }
 
     // MARK: - Helpers

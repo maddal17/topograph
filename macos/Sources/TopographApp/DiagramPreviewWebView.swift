@@ -68,10 +68,12 @@ struct DiagramPreviewWebView: NSViewRepresentable {
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
         userContentController.add(proxy, name: "zoomChanged")
         userContentController.add(proxy, name: "contextMenuRequested")
+        userContentController.add(proxy, name: "openExternalURL")
         config.userContentController = userContentController
 
         let webView = DiagramCanvasWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 640), configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         webView.onSafeReload = { [weak coordinator = context.coordinator] in
             coordinator?.handleSafeReloadFromWebView()
@@ -112,10 +114,11 @@ struct DiagramPreviewWebView: NSViewRepresentable {
         nsView.onSafeReload = nil
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "zoomChanged")
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "contextMenuRequested")
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "openExternalURL")
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var parent: DiagramPreviewWebView
         weak var webView: DiagramCanvasWebView?
         var isLoaded = false
@@ -193,7 +196,49 @@ struct DiagramPreviewWebView: NSViewRepresentable {
 
             if message.name == "contextMenuRequested", let payload = message.body as? [String: Any] {
                 handleContextMenuRequest(payload: payload)
+                return
             }
+
+            if message.name == "openExternalURL", let rawURL = message.body as? String {
+                _ = openExternalURLIfSafe(rawURL)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            if let url = navigationAction.request.url, openExternalURLIfSafe(url.absoluteString) {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let url = navigationAction.request.url {
+                _ = openExternalURLIfSafe(url.absoluteString)
+            }
+            return nil
+        }
+
+        @discardableResult
+        private func openExternalURLIfSafe(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" || scheme == "mailto" else {
+                return false
+            }
+            NSWorkspace.shared.open(url)
+            return true
         }
 
         private func handleContextMenuRequest(payload: [String: Any]) {
@@ -385,6 +430,12 @@ struct DiagramPreviewWebView: NSViewRepresentable {
   #svg-host svg {
     display: block;
     border-radius: 8px;
+  }
+  #svg-host a, #svg-host a * {
+    cursor: pointer;
+  }
+  #viewport.panning #svg-host a, #viewport.panning #svg-host a * {
+    cursor: grabbing;
   }
   #empty-state {
     color: #64748b;
@@ -669,22 +720,59 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     }
   });
 
-  // Drag-to-pan via Pointer Events (left mouse button without Control-click)
+  // Drag-to-pan via Pointer Events (left mouse button without Control-click),
+  // with click pass-through for SVG hyperlinks (<a href> / <a xlink:href>)
+  function findAnchor(target) {
+    return (target instanceof Element && target.closest) ? target.closest('a') : null;
+  }
+
+  function getAnchorHref(anchor) {
+    if (!anchor) return null;
+    const raw = anchor.getAttribute('href')
+      || anchor.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+      || anchor.getAttribute('xlink:href');
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  let isPointerDown = false;
   let isPanning = false;
+  let didDrag = false;
+  let downX = 0;
+  let downY = 0;
   let lastX = 0;
   let lastY = 0;
+  let pressedAnchor = null;
+
+  host.addEventListener('click', (e) => {
+    if (findAnchor(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
 
   viewport.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.ctrlKey) return;
-    isPanning = true;
+    isPointerDown = true;
+    isPanning = false;
+    didDrag = false;
+    downX = e.clientX;
+    downY = e.clientY;
     lastX = e.clientX;
     lastY = e.clientY;
-    viewport.classList.add('panning');
-    viewport.setPointerCapture(e.pointerId);
+    pressedAnchor = findAnchor(e.target);
   });
 
   viewport.addEventListener('pointermove', (e) => {
-    if (!isPanning) return;
+    if (!isPointerDown) return;
+    if (!didDrag) {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) < 4) return;
+      didDrag = true;
+      isPanning = true;
+      viewport.classList.add('panning');
+      try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
+    }
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX;
@@ -696,16 +784,29 @@ struct DiagramPreviewWebView: NSViewRepresentable {
   });
 
   function stopPan(e) {
-    if (!isPanning) return;
+    if (!isPointerDown) return;
+    const wasDrag = didDrag;
+    const anchor = pressedAnchor;
+    isPointerDown = false;
     isPanning = false;
+    didDrag = false;
+    pressedAnchor = null;
     viewport.classList.remove('panning');
-    try { viewport.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (wasDrag) {
+      try { viewport.releasePointerCapture(e.pointerId); } catch (_) {}
+    } else if (e.type === 'pointerup' && anchor) {
+      const href = getAnchorHref(anchor);
+      if (href && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openExternalURL) {
+        window.webkit.messageHandlers.openExternalURL.postMessage(href);
+      }
+    }
   }
   viewport.addEventListener('pointerup', stopPan);
   viewport.addEventListener('pointercancel', stopPan);
 
-  // Double-click resets to fit
-  viewport.addEventListener('dblclick', () => {
+  // Double-click resets to fit (ignore double-clicks on hyperlinks)
+  viewport.addEventListener('dblclick', (e) => {
+    if (findAnchor(e.target)) return;
     userModifiedView = false;
     fitAndCenter(true);
   });

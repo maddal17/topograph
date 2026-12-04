@@ -54,6 +54,7 @@
                 <MenuItem x:Name="MenuToggleText" Header="Toggle _Text Pane" InputGestureText="Ctrl+1" IsCheckable="True" Click="OnToggleTextClick" />
                 <MenuItem x:Name="MenuToggleDiagram" Header="Toggle _Diagram Pane" InputGestureText="Ctrl+2" IsCheckable="True" Click="OnToggleDiagramClick" />
                 <MenuItem x:Name="MenuToggleParams" Header="Toggle _Params Pane" InputGestureText="Ctrl+3" IsCheckable="True" Click="OnToggleParamsClick" />
+                <MenuItem x:Name="MenuDiagramPlacement" Header="Move Diagram _Below Editor" IsCheckable="True" Click="OnTogglePlacementClick" />
                 <MenuItem x:Name="MenuFullScreen" Header="_Whole Screen Diagram" InputGestureText="F11" IsCheckable="True" Click="OnToggleFullScreenClick" />
                 <Separator />
                 <MenuItem x:Name="MenuBlueprintTheme" Header="_Blueprint CAD Theme" InputGestureText="Ctrl+Alt+T" IsCheckable="True" Click="OnToggleThemeClick" />
@@ -169,6 +170,7 @@
                         CornerRadius="4"
                         Padding="2">
                     <StackPanel Orientation="Horizontal">
+                        <Button x:Name="PanePlacementBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnTogglePlacementClick" Content="Split" FontSize="11" ToolTip="Move Diagram Below / Beside Editor" />
                         <Button x:Name="PaneFilesBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleSidebarClick" Content="Files" FontSize="11" ToolTip="Toggle Files Sidebar (Ctrl+B)" />
                         <Button x:Name="PaneTextBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleTextClick" Content="Code" FontSize="11" ToolTip="Toggle Code Editor (Ctrl+1)" />
                         <Button x:Name="PaneDiagramBtn" Style="{StaticResource FlatIconButtonStyle}" Click="OnToggleDiagramClick" Content="Diagram" FontSize="11" ToolTip="Toggle Diagram Preview (Ctrl+2)" />
@@ -300,192 +302,224 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarCol" Width="272" MinWidth="220" />
                     <ColumnDefinition x:Name="Splitter1Col" Width="5" />
-                    <ColumnDefinition x:Name="TextCol" Width="1*" MinWidth="200" />
-                    <ColumnDefinition x:Name="Splitter2Col" Width="5" />
-                    <ColumnDefinition x:Name="DiagramCol" Width="1.25*" MinWidth="200" />
+                    <ColumnDefinition x:Name="CenterCol" Width="*" MinWidth="200" />
                     <ColumnDefinition x:Name="Splitter3Col" Width="5" />
                     <ColumnDefinition x:Name="InspectorCol" Width="290" MinWidth="240" />
                 </Grid.ColumnDefinitions>
 
                 <controls:FolderSidebarControl x:Name="SidebarControl" Grid.Column="0" />
 
-                <GridSplitter x:Name="Splitter1" Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+                <GridSplitter x:Name="Splitter1"
+                              Grid.Column="1"
+                              Width="5"
+                              HorizontalAlignment="Stretch"
+                              Background="{DynamicResource HairlineBrush}"
+                              ResizeBehavior="PreviousAndNext"
+                              DragCompleted="OnSidebarSplitterDragCompleted" />
 
                 <!-- Center Welcome Start Page (when no active document) -->
                 <controls:WelcomeStartControl x:Name="WelcomeStart"
                                               Grid.Column="2"
-                                              Grid.ColumnSpan="5"
+                                              Grid.ColumnSpan="3"
                                               Visibility="Visible" />
 
-                <!-- Editor Pane with Error Banner -->
-                <Grid x:Name="EditorContainer" Grid.Column="2" Visibility="Collapsed">
+                <!-- Editor + Preview Split Area (supports Beside or Below placement) -->
+                <Grid x:Name="EditorDiagramGrid" Grid.Column="2" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="TextCol" Width="0.44*" MinWidth="200" />
+                        <ColumnDefinition x:Name="Splitter2Col" Width="5" />
+                        <ColumnDefinition x:Name="DiagramCol" Width="0.56*" MinWidth="200" />
+                    </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
+                        <RowDefinition x:Name="TextRow" Height="*" />
+                        <RowDefinition x:Name="Splitter2Row" Height="0" />
+                        <RowDefinition x:Name="DiagramRow" Height="0" />
                     </Grid.RowDefinitions>
-                    <Border x:Name="SyntaxErrorBanner"
-                            Grid.Row="0"
-                            Visibility="Collapsed"
-                            Background="#28F59E0B"
-                            BorderBrush="{DynamicResource AccentAmberBrush}"
-                            BorderThickness="0,0,0,1"
-                            Padding="10,6">
-                        <DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Style="{StaticResource BlueprintButtonStyle}" Click="OnJumpToErrorClick" Content="Jump" Padding="8,2" />
-                                <Button x:Name="ToggleErrorDiagramButton" Style="{StaticResource BlueprintButtonStyle}" Margin="6,0,0,0" Click="OnToggleErrorViewClick" Content="Error View" Padding="8,2" />
-                            </StackPanel>
-                            <StackPanel>
-                                <TextBlock x:Name="SyntaxErrorDetailText" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AccentAmberBrush}" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="Showing last valid diagram while you edit" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" />
-                            </StackPanel>
-                        </DockPanel>
-                    </Border>
-                    <controls:CodeEditorControl x:Name="CodeEditor" Grid.Row="1" />
-                </Grid>
 
-                <GridSplitter x:Name="Splitter2" Grid.Column="3" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+                    <!-- Editor Pane with Error Banner -->
+                    <Grid x:Name="EditorContainer" Grid.Column="0" Grid.Row="0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border x:Name="SyntaxErrorBanner"
+                                Grid.Row="0"
+                                Visibility="Collapsed"
+                                Background="#28F59E0B"
+                                BorderBrush="{DynamicResource AccentAmberBrush}"
+                                BorderThickness="0,0,0,1"
+                                Padding="10,6">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource BlueprintButtonStyle}" Click="OnJumpToErrorClick" Content="Jump" Padding="8,2" />
+                                    <Button x:Name="ToggleErrorDiagramButton" Style="{StaticResource BlueprintButtonStyle}" Margin="6,0,0,0" Click="OnToggleErrorViewClick" Content="Error View" Padding="8,2" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock x:Name="SyntaxErrorDetailText" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AccentAmberBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="Showing last valid diagram while you edit" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <controls:CodeEditorControl x:Name="CodeEditor" Grid.Row="1" />
+                    </Grid>
 
-                <!-- Diagram / BPMN / Markdown / Swagger Preview Host -->
-                <Grid x:Name="PreviewContainer" Grid.Column="4" Visibility="Collapsed">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Border x:Name="CallNavErrorBanner"
-                            Grid.Row="0"
-                            Visibility="Collapsed"
-                            Background="#28F59E0B"
-                            BorderBrush="{DynamicResource AccentAmberBrush}"
-                            BorderThickness="0,0,0,1"
-                            Padding="10,6">
-                        <DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button x:Name="CallNavErrorActionButton"
-                                        Style="{StaticResource BlueprintButtonStyle}"
-                                        Padding="8,2"
-                                        Margin="8,0,4,0"
-                                        Click="OnCallNavErrorActionClick" />
-                                <Button Style="{StaticResource FlatIconButtonStyle}"
-                                        Content="✕"
-                                        FontSize="11"
-                                        Padding="5,1"
-                                        ToolTip="Dismiss"
-                                        Click="OnDismissCallNavErrorClick" />
-                            </StackPanel>
-                            <TextBlock x:Name="CallNavErrorText"
-                                       FontWeight="SemiBold"
-                                       FontSize="11.5"
-                                       Foreground="{DynamicResource AccentAmberBrush}"
-                                       VerticalAlignment="Center"
-                                       TextWrapping="Wrap" />
-                        </DockPanel>
-                    </Border>
-                    <Grid Grid.Row="1">
-                        <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
-                        <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
-                        <controls:MarkdownPreviewControl x:Name="MarkdownPreview" Visibility="Collapsed" />
-                        <controls:SwaggerPreviewControl x:Name="SwaggerPreview" Visibility="Collapsed" />
-                        <Grid x:Name="CompareHostGrid" Visibility="Collapsed">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="1" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
+                    <GridSplitter x:Name="Splitter2"
+                                  Grid.Column="1"
+                                  Grid.Row="0"
+                                  Width="5"
+                                  HorizontalAlignment="Stretch"
+                                  VerticalAlignment="Stretch"
+                                  Background="{DynamicResource HairlineBrush}"
+                                  ResizeBehavior="PreviousAndNext"
+                                  DragCompleted="OnEditorDiagramSplitterDragCompleted" />
 
-                            <!-- Compare Control Strip -->
-                            <Border Grid.Row="0" Background="{DynamicResource StatusBarBgBrush}" Padding="10,5">
-                                <DockPanel>
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock x:Name="CompareComputingText"
-                                                   Text="Computing…"
-                                                   FontSize="10.5"
-                                                   Foreground="{DynamicResource AccentBrush}"
-                                                   VerticalAlignment="Center"
-                                                   Margin="0,0,8,0"
-                                                   Visibility="Collapsed" />
-                                        <Button Style="{StaticResource BlueprintButtonStyle}"
-                                                Padding="9,2"
-                                                Click="OnExitCompareClick"
-                                                Content="Exit" />
-                                    </StackPanel>
+                    <!-- Diagram / BPMN / Markdown / Swagger Preview Host -->
+                    <Grid x:Name="PreviewContainer" Grid.Column="2" Grid.Row="0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border x:Name="CallNavErrorBanner"
+                                Grid.Row="0"
+                                Visibility="Collapsed"
+                                Background="#28F59E0B"
+                                BorderBrush="{DynamicResource AccentAmberBrush}"
+                                BorderThickness="0,0,0,1"
+                                Padding="10,6">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="CallNavErrorActionButton"
+                                            Style="{StaticResource BlueprintButtonStyle}"
+                                            Padding="8,2"
+                                            Margin="8,0,4,0"
+                                            Click="OnCallNavErrorActionClick" />
+                                    <Button Style="{StaticResource FlatIconButtonStyle}"
+                                            Content="✕"
+                                            FontSize="11"
+                                            Padding="5,1"
+                                            ToolTip="Dismiss"
+                                            Click="OnDismissCallNavErrorClick" />
+                                </StackPanel>
+                                <TextBlock x:Name="CallNavErrorText"
+                                           FontWeight="SemiBold"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource AccentAmberBrush}"
+                                           VerticalAlignment="Center"
+                                           TextWrapping="Wrap" />
+                            </DockPanel>
+                        </Border>
+                        <Grid Grid.Row="1">
+                            <controls:DiagramPreviewControl x:Name="PlantUmlPreview" />
+                            <controls:BpmnPreviewControl x:Name="BpmnPreview" Visibility="Collapsed" />
+                            <controls:MarkdownPreviewControl x:Name="MarkdownPreview" Visibility="Collapsed" />
+                            <controls:SwaggerPreviewControl x:Name="SwaggerPreview" Visibility="Collapsed" />
+                            <Grid x:Name="CompareHostGrid" Visibility="Collapsed">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="1" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
 
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="CompareBaseButton"
-                                                Style="{StaticResource BlueprintButtonStyle}"
-                                                Padding="7,2"
-                                                Click="OnCompareBaseMenuClick"
-                                                ToolTip="Choose Base diagram source (A)">
-                                            <TextBlock x:Name="CompareBaseLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentDangerBrush}" />
-                                        </Button>
-
-                                        <Button Style="{StaticResource FlatIconButtonStyle}"
-                                                Margin="3,0"
-                                                Padding="6,2"
-                                                Click="OnSwapCompareClick"
-                                                Content="⇄"
-                                                ToolTip="Swap Base ↔ Target" />
-
-                                        <Border Background="{DynamicResource ControlBgBrush}"
-                                                BorderBrush="{DynamicResource AccentNominalBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="4"
-                                                Padding="7,2">
-                                            <TextBlock x:Name="CompareTargetLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentNominalBrush}" />
-                                        </Border>
-
-                                        <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="8,0" />
-
-                                        <!-- Lens Selector -->
-                                        <Button x:Name="LensDiffBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Diff" FontSize="11" Click="OnLensDiffClick" />
-                                        <Button x:Name="LensOnionBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Onion" FontSize="11" Click="OnLensOnionClick" />
-                                        <Button x:Name="LensSwipeBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Swipe" FontSize="11" Click="OnLensSwipeClick" />
-                                        <Button x:Name="LensSplitBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Split" FontSize="11" Click="OnLensSplitClick" />
-
-                                        <!-- Onion Controls -->
-                                        <StackPanel x:Name="OnionControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Margin="8,0,0,0">
-                                            <TextBlock Text="Target" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
-                                            <Slider x:Name="OnionOpacitySlider" Minimum="0" Maximum="1" Width="76" Value="0.5" VerticalAlignment="Center" ValueChanged="OnOnionOpacityChanged" />
-                                            <Button x:Name="BlinkBaseBtn" Style="{StaticResource BlueprintButtonStyle}" Padding="7,2" Margin="6,0,0,0" Content="Blink" Click="OnBlinkBaseClick" />
+                                <!-- Compare Control Strip -->
+                                <Border Grid.Row="0" Background="{DynamicResource StatusBarBgBrush}" Padding="10,5">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock x:Name="CompareComputingText"
+                                                       Text="Computing…"
+                                                       FontSize="10.5"
+                                                       Foreground="{DynamicResource AccentBrush}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,8,0"
+                                                       Visibility="Collapsed" />
+                                            <Button Style="{StaticResource BlueprintButtonStyle}"
+                                                    Padding="9,2"
+                                                    Click="OnExitCompareClick"
+                                                    Content="Exit" />
                                         </StackPanel>
 
-                                        <!-- Diff Controls -->
-                                        <StackPanel x:Name="DiffControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                                            <StackPanel x:Name="OverlayAlignControlsPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="Dim" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
-                                                <Slider x:Name="ContextOpacitySlider" Minimum="0.1" Maximum="0.85" Width="64" Value="0.36" VerticalAlignment="Center" ValueChanged="OnContextOpacityChanged" />
-                                                <CheckBox x:Name="CompareAutoAlignCheck" Content="Align" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10.5" VerticalAlignment="Center" Margin="8,0,0,0" Checked="OnAutoAlignChanged" Unchecked="OnAutoAlignChanged" />
-                                            </StackPanel>
-                                            <Button x:Name="TogglePlantUmlStrategyBtn"
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="CompareBaseButton"
                                                     Style="{StaticResource BlueprintButtonStyle}"
                                                     Padding="7,2"
-                                                    Margin="8,0,0,0"
-                                                    Visibility="Collapsed"
-                                                    Click="OnTogglePlantUmlStrategyClick" />
+                                                    Click="OnCompareBaseMenuClick"
+                                                    ToolTip="Choose Base diagram source (A)">
+                                                <TextBlock x:Name="CompareBaseLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentDangerBrush}" />
+                                            </Button>
+
+                                            <Button Style="{StaticResource FlatIconButtonStyle}"
+                                                    Margin="3,0"
+                                                    Padding="6,2"
+                                                    Click="OnSwapCompareClick"
+                                                    Content="⇄"
+                                                    ToolTip="Swap Base ↔ Target" />
+
+                                            <Border Background="{DynamicResource ControlBgBrush}"
+                                                    BorderBrush="{DynamicResource AccentNominalBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="4"
+                                                    Padding="7,2">
+                                                <TextBlock x:Name="CompareTargetLabel" FontSize="10.5" MaxWidth="150" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentNominalBrush}" />
+                                            </Border>
+
+                                            <Border Width="1" Height="16" Background="{DynamicResource HairlineBrush}" Margin="8,0" />
+
+                                            <!-- Lens Selector -->
+                                            <Button x:Name="LensDiffBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Diff" FontSize="11" Click="OnLensDiffClick" />
+                                            <Button x:Name="LensOnionBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Onion" FontSize="11" Click="OnLensOnionClick" />
+                                            <Button x:Name="LensSwipeBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Swipe" FontSize="11" Click="OnLensSwipeClick" />
+                                            <Button x:Name="LensSplitBtn" Style="{StaticResource FlatIconButtonStyle}" Content="Split" FontSize="11" Click="OnLensSplitClick" />
+
+                                            <!-- Onion Controls -->
+                                            <StackPanel x:Name="OnionControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Margin="8,0,0,0">
+                                                <TextBlock Text="Target" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                                <Slider x:Name="OnionOpacitySlider" Minimum="0" Maximum="1" Width="76" Value="0.5" VerticalAlignment="Center" ValueChanged="OnOnionOpacityChanged" />
+                                                <Button x:Name="BlinkBaseBtn" Style="{StaticResource BlueprintButtonStyle}" Padding="7,2" Margin="6,0,0,0" Content="Blink" Click="OnBlinkBaseClick" />
+                                            </StackPanel>
+
+                                            <!-- Diff Controls -->
+                                            <StackPanel x:Name="DiffControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                                <StackPanel x:Name="OverlayAlignControlsPanel" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="Dim" FontSize="10.5" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                                    <Slider x:Name="ContextOpacitySlider" Minimum="0.1" Maximum="0.85" Width="64" Value="0.36" VerticalAlignment="Center" ValueChanged="OnContextOpacityChanged" />
+                                                    <CheckBox x:Name="CompareAutoAlignCheck" Content="Align" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10.5" VerticalAlignment="Center" Margin="8,0,0,0" Checked="OnAutoAlignChanged" Unchecked="OnAutoAlignChanged" />
+                                                </StackPanel>
+                                                <Button x:Name="TogglePlantUmlStrategyBtn"
+                                                        Style="{StaticResource BlueprintButtonStyle}"
+                                                        Padding="7,2"
+                                                        Margin="8,0,0,0"
+                                                        Visibility="Collapsed"
+                                                        Click="OnTogglePlantUmlStrategyClick" />
+                                            </StackPanel>
                                         </StackPanel>
-                                    </StackPanel>
-                                </DockPanel>
-                            </Border>
+                                    </DockPanel>
+                                </Border>
 
-                            <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
-                            <controls:ComparePreviewControl x:Name="ComparePreview" Grid.Row="2" />
+                                <Border Grid.Row="1" Background="{DynamicResource HairlineBrush}" />
+                                <controls:ComparePreviewControl x:Name="ComparePreview" Grid.Row="2" />
+                            </Grid>
+
+                            <Button x:Name="ExitFullScreenButton"
+                                    Visibility="Collapsed"
+                                    Style="{StaticResource BlueprintButtonStyle}"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="0,12,14,0"
+                                    Padding="10,4"
+                                    Content="Exit Whole Screen (F11)"
+                                    Click="OnToggleFullScreenClick" />
                         </Grid>
-
-                        <Button x:Name="ExitFullScreenButton"
-                                Visibility="Collapsed"
-                                Style="{StaticResource BlueprintButtonStyle}"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Top"
-                                Margin="0,12,14,0"
-                                Padding="10,4"
-                                Content="Exit Whole Screen (F11)"
-                                Click="OnToggleFullScreenClick" />
                     </Grid>
                 </Grid>
 
-                <GridSplitter x:Name="Splitter3" Grid.Column="5" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource HairlineBrush}" ResizeBehavior="PreviousAndNext" />
+                <GridSplitter x:Name="Splitter3"
+                              Grid.Column="3"
+                              Width="5"
+                              HorizontalAlignment="Stretch"
+                              Background="{DynamicResource HairlineBrush}"
+                              ResizeBehavior="PreviousAndNext"
+                              DragCompleted="OnInspectorSplitterDragCompleted" />
 
-                <controls:InspectorPanelControl x:Name="InspectorControl" Grid.Column="6" Visibility="Collapsed" />
+                <controls:InspectorPanelControl x:Name="InspectorControl" Grid.Column="4" Visibility="Collapsed" />
             </Grid>
         </Grid>
 

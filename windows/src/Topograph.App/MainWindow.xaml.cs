@@ -15,6 +15,8 @@ public partial class MainWindow : Window
 {
     private readonly StudioViewModel _vm;
     private readonly string? _initialLaunchPath;
+    private bool _hasRestoredWindowBounds;
+    private bool _hasInitializedSplitWidths;
 
     public MainWindow(string? initialLaunchPath = null)
     {
@@ -22,6 +24,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _vm = new StudioViewModel();
 
+        RestoreSavedWindowBounds();
         WireViewModel();
         WireControls();
         RegisterShortcuts();
@@ -29,6 +32,41 @@ public partial class MainWindow : Window
         Loaded += OnLoaded;
         Closing += OnClosing;
         Drop += OnFileDrop;
+    }
+
+    private void RestoreSavedWindowBounds()
+    {
+        Width = _vm.WindowWidth;
+        Height = _vm.WindowHeight;
+        if (_vm.WindowLeft is double left && _vm.WindowTop is double top)
+        {
+            var virtLeft = SystemParameters.VirtualScreenLeft;
+            var virtTop = SystemParameters.VirtualScreenTop;
+            var virtRight = virtLeft + SystemParameters.VirtualScreenWidth;
+            var virtBottom = virtTop + SystemParameters.VirtualScreenHeight;
+            if (left + Width >= virtLeft + 80 && left <= virtRight - 80
+                && top + Height >= virtTop + 80 && top <= virtBottom - 80)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = left;
+                Top = top;
+            }
+        }
+        if (_vm.IsWindowMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+        _hasRestoredWindowBounds = true;
+    }
+
+    private void PersistCurrentWindowBounds()
+    {
+        if (!_hasRestoredWindowBounds) return;
+        bool isMax = WindowState == WindowState.Maximized;
+        var rect = (WindowState == WindowState.Normal || RestoreBounds.IsEmpty)
+            ? new Rect(Left, Top, Width, Height)
+            : RestoreBounds;
+        _vm.UpdateWindowBounds(rect.Left, rect.Top, rect.Width, rect.Height, isMax);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -51,6 +89,7 @@ public partial class MainWindow : Window
             e.Cancel = true;
             return;
         }
+        PersistCurrentWindowBounds();
         await _vm.DisposeAsync();
     }
 
@@ -619,8 +658,11 @@ public partial class MainWindow : Window
         MenuToggleText.IsChecked = _vm.IsTextVisible;
         MenuToggleDiagram.IsChecked = _vm.IsDiagramVisible;
         MenuToggleParams.IsChecked = _vm.IsInspectorVisible;
+        MenuDiagramPlacement.IsChecked = _vm.DiagramPlacement == DiagramPlacement.Below;
         MenuBlueprintTheme.IsChecked = _vm.AppearanceTheme == StudioAppearanceTheme.Blueprint;
 
+        SetToggleHighlight(PanePlacementBtn, _vm.DiagramPlacement == DiagramPlacement.Below);
+        PanePlacementBtn.Content = _vm.DiagramPlacement == DiagramPlacement.Below ? "Below" : "Beside";
         SetToggleHighlight(PaneFilesBtn, _vm.IsSidebarVisible);
         SetToggleHighlight(PaneTextBtn, _vm.IsTextVisible);
         SetToggleHighlight(PaneDiagramBtn, _vm.IsDiagramVisible);
@@ -640,27 +682,33 @@ public partial class MainWindow : Window
         bool hasDoc = _vm.HasActiveDocument;
         bool fullScreen = hasDoc && _vm.IsDiagramFullScreen;
 
+        if (!_hasInitializedSplitWidths)
+        {
+            SidebarCol.Width = new GridLength(_vm.SidebarWidth);
+            InspectorCol.Width = new GridLength(_vm.InspectorWidth);
+            TextCol.Width = new GridLength(_vm.TextSplitRatio, GridUnitType.Star);
+            DiagramCol.Width = new GridLength(1.0 - _vm.TextSplitRatio, GridUnitType.Star);
+            TextRow.Height = new GridLength(_vm.VerticalSplitRatio, GridUnitType.Star);
+            DiagramRow.Height = new GridLength(1.0 - _vm.VerticalSplitRatio, GridUnitType.Star);
+            _hasInitializedSplitWidths = true;
+        }
+
         if (!hasDoc)
         {
             bool s = _vm.IsSidebarVisible;
             SidebarControl.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
             SidebarCol.MinWidth = s ? 220 : 0;
-            SidebarCol.Width = s ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
+            SidebarCol.Width = s ? new GridLength(_vm.SidebarWidth) : new GridLength(0);
             Splitter1.Visibility = s ? Visibility.Visible : Visibility.Collapsed;
             Splitter1Col.Width = s ? new GridLength(5) : new GridLength(0);
 
             WelcomeStart.Visibility = Visibility.Visible;
-            EditorContainer.Visibility = Visibility.Collapsed;
-            PreviewContainer.Visibility = Visibility.Collapsed;
+            EditorDiagramGrid.Visibility = Visibility.Collapsed;
             InspectorControl.Visibility = Visibility.Collapsed;
-            Splitter2.Visibility = Visibility.Collapsed;
             Splitter3.Visibility = Visibility.Collapsed;
 
-            TextCol.MinWidth = 0;
-            TextCol.Width = new GridLength(1, GridUnitType.Star);
-            Splitter2Col.Width = new GridLength(0);
-            DiagramCol.MinWidth = 0;
-            DiagramCol.Width = new GridLength(0);
+            CenterCol.MinWidth = 200;
+            CenterCol.Width = new GridLength(1, GridUnitType.Star);
             Splitter3Col.Width = new GridLength(0);
             InspectorCol.MinWidth = 0;
             InspectorCol.Width = new GridLength(0);
@@ -673,31 +721,127 @@ public partial class MainWindow : Window
         bool t = !fullScreen && _vm.IsTextVisible;
         bool d = fullScreen || _vm.IsDiagramVisible;
         bool p = !fullScreen && _vm.IsInspectorVisible;
+        bool below = !fullScreen && _vm.DiagramPlacement == DiagramPlacement.Below;
 
         SidebarControl.Visibility = sPane ? Visibility.Visible : Visibility.Collapsed;
         SidebarCol.MinWidth = sPane ? 220 : 0;
-        SidebarCol.Width = sPane ? (SidebarCol.Width.Value > 0 ? SidebarCol.Width : new GridLength(272)) : new GridLength(0);
+        SidebarCol.Width = sPane ? new GridLength(_vm.SidebarWidth) : new GridLength(0);
         bool showS1 = sPane && (t || d || p);
         Splitter1.Visibility = showS1 ? Visibility.Visible : Visibility.Collapsed;
         Splitter1Col.Width = showS1 ? new GridLength(5) : new GridLength(0);
 
-        EditorContainer.Visibility = t ? Visibility.Visible : Visibility.Collapsed;
-        TextCol.MinWidth = t ? 200 : 0;
-        TextCol.Width = t ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        bool showS2 = t && (d || p);
-        Splitter2.Visibility = showS2 ? Visibility.Visible : Visibility.Collapsed;
-        Splitter2Col.Width = showS2 ? new GridLength(5) : new GridLength(0);
+        bool showCenter = t || d;
+        EditorDiagramGrid.Visibility = showCenter ? Visibility.Visible : Visibility.Collapsed;
+        CenterCol.MinWidth = showCenter ? 200 : 0;
+        CenterCol.Width = showCenter ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
 
+        EditorContainer.Visibility = t ? Visibility.Visible : Visibility.Collapsed;
         PreviewContainer.Visibility = d ? Visibility.Visible : Visibility.Collapsed;
-        DiagramCol.MinWidth = d ? 200 : 0;
-        DiagramCol.Width = d ? new GridLength(1.25, GridUnitType.Star) : new GridLength(0);
-        bool showS3 = d && p;
+        bool showS2 = t && d;
+        Splitter2.Visibility = showS2 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (below)
+        {
+            Grid.SetColumn(EditorContainer, 0);
+            Grid.SetRow(EditorContainer, 0);
+            Grid.SetColumn(Splitter2, 0);
+            Grid.SetRow(Splitter2, 1);
+            Grid.SetColumn(PreviewContainer, 0);
+            Grid.SetRow(PreviewContainer, 2);
+
+            Splitter2.Width = double.NaN;
+            Splitter2.Height = 5;
+            Splitter2.ResizeDirection = GridResizeDirection.Rows;
+
+            TextCol.MinWidth = showCenter ? 200 : 0;
+            TextCol.Width = new GridLength(1, GridUnitType.Star);
+            Splitter2Col.Width = new GridLength(0);
+            DiagramCol.MinWidth = 0;
+            DiagramCol.Width = new GridLength(0);
+
+            TextRow.MinHeight = t ? 150 : 0;
+            TextRow.Height = t
+                ? (d ? new GridLength(_vm.VerticalSplitRatio, GridUnitType.Star) : new GridLength(1, GridUnitType.Star))
+                : new GridLength(0);
+            Splitter2Row.Height = showS2 ? new GridLength(5) : new GridLength(0);
+            DiagramRow.MinHeight = d ? 150 : 0;
+            DiagramRow.Height = d
+                ? (t ? new GridLength(1.0 - _vm.VerticalSplitRatio, GridUnitType.Star) : new GridLength(1, GridUnitType.Star))
+                : new GridLength(0);
+        }
+        else
+        {
+            Grid.SetColumn(EditorContainer, 0);
+            Grid.SetRow(EditorContainer, 0);
+            Grid.SetColumn(Splitter2, 1);
+            Grid.SetRow(Splitter2, 0);
+            Grid.SetColumn(PreviewContainer, 2);
+            Grid.SetRow(PreviewContainer, 0);
+
+            Splitter2.Width = 5;
+            Splitter2.Height = double.NaN;
+            Splitter2.ResizeDirection = GridResizeDirection.Columns;
+
+            TextRow.MinHeight = 0;
+            TextRow.Height = new GridLength(1, GridUnitType.Star);
+            Splitter2Row.Height = new GridLength(0);
+            DiagramRow.MinHeight = 0;
+            DiagramRow.Height = new GridLength(0);
+
+            TextCol.MinWidth = t ? 200 : 0;
+            TextCol.Width = t
+                ? (d ? new GridLength(_vm.TextSplitRatio, GridUnitType.Star) : new GridLength(1, GridUnitType.Star))
+                : new GridLength(0);
+            Splitter2Col.Width = showS2 ? new GridLength(5) : new GridLength(0);
+            DiagramCol.MinWidth = d ? 200 : 0;
+            DiagramCol.Width = d
+                ? (t ? new GridLength(1.0 - _vm.TextSplitRatio, GridUnitType.Star) : new GridLength(1, GridUnitType.Star))
+                : new GridLength(0);
+        }
+
+        bool showS3 = showCenter && p;
         Splitter3.Visibility = showS3 ? Visibility.Visible : Visibility.Collapsed;
         Splitter3Col.Width = showS3 ? new GridLength(5) : new GridLength(0);
 
         InspectorControl.Visibility = p ? Visibility.Visible : Visibility.Collapsed;
         InspectorCol.MinWidth = p ? 240 : 0;
-        InspectorCol.Width = p ? (InspectorCol.Width.Value > 0 ? InspectorCol.Width : new GridLength(290)) : new GridLength(0);
+        InspectorCol.Width = p ? new GridLength(_vm.InspectorWidth) : new GridLength(0);
+    }
+
+    private void OnSidebarSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (SidebarCol.ActualWidth >= 220)
+        {
+            _vm.UpdateSplitLayout(sidebarWidth: SidebarCol.ActualWidth);
+        }
+    }
+
+    private void OnEditorDiagramSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (_vm.DiagramPlacement == DiagramPlacement.Below)
+        {
+            double total = TextRow.ActualHeight + DiagramRow.ActualHeight;
+            if (total > 10)
+            {
+                _vm.UpdateSplitLayout(verticalSplitRatio: TextRow.ActualHeight / total);
+            }
+        }
+        else
+        {
+            double total = TextCol.ActualWidth + DiagramCol.ActualWidth;
+            if (total > 10)
+            {
+                _vm.UpdateSplitLayout(textSplitRatio: TextCol.ActualWidth / total);
+            }
+        }
+    }
+
+    private void OnInspectorSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (InspectorCol.ActualWidth >= 240)
+        {
+            _vm.UpdateSplitLayout(inspectorWidth: InspectorCol.ActualWidth);
+        }
     }
 
     private void RebuildBreadcrumbs()
@@ -796,6 +940,7 @@ public partial class MainWindow : Window
     private void OnToggleTextClick(object sender, RoutedEventArgs e) => _vm.ToggleTextPane();
     private void OnToggleDiagramClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramPane();
     private void OnToggleParamsClick(object sender, RoutedEventArgs e) => _vm.ToggleParamsPane();
+    private void OnTogglePlacementClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramPlacement();
     private void OnToggleFullScreenClick(object sender, RoutedEventArgs e) => _vm.ToggleDiagramFullScreen();
     private void OnActivityFilesClick(object sender, RoutedEventArgs e) => _vm.ToggleActivityTab(SidebarTab.Files);
     private void OnActivitySearchClick(object sender, RoutedEventArgs e)

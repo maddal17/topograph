@@ -130,11 +130,13 @@ extension StudioViewModel {
         } else {
             sidebarTab = .git
         }
+        persistWindowLayoutPreferences()
     }
 
     public func showGitSidebarTab() {
         isSidebarVisible = true
         sidebarTab = .git
+        persistWindowLayoutPreferences()
     }
 
     public func refreshGitStatus() {

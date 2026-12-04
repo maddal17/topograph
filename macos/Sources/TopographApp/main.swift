@@ -20,12 +20,20 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let contentView = StudioMainWindowView(viewModel: viewModel)
         let hostingController = NSHostingController(rootView: contentView)
 
+        let isSelfTest = CommandLine.arguments.contains("--self-test-ui")
         let window = NSWindow(contentViewController: hostingController)
         window.title = viewModel.windowTitle
         window.subtitle = viewModel.windowSubtitle
         window.setContentSize(NSSize(width: 1440, height: 880))
         window.minSize = NSSize(width: 1140, height: 680)
-        window.center()
+        if !isSelfTest {
+            if !window.setFrameUsingName("Topograph.MainWindowFrame") {
+                window.center()
+            }
+            window.setFrameAutosaveName("Topograph.MainWindowFrame")
+        } else {
+            window.center()
+        }
         window.delegate = self
         applyWindowTheme(viewModel.appearanceTheme, to: window)
         window.makeKeyAndOrderFront(nil)
@@ -691,6 +699,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             shouldRestoreWorkspaceOnLaunch: false
         )
         vm1.openFolder(at: tempWorkspace, autoSelectFirstDiagramIfCleanUntitled: false)
+        vm1.toggleDiagramPlacement()
+        vm1.sidebarWidth = 310
+        vm1.textSplitRatio = 0.38
+        vm1.canvasBackdrop = .grid
+        vm1.toggleSidebarPane()
+        vm1.persistWindowLayoutPreferences()
         try? await Task.sleep(nanoseconds: 350_000_000)
         await vm1.shutdownAsync()
 
@@ -704,6 +718,15 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             await vm2.shutdownAsync()
             persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
             await failSelfTest("Workspace folder failed to restore on launch: got \(String(describing: vm2.workspaceFolderURL))")
+        }
+        guard vm2.diagramPlacement == .below,
+              abs(vm2.sidebarWidth - 310) < 0.5,
+              abs(vm2.textSplitRatio - 0.38) < 0.01,
+              vm2.canvasBackdrop == .grid,
+              !vm2.isSidebarVisible else {
+            await vm2.shutdownAsync()
+            persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
+            await failSelfTest("Window layout preferences failed to restore across relaunch")
         }
         await vm2.shutdownAsync()
         persistDefaults.removePersistentDomain(forName: persistenceSuiteName)

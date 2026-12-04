@@ -6,10 +6,6 @@ import UniformTypeIdentifiers
 struct StudioMainWindowView: View {
     @ObservedObject var viewModel: StudioViewModel
 
-    @State private var sidebarWidth: CGFloat = 272
-    @State private var textSplitRatio: CGFloat = 0.44
-    @State private var verticalSplitRatio: CGFloat = 0.50
-    @State private var inspectorWidth: CGFloat = 290
     @State private var dragStartSidebarWidth: CGFloat?
     @State private var dragStartRatio: CGFloat?
     @State private var dragStartVerticalRatio: CGFloat?
@@ -82,7 +78,7 @@ struct StudioMainWindowView: View {
 
             if viewModel.isSidebarVisible {
                 let maxSidebar = max(220, min(500, remainingAfterActivity * 0.42))
-                let clampedSidebar = min(max(220, sidebarWidth), maxSidebar)
+                let clampedSidebar = min(max(220, viewModel.sidebarWidth), maxSidebar)
                 let contentWidth = max(320, remainingAfterActivity - clampedSidebar - dividerWidth)
 
                 FolderSidebarView(viewModel: viewModel)
@@ -95,10 +91,11 @@ struct StudioMainWindowView: View {
                             dragStartSidebarWidth = clampedSidebar
                         }
                         let base = dragStartSidebarWidth ?? clampedSidebar
-                        sidebarWidth = min(max(base + delta, 220), maxSidebar)
+                        viewModel.sidebarWidth = min(max(base + delta, 220), maxSidebar)
                     },
                     onEnded: {
                         dragStartSidebarWidth = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 
@@ -159,7 +156,7 @@ struct StudioMainWindowView: View {
             let minPaneH: CGFloat = 160
             let remainingH = max(minPaneH * 2, totalHeight - dividerSize)
             let maxTopH = max(minPaneH, remainingH - minPaneH)
-            let topH = min(max(remainingH * verticalSplitRatio, minPaneH), maxTopH)
+            let topH = min(max(remainingH * viewModel.verticalSplitRatio, minPaneH), maxTopH)
 
             VStack(spacing: 0) {
                 editorPane
@@ -169,14 +166,15 @@ struct StudioMainWindowView: View {
                     theme: theme,
                     onChanged: { delta in
                         if dragStartVerticalRatio == nil {
-                            dragStartVerticalRatio = verticalSplitRatio
+                            dragStartVerticalRatio = viewModel.verticalSplitRatio
                         }
-                        let base = dragStartVerticalRatio ?? verticalSplitRatio
+                        let base = dragStartVerticalRatio ?? viewModel.verticalSplitRatio
                         let next = (base * remainingH + delta) / max(1, remainingH)
-                        verticalSplitRatio = min(max(next, minPaneH / remainingH), maxTopH / remainingH)
+                        viewModel.verticalSplitRatio = min(max(next, minPaneH / remainingH), maxTopH / remainingH)
                     },
                     onEnded: {
                         dragStartVerticalRatio = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 
@@ -188,7 +186,7 @@ struct StudioMainWindowView: View {
             let minTextW: CGFloat = 220
             let remaining = max(280, totalWidth - dividerSize)
             let maxTextW = max(minTextW, remaining - minTextW)
-            let textW = min(max(remaining * textSplitRatio, minTextW), maxTextW)
+            let textW = min(max(remaining * viewModel.textSplitRatio, minTextW), maxTextW)
 
             HStack(spacing: 0) {
                 editorPane
@@ -198,14 +196,15 @@ struct StudioMainWindowView: View {
                     theme: theme,
                     onChanged: { delta in
                         if dragStartRatio == nil {
-                            dragStartRatio = textSplitRatio
+                            dragStartRatio = viewModel.textSplitRatio
                         }
-                        let base = dragStartRatio ?? textSplitRatio
+                        let base = dragStartRatio ?? viewModel.textSplitRatio
                         let next = (base * remaining + delta) / max(1, remaining)
-                        textSplitRatio = min(max(next, minTextW / remaining), maxTextW / remaining)
+                        viewModel.textSplitRatio = min(max(next, minTextW / remaining), maxTextW / remaining)
                     },
                     onEnded: {
                         dragStartRatio = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 
@@ -236,7 +235,7 @@ struct StudioMainWindowView: View {
         switch (showText, showDiagram, showParams) {
         case (true, true, true):
             let maxInspector = max(minInspectorW, totalWidth - 460)
-            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            let clampedInspector = min(max(minInspectorW, viewModel.inspectorWidth), maxInspector)
             let remaining = max(280, totalWidth - clampedInspector - dividerWidth)
 
             HStack(spacing: 0) {
@@ -249,10 +248,11 @@ struct StudioMainWindowView: View {
                             dragStartInspectorWidth = clampedInspector
                         }
                         let base = dragStartInspectorWidth ?? clampedInspector
-                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                        viewModel.inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
                     },
                     onEnded: {
                         dragStartInspectorWidth = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 
@@ -265,7 +265,7 @@ struct StudioMainWindowView: View {
 
         case (true, false, true):
             let maxInspector = max(minInspectorW, totalWidth - 300)
-            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            let clampedInspector = min(max(minInspectorW, viewModel.inspectorWidth), maxInspector)
             HStack(spacing: 0) {
                 editorPane
                     .frame(maxWidth: .infinity)
@@ -277,10 +277,11 @@ struct StudioMainWindowView: View {
                             dragStartInspectorWidth = clampedInspector
                         }
                         let base = dragStartInspectorWidth ?? clampedInspector
-                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                        viewModel.inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
                     },
                     onEnded: {
                         dragStartInspectorWidth = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 
@@ -290,7 +291,7 @@ struct StudioMainWindowView: View {
 
         case (false, true, true):
             let maxInspector = max(minInspectorW, totalWidth - 300)
-            let clampedInspector = min(max(minInspectorW, inspectorWidth), maxInspector)
+            let clampedInspector = min(max(minInspectorW, viewModel.inspectorWidth), maxInspector)
             HStack(spacing: 0) {
                 previewPane
                     .frame(maxWidth: .infinity)
@@ -302,10 +303,11 @@ struct StudioMainWindowView: View {
                             dragStartInspectorWidth = clampedInspector
                         }
                         let base = dragStartInspectorWidth ?? clampedInspector
-                        inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                        viewModel.inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
                     },
                     onEnded: {
                         dragStartInspectorWidth = nil
+                        viewModel.persistWindowLayoutPreferences()
                     }
                 )
 

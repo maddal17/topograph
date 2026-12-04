@@ -16,6 +16,12 @@ public enum CanvasBackdrop
     Dark
 }
 
+public enum DiagramPlacement
+{
+    Beside,
+    Below
+}
+
 public sealed record PathBreadcrumbSegment(
     string Id,
     string Name,
@@ -60,6 +66,28 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         public string? LastWorkspaceFolderPath { get; set; }
         public List<string> LastExpandedFolderPaths { get; set; } = [];
         public string? AppearanceTheme { get; set; }
+        public double? WindowLeft { get; set; }
+        public double? WindowTop { get; set; }
+        public double? WindowWidth { get; set; }
+        public double? WindowHeight { get; set; }
+        public bool? IsWindowMaximized { get; set; }
+        public string? DiagramPlacement { get; set; }
+        public bool? IsSidebarVisible { get; set; }
+        public string? SidebarTab { get; set; }
+        public bool? IsDiagramVisible { get; set; }
+        public bool? PlantUmlTextVisible { get; set; }
+        public bool? PlantUmlInspectorVisible { get; set; }
+        public bool? BpmnTextVisible { get; set; }
+        public bool? BpmnInspectorVisible { get; set; }
+        public bool? MarkdownTextVisible { get; set; }
+        public bool? MarkdownInspectorVisible { get; set; }
+        public bool? SwaggerTextVisible { get; set; }
+        public bool? SwaggerInspectorVisible { get; set; }
+        public double? SidebarWidth { get; set; }
+        public double? InspectorWidth { get; set; }
+        public double? TextSplitRatio { get; set; }
+        public double? VerticalSplitRatio { get; set; }
+        public string? CanvasBackdrop { get; set; }
     }
 
     private static readonly JsonSerializerOptions SettingsJsonOptions = new() { WriteIndented = true };
@@ -94,6 +122,17 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private bool _hasActiveDocument;
     private bool _isDiagramFullScreen;
+    private DiagramPlacement _diagramPlacement = DiagramPlacement.Beside;
+    private double _sidebarWidth = 272;
+    private double _inspectorWidth = 290;
+    private double _textSplitRatio = 0.44;
+    private double _verticalSplitRatio = 0.50;
+    private double? _windowLeft;
+    private double? _windowTop;
+    private double _windowWidth = 1440;
+    private double _windowHeight = 880;
+    private bool _isWindowMaximized;
+    private bool _hasFinishedInit;
     private readonly List<string> _openEditorPaths = [];
     private string? _previewEditorCanonicalPath;
 
@@ -198,10 +237,23 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             }
             OpenFolder(settings.LastWorkspaceFolderPath, autoSelectFirstDiagramIfCleanUntitled: false, preserveExpanded: true);
         }
+
+        RestoreLayoutSettings(settings);
+        _hasFinishedInit = true;
     }
 
     public bool HasActiveDocument => _hasActiveDocument;
     public bool IsDiagramFullScreen => _isDiagramFullScreen;
+    public DiagramPlacement DiagramPlacement => _diagramPlacement;
+    public double SidebarWidth => _sidebarWidth;
+    public double InspectorWidth => _inspectorWidth;
+    public double TextSplitRatio => _textSplitRatio;
+    public double VerticalSplitRatio => _verticalSplitRatio;
+    public double? WindowLeft => _windowLeft;
+    public double? WindowTop => _windowTop;
+    public double WindowWidth => _windowWidth;
+    public double WindowHeight => _windowHeight;
+    public bool IsWindowMaximized => _isWindowMaximized;
     public string SourceCode => _sourceCode;
     public DiagramParameters Params => _params;
     public string? CurrentFilePath => _currentFilePath;
@@ -243,7 +295,13 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public CanvasBackdrop CanvasBackdrop
     {
         get => _canvasBackdrop;
-        set => SetProperty(ref _canvasBackdrop, value);
+        set
+        {
+            if (SetProperty(ref _canvasBackdrop, value) && _hasFinishedInit)
+            {
+                SaveSettings();
+            }
+        }
     }
     public StudioAppearanceTheme AppearanceTheme => _appearanceTheme;
     public int CursorLine => _cursorLine;
@@ -1287,6 +1345,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _isSidebarVisible = !_isSidebarVisible;
         OnPropertyChanged(nameof(IsDiagramFullScreen));
         OnPropertyChanged(nameof(IsSidebarVisible));
+        SaveSettings();
     }
 
     public void ToggleActivityTab(SidebarTab tab)
@@ -1298,6 +1357,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             _isSidebarVisible = true;
             OnPropertyChanged(nameof(IsDiagramFullScreen));
             OnPropertyChanged(nameof(IsSidebarVisible));
+            SaveSettings();
             return;
         }
         if (_isSidebarVisible && _sidebarTab == tab)
@@ -1310,6 +1370,47 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             _isSidebarVisible = true;
         }
         OnPropertyChanged(nameof(IsSidebarVisible));
+        SaveSettings();
+    }
+
+    public void ToggleDiagramPlacement()
+    {
+        if (_isDiagramFullScreen)
+        {
+            _isDiagramFullScreen = false;
+            OnPropertyChanged(nameof(IsDiagramFullScreen));
+        }
+        if (!_isDiagramVisible)
+        {
+            _isDiagramVisible = true;
+            OnPropertyChanged(nameof(IsDiagramVisible));
+        }
+        _diagramPlacement = _diagramPlacement == DiagramPlacement.Beside ? DiagramPlacement.Below : DiagramPlacement.Beside;
+        OnPropertyChanged(nameof(DiagramPlacement));
+        SaveSettings();
+    }
+
+    public void UpdateSplitLayout(double? sidebarWidth = null, double? inspectorWidth = null, double? textSplitRatio = null, double? verticalSplitRatio = null)
+    {
+        if (sidebarWidth is double sw && double.IsFinite(sw))
+            _sidebarWidth = Math.Clamp(sw, 220, 500);
+        if (inspectorWidth is double iw && double.IsFinite(iw))
+            _inspectorWidth = Math.Clamp(iw, 240, 520);
+        if (textSplitRatio is double tr && double.IsFinite(tr))
+            _textSplitRatio = Math.Clamp(tr, 0.15, 0.85);
+        if (verticalSplitRatio is double vr && double.IsFinite(vr))
+            _verticalSplitRatio = Math.Clamp(vr, 0.15, 0.85);
+        SaveSettings();
+    }
+
+    public void UpdateWindowBounds(double left, double top, double width, double height, bool isMaximized)
+    {
+        if (double.IsFinite(left)) _windowLeft = left;
+        if (double.IsFinite(top)) _windowTop = top;
+        if (double.IsFinite(width) && width >= 600) _windowWidth = width;
+        if (double.IsFinite(height) && height >= 400) _windowHeight = height;
+        _isWindowMaximized = isMaximized;
+        SaveSettings();
     }
 
     public void ToggleDiagramFullScreen()
@@ -1334,6 +1435,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _isTextVisible = !_isTextVisible;
         OnPropertyChanged(nameof(IsTextVisible));
         SaveSessionVisibilityForMode(_documentMode);
+        SaveSettings();
     }
 
     public void ToggleDiagramPane()
@@ -1345,6 +1447,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         _isDiagramVisible = !_isDiagramVisible;
         OnPropertyChanged(nameof(IsDiagramVisible));
+        SaveSettings();
     }
 
     public void ToggleParamsPane()
@@ -1357,6 +1460,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _isInspectorVisible = !_isInspectorVisible;
         OnPropertyChanged(nameof(IsInspectorVisible));
         SaveSessionVisibilityForMode(_documentMode);
+        SaveSettings();
     }
 
     // MARK: - Open Editors & Start Page
@@ -2079,7 +2183,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             SaveSessionVisibilityForMode(previousMode);
         }
 
-        if (previousMode == nextMode) return;
+        if (_hasActiveDocument && previousMode == nextMode) return;
 
         if (_hasActiveDocument && previousMode.IsDiagramFormat() != nextMode.IsDiagramFormat())
         {
@@ -2514,6 +2618,57 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    private void RestoreLayoutSettings(PersistedSettings settings)
+    {
+        if (Enum.TryParse<DiagramPlacement>(settings.DiagramPlacement, out var placement))
+            _diagramPlacement = placement;
+        if (settings.IsSidebarVisible is bool sb)
+            _isSidebarVisible = sb;
+        if (Enum.TryParse<SidebarTab>(settings.SidebarTab, out var sbTab))
+            _sidebarTab = sbTab;
+        if (settings.IsDiagramVisible is bool dv)
+            _isDiagramVisible = dv;
+
+        if (settings.PlantUmlTextVisible is bool pt) _plantUmlSessionTextVisible = pt;
+        if (settings.PlantUmlInspectorVisible is bool pi) _plantUmlSessionInspectorVisible = pi;
+        if (settings.BpmnTextVisible is bool bt) _bpmnSessionTextVisible = bt;
+        if (settings.BpmnInspectorVisible is bool bi) _bpmnSessionInspectorVisible = bi;
+        if (settings.MarkdownTextVisible is bool mt) _markdownSessionTextVisible = mt;
+        if (settings.MarkdownInspectorVisible is bool mi) _markdownSessionInspectorVisible = mi;
+        if (settings.SwaggerTextVisible is bool st) _swaggerSessionTextVisible = st;
+        if (settings.SwaggerInspectorVisible is bool si) _swaggerSessionInspectorVisible = si;
+
+        _isTextVisible = _plantUmlSessionTextVisible;
+        _isInspectorVisible = _plantUmlSessionInspectorVisible;
+        if (!_isTextVisible && !_isDiagramVisible && !_isInspectorVisible)
+        {
+            _isDiagramVisible = true;
+        }
+
+        if (settings.SidebarWidth is double sw && double.IsFinite(sw))
+            _sidebarWidth = Math.Clamp(sw, 220, 500);
+        if (settings.InspectorWidth is double iw && double.IsFinite(iw))
+            _inspectorWidth = Math.Clamp(iw, 240, 520);
+        if (settings.TextSplitRatio is double tr && double.IsFinite(tr))
+            _textSplitRatio = Math.Clamp(tr, 0.15, 0.85);
+        if (settings.VerticalSplitRatio is double vr && double.IsFinite(vr))
+            _verticalSplitRatio = Math.Clamp(vr, 0.15, 0.85);
+
+        if (settings.WindowWidth is double ww && double.IsFinite(ww) && ww >= 600)
+            _windowWidth = ww;
+        if (settings.WindowHeight is double wh && double.IsFinite(wh) && wh >= 400)
+            _windowHeight = wh;
+        if (settings.WindowLeft is double wl && double.IsFinite(wl))
+            _windowLeft = wl;
+        if (settings.WindowTop is double wt && double.IsFinite(wt))
+            _windowTop = wt;
+        if (settings.IsWindowMaximized is bool max)
+            _isWindowMaximized = max;
+
+        if (Enum.TryParse<CanvasBackdrop>(settings.CanvasBackdrop, out var bd))
+            _canvasBackdrop = bd;
+    }
+
     private PersistedSettings LoadSettings()
     {
         try
@@ -2532,13 +2687,39 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     {
         try
         {
+            if (_hasActiveDocument)
+            {
+                SaveSessionVisibilityForMode(_documentMode);
+            }
             var dir = Path.GetDirectoryName(_settingsPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var settings = new PersistedSettings
             {
                 LastWorkspaceFolderPath = _workspaceFolderPath,
                 LastExpandedFolderPaths = [.. _expandedFolderPaths],
-                AppearanceTheme = _appearanceTheme.ToString()
+                AppearanceTheme = _appearanceTheme.ToString(),
+                WindowLeft = _windowLeft,
+                WindowTop = _windowTop,
+                WindowWidth = _windowWidth,
+                WindowHeight = _windowHeight,
+                IsWindowMaximized = _isWindowMaximized,
+                DiagramPlacement = _diagramPlacement.ToString(),
+                IsSidebarVisible = _isSidebarVisible,
+                SidebarTab = _sidebarTab.ToString(),
+                IsDiagramVisible = _isDiagramVisible,
+                PlantUmlTextVisible = _plantUmlSessionTextVisible,
+                PlantUmlInspectorVisible = _plantUmlSessionInspectorVisible,
+                BpmnTextVisible = _bpmnSessionTextVisible,
+                BpmnInspectorVisible = _bpmnSessionInspectorVisible,
+                MarkdownTextVisible = _markdownSessionTextVisible,
+                MarkdownInspectorVisible = _markdownSessionInspectorVisible,
+                SwaggerTextVisible = _swaggerSessionTextVisible,
+                SwaggerInspectorVisible = _swaggerSessionInspectorVisible,
+                SidebarWidth = _sidebarWidth,
+                InspectorWidth = _inspectorWidth,
+                TextSplitRatio = _textSplitRatio,
+                VerticalSplitRatio = _verticalSplitRatio,
+                CanvasBackdrop = _canvasBackdrop.ToString()
             };
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(settings, SettingsJsonOptions));
         }

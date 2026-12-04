@@ -226,6 +226,7 @@ public sealed partial class StudioViewModel
         {
             SidebarTab = SidebarTab.Git;
         }
+        SaveSettings();
     }
 
     public void ShowGitSidebarTab()
@@ -236,6 +237,7 @@ public sealed partial class StudioViewModel
             OnPropertyChanged(nameof(IsSidebarVisible));
         }
         SidebarTab = SidebarTab.Git;
+        SaveSettings();
     }
 
     public void ClearGitState()

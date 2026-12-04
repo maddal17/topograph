@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -58,6 +59,8 @@ public partial class DiagramPreviewControl : UserControl
             WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             WebView.CoreWebView2.Settings.AreDevToolsEnabled = true;
             WebView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            WebView.CoreWebView2.NavigationStarting += OnNavigationStarting;
+            WebView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
             WebView.NavigationCompleted += OnNavigationCompleted;
 
             var plantUmlDir = ResolvePlantUmlResourceDir();
@@ -163,8 +166,48 @@ public partial class DiagramPreviewControl : UserControl
                 var payload = root.GetProperty("payload");
                 ShowNativeContextMenu(payload);
             }
+            else if (type == "openExternalURL"
+                && root.TryGetProperty("payload", out var urlEl)
+                && urlEl.ValueKind == JsonValueKind.String)
+            {
+                OpenExternalUrlIfSafe(urlEl.GetString());
+            }
         }
         catch { }
+    }
+
+    private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)
+            && !string.Equals(uri.Host, VirtualHost, StringComparison.OrdinalIgnoreCase)
+            && OpenExternalUrlIfSafe(e.Uri))
+        {
+            e.Cancel = true;
+        }
+    }
+
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        if (OpenExternalUrlIfSafe(e.Uri))
+        {
+            e.Handled = true;
+        }
+    }
+
+    private static bool OpenExternalUrlIfSafe(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme is not ("http" or "https" or "mailto")) return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void ShowNativeContextMenu(JsonElement payload)
