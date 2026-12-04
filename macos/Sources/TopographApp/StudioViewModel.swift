@@ -148,6 +148,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isInspectorVisible: Bool = false
     @Published public var isDiagramFullScreen: Bool = false
     @Published public var diagramPlacement: DiagramPlacement = .beside
+    @Published public private(set) var hasActiveDocument: Bool = false
     @Published public private(set) var openEditorURLs: [URL] = []
     @Published public private(set) var previewEditorCanonicalPath: String?
     @Published public var isOpenEditorsExpanded: Bool = true
@@ -221,7 +222,11 @@ public final class StudioViewModel: ObservableObject {
     @Published public var expandedGitCommitHashes: Set<String> = []
     @Published public var gitCommitFilesCache: [String: [GitCommitFileChange]] = [:]
     @Published public var loadingGitCommitHashes: Set<String> = []
-    @Published public var gitShowDiagramsOnly: Bool = true
+    @Published public var gitShowDiagramsOnly: Bool = false
+    @Published public var gitCommitMessage: String = ""
+    @Published public var isRunningGitAction: Bool = false
+    @Published public var gitActionStatusText: String?
+    @Published public var gitLastErrorMessage: String?
 
     var compareRevision: UInt64 = 0
     var compareTask: Task<Void, Never>?
@@ -312,9 +317,18 @@ public final class StudioViewModel: ObservableObject {
         let firstTemplate = loadedTemplates.first ?? TemplateStore.factoryBuiltIns[0]
         self.templates = loadedTemplates
         self.suggestedUntitledStem = firstTemplate.kind.suggestedFileStem
-        self.sourceCode = firstTemplate.code
-        self.currentSavedBaseline = firstTemplate.code
-        self.params = DiagramParamsSyncEngine.parse(from: firstTemplate.code)
+        if isSelfTest {
+            self.hasActiveDocument = true
+            self.isInspectorVisible = true
+            self.sourceCode = firstTemplate.code
+            self.currentSavedBaseline = firstTemplate.code
+            self.params = DiagramParamsSyncEngine.parse(from: firstTemplate.code)
+        } else {
+            self.hasActiveDocument = false
+            self.sourceCode = ""
+            self.currentSavedBaseline = nil
+            self.params = DiagramParameters()
+        }
         self.refreshLineCount()
 
         self.appActiveObserver = NotificationCenter.default.addObserver(
@@ -331,7 +345,9 @@ public final class StudioViewModel: ObservableObject {
         if restoreWorkspace {
             restoreLastWorkspaceIfAvailable()
         }
-        scheduleRender(debounceNs: 10_000_000)
+        if isSelfTest {
+            scheduleRender(debounceNs: 10_000_000)
+        }
     }
 
     public var builtInTemplates: [DiagramTemplate] {
@@ -363,6 +379,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public var windowTitle: String {
+        guard hasActiveDocument else { return "Topograph" }
         let filename = currentFileURL?.lastPathComponent ?? defaultUntitledFilename
         return isDirty ? "\(filename) — Edited" : filename
     }
@@ -1013,6 +1030,13 @@ public final class StudioViewModel: ObservableObject {
         showTransientStatus("Discarded changes in \(node.name)")
     }
 
+    func clearUnsavedBuffer(forCanonicalPath canonicalPath: String) {
+        unsavedBuffers.removeValue(forKey: canonicalPath)
+        if canonicalPath == activeCanonicalFilePath {
+            isDirty = false
+        }
+    }
+
     private func writeContent(to url: URL) -> Bool {
         let standardized = url.standardizedFileURL
         let key = WorkspaceScanner.canonicalPath(for: standardized)
@@ -1052,7 +1076,7 @@ public final class StudioViewModel: ObservableObject {
             return false
         }
         let folderURL = URL(fileURLWithPath: savedPath, isDirectory: true)
-        openFolder(at: folderURL, autoSelectFirstDiagramIfCleanUntitled: true, restoreSavedExpansion: true)
+        openFolder(at: folderURL, autoSelectFirstDiagramIfCleanUntitled: false, restoreSavedExpansion: true)
         return true
     }
 
@@ -1067,7 +1091,7 @@ public final class StudioViewModel: ObservableObject {
         panel.directoryURL = workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
 
         if panel.runModal() == .OK, let url = panel.url {
-            openFolder(at: url)
+            openFolder(at: url, autoSelectFirstDiagramIfCleanUntitled: false)
         }
     }
 
@@ -1163,6 +1187,9 @@ public final class StudioViewModel: ObservableObject {
         workspaceScanTask?.cancel()
         clearNavigationHistory()
         clearGitState()
+        previewEditorCanonicalPath = nil
+        openEditorURLs.removeAll()
+        clearToWelcomePage()
         workspaceFolderURL = nil
         workspaceScanResult = nil
         expandedFolderPaths.removeAll()
@@ -1877,7 +1904,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     private func applyPaneVisibility(from previousMode: DiagramDocumentMode, to nextMode: DiagramDocumentMode) {
-        saveSessionVisibility(for: previousMode)
+        if hasActiveDocument {
+            saveSessionVisibility(for: previousMode)
+        }
 
         guard previousMode != nextMode else { return }
 
@@ -1928,6 +1957,7 @@ public final class StudioViewModel: ObservableObject {
         let previousMode = documentMode
         let detectedMode = BPMNSupport.detectMode(for: url, content: code)
         applyPaneVisibility(from: previousMode, to: detectedMode)
+        hasActiveDocument = true
         documentMode = detectedMode
         isBPMNSimulationActive = false
         sourceCode = code
@@ -2267,7 +2297,7 @@ public final class StudioViewModel: ObservableObject {
             )
         }
 
-        if currentFileURL == nil {
+        if hasActiveDocument && currentFileURL == nil {
             let untitledItem = OpenEditorItem(
                 id: "untitled:\(untitledSessionID.uuidString)",
                 url: nil,
@@ -2282,6 +2312,39 @@ public final class StudioViewModel: ObservableObject {
         }
 
         return items
+    }
+
+    public func clearToWelcomePage() {
+        if isCompareModeActive {
+            exitCompareMode()
+        }
+        isSyncingFromInspector = true
+        isSyncingFromBPMNCanvas = true
+        renderTask?.cancel()
+        bpmnImportTask?.cancel()
+        webPreviewTask?.cancel()
+
+        hasActiveDocument = false
+        currentFileURL = nil
+        currentSavedBaseline = nil
+        isDirty = false
+        isDiagramFullScreen = false
+        documentMode = .plantUML
+        isBPMNSimulationActive = false
+        sourceCode = ""
+        refreshLineCount()
+        lastValidSVG = ""
+        syntaxError = nil
+        rawErrorSVG = nil
+        showRawErrorDiagram = false
+        engineErrorMessage = nil
+        bpmnElementCount = 0
+        swaggerEndpointCount = 0
+        swaggerSpecTitle = nil
+        markdownWordCount = 0
+        params = DiagramParameters()
+        isSyncingFromInspector = false
+        isSyncingFromBPMNCanvas = false
     }
 
     private func openEditorSubtitlePath(for url: URL) -> String? {
@@ -2383,7 +2446,7 @@ public final class StudioViewModel: ObservableObject {
 
         previewEditorCanonicalPath = nil
         openEditorURLs.removeAll()
-        createBlankDiagram()
+        clearToWelcomePage()
     }
 
     private func confirmAndResolveDirtyEditors(_ items: [OpenEditorItem]) -> Bool {
@@ -2436,14 +2499,14 @@ public final class StudioViewModel: ObservableObject {
                     let nextIdx = min(removedIndex ?? 0, openEditorURLs.count - 1)
                     openFile(at: openEditorURLs[nextIdx])
                 } else {
-                    createBlankDiagram()
+                    clearToWelcomePage()
                 }
             }
         } else if item.isActive {
             if !openEditorURLs.isEmpty {
                 openFile(at: openEditorURLs[0])
             } else {
-                createBlankDiagram()
+                clearToWelcomePage()
             }
         }
     }

@@ -13,7 +13,7 @@ extension StudioViewModel {
     }
 
     public var canCompareActiveWithGitHead: Bool {
-        isGitRepository && currentFileURL != nil && gitRelativePathForActiveFile != nil
+        hasActiveDocument && isGitRepository && currentFileURL != nil && gitRelativePathForActiveFile != nil
     }
 
     /// Merges git porcelain working-tree changes with unsaved in-memory edits on tracked workspace files
@@ -59,6 +59,28 @@ extension StudioViewModel {
         effectiveGitChanges.count
     }
 
+    public var stagedGitChanges: [GitChangedFile] {
+        visibleGitChanges.filter { $0.stagedStatus != nil }
+    }
+
+    public var unstagedGitChanges: [GitChangedFile] {
+        visibleGitChanges.filter { $0.unstagedStatus != nil }
+    }
+
+    public var canGitCommit: Bool {
+        isGitRepository
+            && !isRunningGitAction
+            && !gitCommitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (gitWorkingChangesCount > 0 || !stagedGitChanges.isEmpty)
+    }
+
+    public var canGitPush: Bool {
+        isGitRepository
+            && !isRunningGitAction
+            && gitSnapshot.hasRemote
+            && !gitSnapshot.isDetachedHead
+    }
+
     public func gitStatus(forCanonicalPath canonicalPath: String) -> GitChangeStatus? {
         if let status = gitSnapshot.statusByCanonicalPath[canonicalPath] {
             return status
@@ -90,6 +112,10 @@ extension StudioViewModel {
         expandedGitCommitHashes.removeAll()
         gitCommitFilesCache.removeAll()
         loadingGitCommitHashes.removeAll()
+        gitCommitMessage = ""
+        isRunningGitAction = false
+        gitActionStatusText = nil
+        gitLastErrorMessage = nil
         if sidebarTab == .git {
             sidebarTab = .files
         }
@@ -445,6 +471,261 @@ extension StudioViewModel {
                 targetFileURL: file.fullURL,
                 documentMode: mode
             )
+        }
+    }
+
+    // MARK: - Git Write, Branch & Remote Actions
+
+    public func dismissGitError() {
+        gitLastErrorMessage = nil
+    }
+
+    public func gitStageFile(_ change: GitChangedFile) {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        guard saveDirtyBufferIfNeeded(for: change) else { return }
+        let relPath = change.relativePath
+        performGitAction(
+            statusText: "Staging \(change.fileName)…",
+            successStatus: "Staged \(change.fileName)",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.stageFiles([relPath], repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitUnstageFile(_ change: GitChangedFile) {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        let relPath = change.relativePath
+        performGitAction(
+            statusText: "Unstaging \(change.fileName)…",
+            successStatus: "Unstaged \(change.fileName)",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.unstageFiles([relPath], repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitStageAll() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        if hasAnyUnsavedChanges {
+            guard saveAllDocuments() else { return }
+        }
+        performGitAction(
+            statusText: "Staging all changes…",
+            successStatus: "Staged all changes",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.stageAll(repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitUnstageAll() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        performGitAction(
+            statusText: "Unstaging all changes…",
+            successStatus: "Unstaged all changes",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.unstageAll(repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitDiscardFile(_ change: GitChangedFile) {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = change.effectiveStatus == .untracked && !change.isStaged
+            ? "Delete untracked file “\(change.fileName)”?"
+            : "Discard changes in “\(change.fileName)”?"
+        alert.informativeText = change.effectiveStatus == .untracked && !change.isStaged
+            ? "This untracked file will be permanently removed from disk."
+            : "All uncommitted changes to \(change.relativePath) will be lost."
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        clearUnsavedBuffer(forCanonicalPath: change.canonicalPath)
+
+        performGitAction(
+            statusText: "Discarding \(change.fileName)…",
+            successStatus: "Discarded \(change.fileName)",
+            reloadWorkspaceAndBuffer: true
+        ) {
+            GitService.discardFileChanges(change, repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitCommit(andPush: Bool = false) {
+        let trimmed = gitCommitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            gitLastErrorMessage = "Enter a commit message before committing."
+            showTransientStatus("Enter a commit message", isWarning: true)
+            return
+        }
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+
+        if hasAnyUnsavedChanges {
+            guard saveAllDocuments() else { return }
+        }
+
+        performGitAction(
+            statusText: andPush ? "Committing & pushing…" : "Committing changes…",
+            successStatus: andPush ? "Committed changes" : "Committed: \(trimmed)",
+            reloadWorkspaceAndBuffer: false,
+            operation: {
+                GitService.commit(message: trimmed, stageAllIfNoneStaged: true, repoRootURL: repoRoot)
+            },
+            onSuccess: { [weak self] _ in
+                guard let self else { return }
+                self.gitCommitMessage = ""
+                if andPush {
+                    self.gitPush()
+                }
+            }
+        )
+    }
+
+    public func gitPush() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        let branch = gitSnapshot.isDetachedHead ? nil : gitSnapshot.branchName
+        performGitAction(
+            statusText: "Pushing to remote…",
+            successStatus: "Pushed to remote",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.push(repoRootURL: repoRoot, branchName: branch, setUpstreamIfNeeded: true)
+        }
+    }
+
+    public func gitPull() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        if hasAnyUnsavedChanges {
+            guard confirmDiscardIfDirty() else { return }
+        }
+        performGitAction(
+            statusText: "Pulling from remote…",
+            successStatus: "Pulled latest changes",
+            reloadWorkspaceAndBuffer: true
+        ) {
+            GitService.pull(repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitFetch() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        performGitAction(
+            statusText: "Fetching from remote…",
+            successStatus: "Fetched remote updates",
+            reloadWorkspaceAndBuffer: false
+        ) {
+            GitService.fetch(repoRootURL: repoRoot)
+        }
+    }
+
+    public func gitSwitchBranch(_ branchName: String) {
+        guard branchName != gitSnapshot.branchName,
+              gitSnapshot.isGitRepo,
+              let repoRoot = gitSnapshot.repoRootURL,
+              !isRunningGitAction else { return }
+        if hasAnyUnsavedChanges {
+            guard confirmDiscardIfDirty() else { return }
+        }
+        performGitAction(
+            statusText: "Switching to \(branchName)…",
+            successStatus: "Switched to branch \(branchName)",
+            reloadWorkspaceAndBuffer: true
+        ) {
+            GitService.checkoutBranch(branchName, createNew: false, repoRootURL: repoRoot)
+        }
+    }
+
+    public func promptGitNewBranch() {
+        guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL, !isRunningGitAction else { return }
+        if hasAnyUnsavedChanges {
+            guard confirmDiscardIfDirty() else { return }
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Create New Git Branch"
+        alert.informativeText = "Enter a name for the new branch checked out from \(gitSnapshot.branchName)."
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.placeholderString = "feature/my-changes"
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Create & Switch")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let branchName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !branchName.isEmpty else {
+            showTransientStatus("Branch name cannot be empty", isWarning: true)
+            return
+        }
+
+        performGitAction(
+            statusText: "Creating branch \(branchName)…",
+            successStatus: "Switched to new branch \(branchName)",
+            reloadWorkspaceAndBuffer: true
+        ) {
+            GitService.checkoutBranch(branchName, createNew: true, repoRootURL: repoRoot)
+        }
+    }
+
+    private func performGitAction(
+        statusText: String,
+        successStatus: String,
+        reloadWorkspaceAndBuffer: Bool,
+        operation: @escaping @Sendable () -> GitCommandResult,
+        onSuccess: ((GitCommandResult) -> Void)? = nil
+    ) {
+        gitLastErrorMessage = nil
+        gitActionStatusText = statusText
+        isRunningGitAction = true
+
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                operation()
+            }.value
+            guard let self else { return }
+            self.isRunningGitAction = false
+            self.gitActionStatusText = nil
+
+            if result.succeeded {
+                self.showTransientStatus(successStatus)
+                if reloadWorkspaceAndBuffer {
+                    self.refreshWorkspaceTree(silent: true)
+                    self.reloadActiveFileFromDiskIfClean()
+                }
+                self.refreshGitStatus()
+                onSuccess?(result)
+            } else {
+                let errText = result.displayMessage
+                self.gitLastErrorMessage = errText
+                self.showTransientStatus("Git command failed", isWarning: true)
+                self.refreshGitStatus()
+            }
+        }
+    }
+
+    private func saveDirtyBufferIfNeeded(for change: GitChangedFile) -> Bool {
+        if change.canonicalPath == activeCanonicalFilePath {
+            if isDirty {
+                return saveDocument()
+            }
+            return true
+        }
+        if unsavedBuffers[change.canonicalPath] != nil {
+            return saveBuffer(forCanonicalPath: change.canonicalPath)
+        }
+        return true
+    }
+
+    private func reloadActiveFileFromDiskIfClean() {
+        guard let url = currentFileURL, !isDirty else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            openFile(at: url, historyBehavior: .preserve, asPreview: true)
         }
     }
 }

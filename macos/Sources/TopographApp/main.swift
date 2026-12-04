@@ -98,9 +98,9 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         .store(in: &cancellables)
 
-        viewModel.$documentMode
+        Publishers.CombineLatest(viewModel.$documentMode, viewModel.$hasActiveDocument)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] _, _ in
                 guard let self, let win = self.mainWindow else { return }
                 win.title = self.viewModel.windowTitle
             }
@@ -170,6 +170,20 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuComparePastedCode(_ sender: Any?) { viewModel.openCompareSnapshotSheet() }
     @objc private func menuCaptureCompareSnapshot(_ sender: Any?) { viewModel.captureSnapshotAndCompare() }
     @objc private func menuExitCompareMode(_ sender: Any?) { viewModel.exitCompareMode() }
+    @objc private func menuGitRefresh(_ sender: Any?) { viewModel.refreshGitStatus() }
+    @objc private func menuGitStageAll(_ sender: Any?) { viewModel.gitStageAll() }
+    @objc private func menuGitCommitAndPush(_ sender: Any?) {
+        if viewModel.canGitCommit {
+            viewModel.gitCommit(andPush: true)
+        } else {
+            viewModel.showGitSidebarTab()
+            viewModel.showTransientStatus("Enter a commit message in Source Control")
+        }
+    }
+    @objc private func menuGitPush(_ sender: Any?) { viewModel.gitPush() }
+    @objc private func menuGitPull(_ sender: Any?) { viewModel.gitPull() }
+    @objc private func menuGitFetch(_ sender: Any?) { viewModel.gitFetch() }
+    @objc private func menuGitNewBranch(_ sender: Any?) { viewModel.promptGitNewBranch() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -185,6 +199,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             menuItem.state = viewModel.diagramPlacement == .below ? .on : .off
         case #selector(menuToggleDiagramFullScreen(_:)):
             menuItem.state = viewModel.isDiagramFullScreen ? .on : .off
+            return viewModel.hasActiveDocument
         case #selector(menuToggleAppearanceTheme(_:)):
             menuItem.state = viewModel.appearanceTheme.isBlueprint ? .on : .off
         case #selector(menuCloseFolder(_:)), #selector(menuQuickOpen(_:)), #selector(menuNewFolder(_:)):
@@ -195,12 +210,19 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.canNavigateBack
         case #selector(menuNavigateForward(_:)):
             return viewModel.canNavigateForward
+        case #selector(menuSaveDocument(_:)),
+             #selector(menuSaveDocumentAs(_:)),
+             #selector(menuZoomIn(_:)),
+             #selector(menuZoomOut(_:)),
+             #selector(menuZoomReset(_:)),
+             #selector(menuZoomFit(_:)):
+            return viewModel.hasActiveDocument
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
         case #selector(menuCompareSavedOnDisk(_:)):
-            return viewModel.documentMode.isDiagramFormat && viewModel.canCompareSavedOnDisk
+            return viewModel.hasActiveDocument && viewModel.documentMode.isDiagramFormat && viewModel.canCompareSavedOnDisk
         case #selector(menuCompareWithGitHead(_:)):
-            return viewModel.documentMode.isDiagramFormat && viewModel.canCompareActiveWithGitHead
+            return viewModel.hasActiveDocument && viewModel.documentMode.isDiagramFormat && viewModel.canCompareActiveWithGitHead
         case #selector(menuCompareWithFile(_:)),
              #selector(menuComparePastedCode(_:)),
              #selector(menuCaptureCompareSnapshot(_:)),
@@ -208,12 +230,23 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
              #selector(menuExportJPEG(_:)),
              #selector(menuExportPNG(_:)),
              #selector(menuExportSVG(_:)):
-            return viewModel.documentMode.isDiagramFormat
+            return viewModel.hasActiveDocument && viewModel.documentMode.isDiagramFormat
         case #selector(menuShowGitSidebar(_:)):
             menuItem.state = (viewModel.isSidebarVisible && viewModel.sidebarTab == .git) ? .on : .off
             return viewModel.workspaceFolderURL != nil
         case #selector(menuExitCompareMode(_:)):
             return viewModel.isCompareModeActive
+        case #selector(menuGitRefresh(_:)):
+            return viewModel.isGitRepository && !viewModel.isRunningGitAction
+        case #selector(menuGitStageAll(_:)),
+             #selector(menuGitCommitAndPush(_:)),
+             #selector(menuGitNewBranch(_:)):
+            return viewModel.isGitRepository && !viewModel.isRunningGitAction
+        case #selector(menuGitPush(_:)):
+            return viewModel.canGitPush
+        case #selector(menuGitPull(_:)),
+             #selector(menuGitFetch(_:)):
+            return viewModel.isGitRepository && !viewModel.isRunningGitAction && viewModel.gitSnapshot.hasRemote
         default:
             break
         }
@@ -326,6 +359,24 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let fit = viewMenu.addItem(withTitle: "Zoom to Fit", action: #selector(menuZoomFit(_:)), keyEquivalent: "9")
         fit.keyEquivalentModifierMask = [.command]
         viewMenuItem.submenu = viewMenu
+
+        // Git Menu
+        let gitMenuItem = NSMenuItem()
+        mainMenu.addItem(gitMenuItem)
+        let gitMenu = NSMenu(title: "Git")
+        gitMenu.addItem(withTitle: "Show Source Control", action: #selector(menuShowGitSidebar(_:)), keyEquivalent: "")
+        gitMenu.addItem(withTitle: "Refresh Status", action: #selector(menuGitRefresh(_:)), keyEquivalent: "")
+        gitMenu.addItem(.separator())
+        gitMenu.addItem(withTitle: "Stage All Changes", action: #selector(menuGitStageAll(_:)), keyEquivalent: "")
+        gitMenu.addItem(withTitle: "Commit & Push…", action: #selector(menuGitCommitAndPush(_:)), keyEquivalent: "")
+        gitMenu.addItem(.separator())
+        let pushItem = gitMenu.addItem(withTitle: "Push to Remote", action: #selector(menuGitPush(_:)), keyEquivalent: "u")
+        pushItem.keyEquivalentModifierMask = [.command, .shift]
+        gitMenu.addItem(withTitle: "Pull from Remote", action: #selector(menuGitPull(_:)), keyEquivalent: "")
+        gitMenu.addItem(withTitle: "Fetch from Remote", action: #selector(menuGitFetch(_:)), keyEquivalent: "")
+        gitMenu.addItem(.separator())
+        gitMenu.addItem(withTitle: "New Branch…", action: #selector(menuGitNewBranch(_:)), keyEquivalent: "")
+        gitMenuItem.submenu = gitMenu
 
         // Window Menu
         let windowMenuItem = NSMenuItem()

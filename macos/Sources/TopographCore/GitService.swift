@@ -148,6 +148,28 @@ public struct GitCommitFileChange: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct GitCommandResult: Sendable, Equatable {
+    public let succeeded: Bool
+    public let exitCode: Int32
+    public let stdout: String
+    public let stderr: String
+
+    public init(succeeded: Bool, exitCode: Int32, stdout: String, stderr: String) {
+        self.succeeded = succeeded
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+
+    public var displayMessage: String {
+        let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !err.isEmpty { return err }
+        let out = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !out.isEmpty { return out }
+        return succeeded ? "Done" : "Git command failed (exit \(exitCode))"
+    }
+}
+
 public struct GitRepositorySnapshot: Sendable, Equatable {
     public let isGitRepo: Bool
     public let repoRootURL: URL?
@@ -155,6 +177,9 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
     public let isDetachedHead: Bool
     public let aheadCount: Int
     public let behindCount: Int
+    public let hasUpstream: Bool
+    public let hasRemote: Bool
+    public let localBranches: [String]
     public let changes: [GitChangedFile]
     public let statusByCanonicalPath: [String: GitChangeStatus]
     public let recentCommits: [GitCommitEntry]
@@ -166,6 +191,9 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         isDetachedHead: false,
         aheadCount: 0,
         behindCount: 0,
+        hasUpstream: false,
+        hasRemote: false,
+        localBranches: [],
         changes: [],
         statusByCanonicalPath: [:],
         recentCommits: []
@@ -178,6 +206,9 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         isDetachedHead: Bool,
         aheadCount: Int,
         behindCount: Int,
+        hasUpstream: Bool = false,
+        hasRemote: Bool = false,
+        localBranches: [String] = [],
         changes: [GitChangedFile],
         statusByCanonicalPath: [String: GitChangeStatus],
         recentCommits: [GitCommitEntry]
@@ -188,6 +219,9 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         self.isDetachedHead = isDetachedHead
         self.aheadCount = aheadCount
         self.behindCount = behindCount
+        self.hasUpstream = hasUpstream
+        self.hasRemote = hasRemote
+        self.localBranches = localBranches
         self.changes = changes
         self.statusByCanonicalPath = statusByCanonicalPath
         self.recentCommits = recentCommits
@@ -228,19 +262,38 @@ public enum GitService {
             }
         }
 
-        // Upstream ahead/behind (optional, fails gracefully if no upstream)
+        // Upstream & remotes (optional, fail gracefully)
+        let upstreamRes = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], workingDirectory: repoRootURL)
+        let hasUpstream = upstreamRes.exitCode == 0
+
+        let remotesRes = runGit(["remote"], workingDirectory: repoRootURL)
+        let remoteNames = (String(data: remotesRes.stdout, encoding: .utf8) ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let hasRemote = !remoteNames.isEmpty
+
         var aheadCount = 0
         var behindCount = 0
-        let abRes = runGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], workingDirectory: repoRootURL)
-        if abRes.exitCode == 0,
-           let abStr = String(data: abRes.stdout, encoding: .utf8)?
-               .trimmingCharacters(in: .whitespacesAndNewlines) {
-            let parts = abStr.split(whereSeparator: \.isWhitespace)
-            if parts.count >= 2 {
-                aheadCount = Int(parts[0]) ?? 0
-                behindCount = Int(parts[1]) ?? 0
+        if hasUpstream {
+            let abRes = runGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], workingDirectory: repoRootURL)
+            if abRes.exitCode == 0,
+               let abStr = String(data: abRes.stdout, encoding: .utf8)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines) {
+                let parts = abStr.split(whereSeparator: \.isWhitespace)
+                if parts.count >= 2 {
+                    aheadCount = Int(parts[0]) ?? 0
+                    behindCount = Int(parts[1]) ?? 0
+                }
             }
         }
+
+        let branchesRes = runGit(["for-each-ref", "--format=%(refname:short)", "refs/heads"], workingDirectory: repoRootURL)
+        let localBranches = (String(data: branchesRes.stdout, encoding: .utf8) ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
         // Working tree changes
         let statusRes = runGit(["status", "--porcelain=v1", "-z", "-uall"], workingDirectory: repoRootURL)
@@ -262,6 +315,9 @@ public enum GitService {
             isDetachedHead: isDetachedHead,
             aheadCount: aheadCount,
             behindCount: behindCount,
+            hasUpstream: hasUpstream,
+            hasRemote: hasRemote,
+            localBranches: localBranches,
             changes: changes,
             statusByCanonicalPath: statusMap,
             recentCommits: recentCommits
@@ -310,6 +366,149 @@ public enum GitService {
         guard canonicalFile.hasPrefix(prefix) else { return nil }
         let rel = String(canonicalFile.dropFirst(prefix.count))
         return rel.isEmpty ? nil : rel
+    }
+
+    // MARK: - Write, Branch & Remote Commands
+
+    public static func stageFiles(_ relativePaths: [String], repoRootURL: URL) -> GitCommandResult {
+        let cleaned = relativePaths.map { $0.replacingOccurrences(of: "\\", with: "/") }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else {
+            return GitCommandResult(succeeded: true, exitCode: 0, stdout: "", stderr: "")
+        }
+        return makeCommandResult(runGit(["add", "--"] + cleaned, workingDirectory: repoRootURL))
+    }
+
+    public static func stageAll(repoRootURL: URL) -> GitCommandResult {
+        makeCommandResult(runGit(["add", "-A"], workingDirectory: repoRootURL))
+    }
+
+    public static func unstageFiles(_ relativePaths: [String], repoRootURL: URL) -> GitCommandResult {
+        let cleaned = relativePaths.map { $0.replacingOccurrences(of: "\\", with: "/") }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else {
+            return GitCommandResult(succeeded: true, exitCode: 0, stdout: "", stderr: "")
+        }
+        let hasHead = runGit(["rev-parse", "--verify", "--quiet", "HEAD"], workingDirectory: repoRootURL).exitCode == 0
+        if hasHead {
+            return makeCommandResult(runGit(["reset", "HEAD", "--"] + cleaned, workingDirectory: repoRootURL))
+        }
+        return makeCommandResult(runGit(["rm", "--cached", "-f", "--"] + cleaned, workingDirectory: repoRootURL))
+    }
+
+    public static func unstageAll(repoRootURL: URL) -> GitCommandResult {
+        let hasHead = runGit(["rev-parse", "--verify", "--quiet", "HEAD"], workingDirectory: repoRootURL).exitCode == 0
+        if hasHead {
+            return makeCommandResult(runGit(["reset", "HEAD"], workingDirectory: repoRootURL))
+        }
+        return makeCommandResult(runGit(["rm", "--cached", "-r", "-f", "."], workingDirectory: repoRootURL))
+    }
+
+    public static func discardFileChanges(_ change: GitChangedFile, repoRootURL: URL) -> GitCommandResult {
+        if change.effectiveStatus == .untracked && !change.isStaged {
+            let canonicalTarget = WorkspaceScanner.canonicalPath(for: change.fullURL)
+            let canonicalRoot = WorkspaceScanner.canonicalPath(for: repoRootURL)
+            let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+            guard canonicalTarget.hasPrefix(rootPrefix) else {
+                return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Refused to delete file outside repository root.")
+            }
+            do {
+                if FileManager.default.fileExists(atPath: change.fullURL.path) {
+                    try FileManager.default.removeItem(at: change.fullURL)
+                }
+                return GitCommandResult(succeeded: true, exitCode: 0, stdout: "Removed \(change.relativePath)", stderr: "")
+            } catch {
+                return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: error.localizedDescription)
+            }
+        }
+        let normalized = change.relativePath.replacingOccurrences(of: "\\", with: "/")
+        return makeCommandResult(runGit(["checkout", "--", normalized], workingDirectory: repoRootURL))
+    }
+
+    public static func commit(
+        message: String,
+        stageAllIfNoneStaged: Bool = false,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Commit message cannot be empty.")
+        }
+
+        if stageAllIfNoneStaged {
+            let diffCheck = runGit(["diff", "--cached", "--quiet"], workingDirectory: repoRootURL)
+            if diffCheck.exitCode == 0 {
+                let stageResult = stageAll(repoRootURL: repoRootURL)
+                if !stageResult.succeeded {
+                    return stageResult
+                }
+            }
+        }
+
+        return makeCommandResult(runGit(["commit", "-m", trimmed], workingDirectory: repoRootURL))
+    }
+
+    public static func push(
+        repoRootURL: URL,
+        branchName: String? = nil,
+        setUpstreamIfNeeded: Bool = true
+    ) -> GitCommandResult {
+        let upstreamCheck = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], workingDirectory: repoRootURL)
+        if upstreamCheck.exitCode == 0 {
+            return makeCommandResult(runGit(["push"], workingDirectory: repoRootURL))
+        }
+
+        guard setUpstreamIfNeeded else {
+            return makeCommandResult(runGit(["push"], workingDirectory: repoRootURL))
+        }
+
+        let remotesRes = runGit(["remote"], workingDirectory: repoRootURL)
+        let remotes = (String(data: remotesRes.stdout, encoding: .utf8) ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let remote = remotes.contains("origin") ? "origin" : remotes.first else {
+            return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "No Git remote is configured for this repository.")
+        }
+
+        let resolvedBranch: String
+        if let branchName, !branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedBranch = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            let symRes = runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], workingDirectory: repoRootURL)
+            let sym = (String(data: symRes.stdout, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard symRes.exitCode == 0, !sym.isEmpty else {
+                return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Cannot push from a detached HEAD.")
+            }
+            resolvedBranch = sym
+        }
+
+        return makeCommandResult(runGit(["push", "-u", remote, resolvedBranch], workingDirectory: repoRootURL))
+    }
+
+    public static func pull(repoRootURL: URL) -> GitCommandResult {
+        makeCommandResult(runGit(["pull"], workingDirectory: repoRootURL))
+    }
+
+    public static func fetch(repoRootURL: URL) -> GitCommandResult {
+        makeCommandResult(runGit(["fetch", "--prune"], workingDirectory: repoRootURL))
+    }
+
+    public static func checkoutBranch(
+        _ branchName: String,
+        createNew: Bool = false,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let trimmed = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Branch name cannot be empty.")
+        }
+        let args = createNew ? ["checkout", "-b", trimmed] : ["checkout", trimmed]
+        return makeCommandResult(runGit(args, workingDirectory: repoRootURL))
+    }
+
+    private static func makeCommandResult(_ raw: (exitCode: Int32, stdout: Data, stderr: Data)) -> GitCommandResult {
+        let out = String(data: raw.stdout, encoding: .utf8) ?? String(decoding: raw.stdout, as: UTF8.self)
+        let err = String(data: raw.stderr, encoding: .utf8) ?? String(decoding: raw.stderr, as: UTF8.self)
+        return GitCommandResult(succeeded: raw.exitCode == 0, exitCode: raw.exitCode, stdout: out, stderr: err)
     }
 
     // MARK: - Parsers
@@ -515,6 +714,12 @@ public enum GitService {
         process.currentDirectoryURL = workingDirectory
 
         var env = ProcessInfo.processInfo.environment
+        let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if let currentPath = env["PATH"], !currentPath.isEmpty {
+            env["PATH"] = "\(extraPath):\(currentPath)"
+        } else {
+            env["PATH"] = extraPath
+        }
         env["GIT_TERMINAL_PROMPT"] = "0"
         process.environment = env
 

@@ -30,7 +30,7 @@ extension StudioViewModel {
     }
 
     public var canCompareSavedOnDisk: Bool {
-        currentFileURL != nil || (currentSavedBaseline != nil && isDirty)
+        hasActiveDocument && (currentFileURL != nil || (currentSavedBaseline != nil && isDirty))
     }
 
     public func openCompareFilePanel() {

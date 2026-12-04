@@ -1142,6 +1142,95 @@ struct TestRunner {
         let v1Content = GitService.fileContentAtRevision(revision: parentHash!, relativePath: "arch.puml", repoRootURL: snap.repoRootURL!)
         try assertEqual(v1Content, archV1, "Parent revision content must match v1")
 
+        // Write, branch & remote commands against a local bare remote
+        let bareRemoteDir = fm.temporaryDirectory.appendingPathComponent("TopographBareRemote-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: bareRemoteDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: bareRemoteDir) }
+
+        let initBare = Process()
+        initBare.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        initBare.arguments = ["init", "--bare"]
+        initBare.currentDirectoryURL = bareRemoteDir
+        try initBare.run()
+        initBare.waitUntilExit()
+        try assertEqual(initBare.terminationStatus, 0, "git init --bare failed")
+
+        try runGitSync(["remote", "add", "origin", bareRemoteDir.path])
+
+        // Stage & unstage single file
+        let stageOne = GitService.stageFiles(["arch.puml"], repoRootURL: repoDir)
+        try assertTrue(stageOne.succeeded, "stageFiles failed: \(stageOne.displayMessage)")
+        var afterStage = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertTrue(afterStage.changes.first(where: { $0.relativePath == "arch.puml" })?.isStaged == true, "arch.puml must be staged")
+
+        let unstageOne = GitService.unstageFiles(["arch.puml"], repoRootURL: repoDir)
+        try assertTrue(unstageOne.succeeded, "unstageFiles failed: \(unstageOne.displayMessage)")
+        afterStage = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertTrue(afterStage.changes.first(where: { $0.relativePath == "arch.puml" })?.isStaged == false, "arch.puml must be unstaged")
+
+        // Stage all & commit
+        let stageAllRes = GitService.stageAll(repoRootURL: repoDir)
+        try assertTrue(stageAllRes.succeeded, "stageAll failed: \(stageAllRes.displayMessage)")
+        let commitRes = GitService.commit(message: "Capture payment flow", repoRootURL: repoDir)
+        try assertTrue(commitRes.succeeded, "commit failed: \(commitRes.displayMessage)")
+
+        let prePush = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertTrue(prePush.hasRemote, "hasRemote must be true after adding origin")
+        try assertTrue(!prePush.hasUpstream, "hasUpstream must be false before first push")
+
+        // Push (sets upstream automatically)
+        let pushRes = GitService.push(repoRootURL: repoDir, setUpstreamIfNeeded: true)
+        try assertTrue(pushRes.succeeded, "push failed: \(pushRes.displayMessage)")
+
+        let postPush = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertTrue(postPush.hasUpstream, "hasUpstream must be true after push -u")
+        try assertEqual(postPush.aheadCount, 0, "aheadCount must be 0 after push")
+
+        let fetchRes = GitService.fetch(repoRootURL: repoDir)
+        try assertTrue(fetchRes.succeeded, "fetch failed: \(fetchRes.displayMessage)")
+        let pullRes = GitService.pull(repoRootURL: repoDir)
+        try assertTrue(pullRes.succeeded, "pull failed: \(pullRes.displayMessage)")
+
+        // Verify commit reached bare remote
+        let remoteLog = Process()
+        remoteLog.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        remoteLog.arguments = ["log", "-n", "1", "--format=%s", postPush.branchName]
+        remoteLog.currentDirectoryURL = bareRemoteDir
+        let pipe = Pipe()
+        remoteLog.standardOutput = pipe
+        try remoteLog.run()
+        remoteLog.waitUntilExit()
+        try assertEqual(remoteLog.terminationStatus, 0, "git log on bare remote failed")
+        let remoteHeadMsg = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try assertEqual(remoteHeadMsg, "Capture payment flow", "Bare remote HEAD must have pushed commit")
+
+        // Create & switch branch
+        let branchRes = GitService.checkoutBranch("feature/test", createNew: true, repoRootURL: repoDir)
+        try assertTrue(branchRes.succeeded, "checkoutBranch failed: \(branchRes.displayMessage)")
+        let branchSnap = GitService.inspectRepository(workspaceURL: repoDir)
+        try assertEqual(branchSnap.branchName, "feature/test", "Active branch must switch to feature/test")
+        try assertTrue(branchSnap.localBranches.contains("feature/test"), "localBranches must include feature/test")
+
+        // Discard tracked & untracked changes
+        try "// dirty\n".write(to: archURL, atomically: true, encoding: .utf8)
+        let tempUntracked = repoDir.appendingPathComponent("scratch.txt")
+        try "temp".write(to: tempUntracked, atomically: true, encoding: .utf8)
+        let dirtySnap = GitService.inspectRepository(workspaceURL: repoDir)
+        if let archChange = dirtySnap.changes.first(where: { $0.relativePath == "arch.puml" }) {
+            let discTracked = GitService.discardFileChanges(archChange, repoRootURL: repoDir)
+            try assertTrue(discTracked.succeeded, "discard tracked file failed: \(discTracked.displayMessage)")
+        } else {
+            throw TestFailure.assertion("Expected arch.puml in dirty snapshot")
+        }
+        if let scratchChange = dirtySnap.changes.first(where: { $0.relativePath == "scratch.txt" }) {
+            let discUntracked = GitService.discardFileChanges(scratchChange, repoRootURL: repoDir)
+            try assertTrue(discUntracked.succeeded, "discard untracked file failed: \(discUntracked.displayMessage)")
+        } else {
+            throw TestFailure.assertion("Expected scratch.txt in dirty snapshot")
+        }
+        try assertTrue(!fm.fileExists(atPath: tempUntracked.path), "Untracked file must be deleted on discard")
+
         print("  PASS testGitService")
     }
 

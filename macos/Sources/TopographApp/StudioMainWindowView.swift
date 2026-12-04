@@ -21,7 +21,7 @@ struct StudioMainWindowView: View {
 
     var body: some View {
         Group {
-            if viewModel.isDiagramFullScreen {
+            if viewModel.isDiagramFullScreen && viewModel.hasActiveDocument {
                 previewPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -217,6 +217,16 @@ struct StudioMainWindowView: View {
 
     @ViewBuilder
     private func workspacePanes(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        if !viewModel.hasActiveDocument {
+            WelcomeStartView(viewModel: viewModel)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            documentWorkspacePanes(totalWidth: totalWidth, totalHeight: totalHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func documentWorkspacePanes(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
         let showText = viewModel.isTextVisible
         let showDiagram = viewModel.isDiagramVisible
         let showParams = viewModel.isInspectorVisible
@@ -733,40 +743,42 @@ struct StudioMainWindowView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                if viewModel.documentMode == .bpmn && viewModel.bpmnElementCount > 0 {
-                    Text("NODES:\(viewModel.bpmnElementCount)")
+                if viewModel.hasActiveDocument {
+                    if viewModel.documentMode == .bpmn && viewModel.bpmnElementCount > 0 {
+                        Text("NODES:\(viewModel.bpmnElementCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
+                    } else if viewModel.documentMode == .swagger && viewModel.swaggerEndpointCount > 0 {
+                        Text("ENDPOINTS:\(viewModel.swaggerEndpointCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
+                    } else if viewModel.documentMode == .markdown && viewModel.markdownWordCount > 0 {
+                        Text("WORDS:\(viewModel.markdownWordCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
+                    }
+
+                    if viewModel.diagramPixelSize != .zero {
+                        Text("\(Int(viewModel.diagramPixelSize.width))×\(Int(viewModel.diagramPixelSize.height))px")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
+                    }
+
+                    Text("\(viewModel.renderDurationMs)ms")
                         .foregroundStyle(theme.secondaryText)
+
                     telemetryDivider
-                } else if viewModel.documentMode == .swagger && viewModel.swaggerEndpointCount > 0 {
-                    Text("ENDPOINTS:\(viewModel.swaggerEndpointCount)")
+
+                    Text("\(viewModel.zoomPercent)%")
                         .foregroundStyle(theme.secondaryText)
+
                     telemetryDivider
-                } else if viewModel.documentMode == .markdown && viewModel.markdownWordCount > 0 {
-                    Text("WORDS:\(viewModel.markdownWordCount)")
+
+                    Text("LN \(viewModel.cursorLine):\(viewModel.cursorColumn) • \(lineCount)L • UTF-8")
                         .foregroundStyle(theme.secondaryText)
+
                     telemetryDivider
                 }
-
-                if viewModel.diagramPixelSize != .zero {
-                    Text("\(Int(viewModel.diagramPixelSize.width))×\(Int(viewModel.diagramPixelSize.height))px")
-                        .foregroundStyle(theme.secondaryText)
-                    telemetryDivider
-                }
-
-                Text("\(viewModel.renderDurationMs)ms")
-                    .foregroundStyle(theme.secondaryText)
-
-                telemetryDivider
-
-                Text("\(viewModel.zoomPercent)%")
-                    .foregroundStyle(theme.secondaryText)
-
-                telemetryDivider
-
-                Text("LN \(viewModel.cursorLine):\(viewModel.cursorColumn) • \(lineCount)L • UTF-8")
-                    .foregroundStyle(theme.secondaryText)
-
-                telemetryDivider
 
                 Button {
                     viewModel.toggleAppearanceTheme()
@@ -797,6 +809,9 @@ struct StudioMainWindowView: View {
     }
 
     private var telemetryBufferPath: String {
+        guard viewModel.hasActiveDocument else {
+            return viewModel.workspaceFolderURL?.lastPathComponent ?? "NO FOLDER OPEN"
+        }
         if let url = viewModel.currentFileURL {
             return viewModel.relativeWorkspacePath(for: url)
         }
@@ -805,7 +820,16 @@ struct StudioMainWindowView: View {
 
     @ViewBuilder
     private var telemetryHealthIndicator: some View {
-        if viewModel.isRendering {
+        if !viewModel.hasActiveDocument {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(theme.accent)
+                    .frame(width: 6, height: 6)
+                Text("READY")
+                    .foregroundStyle(theme.accent)
+            }
+            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        } else if viewModel.isRendering {
             HStack(spacing: 5) {
                 Circle()
                     .fill(theme.accent)
@@ -1590,6 +1614,7 @@ struct StudioMainWindowView: View {
     }
 
     private var telemetryModeLabel: String {
+        guard viewModel.hasActiveDocument else { return "MODE:START" }
         switch viewModel.documentMode {
         case .plantUML: return "MODE:PLANTUML"
         case .bpmn: return "MODE:BPMN-2.0"
@@ -1903,7 +1928,7 @@ private struct PaneSplitDivider: View {
     }
 }
 
-private struct PointingHandCursorModifier: ViewModifier {
+struct PointingHandCursorModifier: ViewModifier {
     @State private var isHovering = false
 
     func body(content: Content) -> some View {
@@ -1926,7 +1951,7 @@ private struct PointingHandCursorModifier: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func pointingHandCursor() -> some View {
         modifier(PointingHandCursorModifier())
     }

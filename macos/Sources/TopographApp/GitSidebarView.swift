@@ -4,6 +4,7 @@ import SwiftUI
 
 struct GitSidebarView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @State private var isStagedExpanded: Bool = true
     @State private var isChangesExpanded: Bool = true
     @State private var isCommitsExpanded: Bool = true
 
@@ -19,8 +20,17 @@ struct GitSidebarView: View {
                 gitHeaderBar
                 Rectangle().fill(theme.hairline).frame(height: 1)
 
+                gitActionFeedbackBanner
+
+                commitComposerSection
+                Rectangle().fill(theme.hairline).frame(height: 1)
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        if !viewModel.stagedGitChanges.isEmpty {
+                            stagedChangesSection
+                            Rectangle().fill(theme.hairline).frame(height: 1)
+                        }
                         changesSection
                         Rectangle().fill(theme.hairline).frame(height: 1)
                         commitsSection
@@ -35,45 +45,109 @@ struct GitSidebarView: View {
     // MARK: - Header Bar
 
     private var gitHeaderBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-
-                Text(viewModel.gitSnapshot.isDetachedHead
-                     ? "@\(viewModel.gitSnapshot.branchName)"
-                     : viewModel.gitSnapshot.branchName)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(theme.primaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if viewModel.gitSnapshot.aheadCount > 0 || viewModel.gitSnapshot.behindCount > 0 {
-                    Text("↑\(viewModel.gitSnapshot.aheadCount) ↓\(viewModel.gitSnapshot.behindCount)")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(theme.secondaryText)
+        HStack(spacing: 5) {
+            Menu {
+                ForEach(viewModel.gitSnapshot.localBranches, id: \.self) { branch in
+                    Button {
+                        viewModel.gitSwitchBranch(branch)
+                    } label: {
+                        HStack {
+                            Text(branch)
+                            if branch == viewModel.gitSnapshot.branchName && !viewModel.gitSnapshot.isDetachedHead {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
                 }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(theme.accent.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius)
-                    .stroke(theme.accent.opacity(0.28), lineWidth: 1)
-            )
-            .help(viewModel.gitSnapshot.repoRootURL?.path ?? "Git branch")
+                if !viewModel.gitSnapshot.localBranches.isEmpty {
+                    Divider()
+                }
+                Button("New Branch…") {
+                    viewModel.promptGitNewBranch()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(theme.accent)
 
-            Spacer(minLength: 4)
+                    Text(viewModel.gitSnapshot.isDetachedHead
+                         ? "@\(viewModel.gitSnapshot.branchName)"
+                         : viewModel.gitSnapshot.branchName)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if viewModel.gitSnapshot.aheadCount > 0 || viewModel.gitSnapshot.behindCount > 0 {
+                        Text("↑\(viewModel.gitSnapshot.aheadCount) ↓\(viewModel.gitSnapshot.behindCount)")
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                    }
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(theme.accent.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(theme.accent.opacity(0.28), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .disabled(viewModel.isRunningGitAction)
+            .help("Switch or create Git branch")
+
+            Spacer(minLength: 2)
+
+            Button {
+                viewModel.gitFetch()
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.borderless)
+            .disabled(viewModel.isRunningGitAction || !viewModel.gitSnapshot.hasRemote)
+            .help("Fetch from Remote")
+
+            Button {
+                viewModel.gitPull()
+            } label: {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(viewModel.gitSnapshot.behindCount > 0 ? theme.accent : theme.secondaryText)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.borderless)
+            .disabled(viewModel.isRunningGitAction || !viewModel.gitSnapshot.hasRemote)
+            .help("Pull from Remote")
+
+            Button {
+                viewModel.gitPush()
+            } label: {
+                Image(systemName: "arrow.up.circle")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(viewModel.gitSnapshot.aheadCount > 0 ? theme.accent : theme.secondaryText)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!viewModel.canGitPush)
+            .help("Push to Remote (⇧⌘U)")
 
             Button {
                 viewModel.gitShowDiagramsOnly.toggle()
             } label: {
                 Text("Diag")
-                    .font(.system(size: 10, weight: viewModel.gitShowDiagramsOnly ? .semibold : .medium, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
+                    .font(.system(size: 9.5, weight: viewModel.gitShowDiagramsOnly ? .semibold : .medium, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2.5)
                     .background(viewModel.gitShowDiagramsOnly ? theme.accent.opacity(0.20) : theme.controlBackground)
                     .foregroundStyle(viewModel.gitShowDiagramsOnly ? theme.accent : theme.secondaryText)
                     .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
@@ -94,7 +168,7 @@ struct GitSidebarView: View {
                     viewModel.refreshGitStatus()
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(theme.secondaryText)
                         .frame(width: 20, height: 20)
                 }
@@ -107,53 +181,247 @@ struct GitSidebarView: View {
         .background(theme.cardHeaderBackground)
     }
 
+    // MARK: - Action Progress & Error Banner
+
+    @ViewBuilder
+    private var gitActionFeedbackBanner: some View {
+        if viewModel.isRunningGitAction {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(viewModel.gitActionStatusText ?? "Running Git command…")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.secondaryText)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(theme.accent.opacity(0.08))
+            Rectangle().fill(theme.hairline).frame(height: 1)
+        } else if let err = viewModel.gitLastErrorMessage {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .padding(.top, 1)
+
+                Text(err)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.primaryText)
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    viewModel.dismissGitError()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(theme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss Git error")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Color.red.opacity(0.12))
+            Rectangle().fill(Color.red.opacity(0.35)).frame(height: 1)
+        }
+    }
+
+    // MARK: - Commit & Push Composer
+
+    private var commitComposerSection: some View {
+        VStack(spacing: 6) {
+            TextField("Message (Enter to commit)", text: $viewModel.gitCommitMessage)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(theme.controlBackground)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(theme.hairline, lineWidth: 1)
+                )
+                .disabled(viewModel.isRunningGitAction)
+                .onSubmit {
+                    if viewModel.canGitCommit {
+                        viewModel.gitCommit(andPush: false)
+                    }
+                }
+
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.gitCommit(andPush: false)
+                } label: {
+                    Label("Commit", systemImage: "checkmark.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!viewModel.canGitCommit)
+                .help("Commit staged changes (or all changes if none staged)")
+
+                if viewModel.canGitCommit && viewModel.canGitPush {
+                    Button {
+                        viewModel.gitCommit(andPush: true)
+                    } label: {
+                        Label("Commit & Push", systemImage: "arrow.up.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Commit changes and push to remote")
+                } else if viewModel.canGitPush {
+                    Button {
+                        viewModel.gitPush()
+                    } label: {
+                        let label = viewModel.gitSnapshot.aheadCount > 0
+                            ? "Push ↑\(viewModel.gitSnapshot.aheadCount)"
+                            : "Push"
+                        Label(label, systemImage: "arrow.up.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(viewModel.gitSnapshot.aheadCount > 0 ? theme.accent : nil)
+                    .controlSize(.small)
+                    .help("Push commits to remote (⇧⌘U)")
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(theme.sidebarBackground)
+    }
+
+    // MARK: - Staged Changes Section
+
+    private var stagedChangesSection: some View {
+        let staged = viewModel.stagedGitChanges
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                Button {
+                    isStagedExpanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isStagedExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 10)
+
+                        Text(theme.isBlueprint ? "STAGED CHANGES" : "Staged Changes")
+                            .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
+                            .foregroundStyle(theme.secondaryText)
+
+                        Text("\(staged.count)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(theme.accentNominal.opacity(0.18))
+                            .foregroundStyle(theme.accentNominal)
+                            .clipShape(Capsule())
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    viewModel.gitUnstageAll()
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .disabled(viewModel.isRunningGitAction)
+                .help("Unstage All Changes")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+
+            if isStagedExpanded {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(staged) { change in
+                        gitFileRow(for: change, isStagedSection: true)
+                    }
+                }
+                .padding(.bottom, 6)
+            }
+        }
+    }
+
     // MARK: - Working Tree Changes
 
     private var changesSection: some View {
         let totalChanges = viewModel.gitWorkingChangesCount
-        let visible = viewModel.visibleGitChanges
+        let unstaged = viewModel.unstagedGitChanges
 
         return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                isChangesExpanded.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isChangesExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(theme.secondaryText)
-                        .frame(width: 10)
+            HStack(spacing: 5) {
+                Button {
+                    isChangesExpanded.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isChangesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 10)
 
-                    Text(theme.isBlueprint ? "CHANGES" : "Changes")
-                        .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
-                        .foregroundStyle(theme.secondaryText)
+                        Text(theme.isBlueprint ? "CHANGES" : "Changes")
+                            .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
+                            .foregroundStyle(theme.secondaryText)
 
-                    Text("\(totalChanges)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(totalChanges > 0 ? theme.accentAmber.opacity(0.18) : theme.controlBackground)
-                        .foregroundStyle(totalChanges > 0 ? theme.accentAmber : theme.tertiaryText)
-                        .clipShape(Capsule())
-
-                    Spacer()
-
-                    if viewModel.canCompareActiveWithGitHead {
-                        Button {
-                            viewModel.compareActiveWithGitHead()
-                        } label: {
-                            Image(systemName: "square.on.square.dashed")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(theme.accent)
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Compare Active File vs. Git HEAD (⌥⌘D)")
+                        Text("\(unstaged.count)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(!unstaged.isEmpty ? theme.accentAmber.opacity(0.18) : theme.controlBackground)
+                            .foregroundStyle(!unstaged.isEmpty ? theme.accentAmber : theme.tertiaryText)
+                            .clipShape(Capsule())
                     }
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if !unstaged.isEmpty {
+                    Button {
+                        viewModel.gitStageAll()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(viewModel.isRunningGitAction)
+                    .help("Stage All Changes")
+                }
+
+                if viewModel.canCompareActiveWithGitHead {
+                    Button {
+                        viewModel.compareActiveWithGitHead()
+                    } label: {
+                        Image(systemName: "square.on.square.dashed")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Compare Active File vs. Git HEAD (⌥⌘D)")
+                }
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
 
             if isChangesExpanded {
                 if totalChanges == 0 {
@@ -162,7 +430,7 @@ struct GitSidebarView: View {
                         .foregroundStyle(theme.tertiaryText)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 10)
-                } else if visible.isEmpty {
+                } else if unstaged.isEmpty && viewModel.visibleGitChanges.isEmpty {
                     HStack(spacing: 6) {
                         Text("\(totalChanges) non-diagram change\(totalChanges == 1 ? "" : "s") hidden")
                             .font(.caption2)
@@ -175,33 +443,54 @@ struct GitSidebarView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
+                } else if unstaged.isEmpty {
+                    Text("All changes staged")
+                        .font(.caption)
+                        .foregroundStyle(theme.tertiaryText)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(visible) { change in
-                            GitChangedFileRow(
-                                change: change,
-                                theme: theme,
-                                isActiveFile: change.canonicalPath == viewModel.activeCanonicalFilePath,
-                                onPrimaryClick: {
-                                    viewModel.compareWorkingChangeWithGitHead(change)
-                                },
-                                onOpenFile: {
-                                    if FileManager.default.fileExists(atPath: change.fullURL.path) {
-                                        viewModel.openFile(at: change.fullURL)
-                                    }
-                                },
-                                onRevealInFinder: {
-                                    if FileManager.default.fileExists(atPath: change.fullURL.path) {
-                                        viewModel.revealInFinder(change.fullURL)
-                                    }
-                                }
-                            )
+                        ForEach(unstaged) { change in
+                            gitFileRow(for: change, isStagedSection: false)
                         }
                     }
                     .padding(.bottom, 6)
                 }
             }
         }
+    }
+
+    private func gitFileRow(for change: GitChangedFile, isStagedSection: Bool) -> some View {
+        GitChangedFileRow(
+            change: change,
+            theme: theme,
+            isActiveFile: change.canonicalPath == viewModel.activeCanonicalFilePath,
+            isStagedSection: isStagedSection,
+            isBusy: viewModel.isRunningGitAction,
+            onPrimaryClick: {
+                viewModel.compareWorkingChangeWithGitHead(change)
+            },
+            onStage: {
+                viewModel.gitStageFile(change)
+            },
+            onUnstage: {
+                viewModel.gitUnstageFile(change)
+            },
+            onDiscard: {
+                viewModel.gitDiscardFile(change)
+            },
+            onOpenFile: {
+                if FileManager.default.fileExists(atPath: change.fullURL.path) {
+                    viewModel.openFile(at: change.fullURL)
+                }
+            },
+            onRevealInFinder: {
+                if FileManager.default.fileExists(atPath: change.fullURL.path) {
+                    viewModel.revealInFinder(change.fullURL)
+                }
+            }
+        )
     }
 
     // MARK: - Commits Section (File History / Repo Log)
@@ -412,26 +701,54 @@ private struct GitChangedFileRow: View {
     let change: GitChangedFile
     let theme: StudioThemeColors
     let isActiveFile: Bool
+    let isStagedSection: Bool
+    let isBusy: Bool
     let onPrimaryClick: () -> Void
+    let onStage: () -> Void
+    let onUnstage: () -> Void
+    let onDiscard: () -> Void
     let onOpenFile: () -> Void
     let onRevealInFinder: () -> Void
 
     @State private var isHovering = false
 
+    private var sectionStatus: GitChangeStatus {
+        if isStagedSection {
+            return change.stagedStatus ?? change.effectiveStatus
+        }
+        return change.unstagedStatus ?? change.effectiveStatus
+    }
+
+    private var fileIconName: String {
+        if change.isBPMNFile { return "rectangle.connected.to.line.below" }
+        if change.isPlantUMLFile { return "point.3.connected.trianglepath.dotted" }
+        let ext = change.fullURL.pathExtension.lowercased()
+        if WorkspaceScanner.markdownExtensions.contains(ext) { return "doc.richtext" }
+        if WorkspaceScanner.isSwaggerFilename(change.fullURL) { return "curlybraces.square" }
+        return "doc.plaintext"
+    }
+
+    private var fileIconColor: Color {
+        if change.isBPMNFile { return theme.accentAmber }
+        if change.isPlantUMLFile { return theme.accent }
+        let ext = change.fullURL.pathExtension.lowercased()
+        if WorkspaceScanner.markdownExtensions.contains(ext) { return theme.isBlueprint ? .indigo : .purple }
+        if WorkspaceScanner.isSwaggerFilename(change.fullURL) { return theme.isBlueprint ? .mint : .green }
+        return theme.secondaryText
+    }
+
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: change.isBPMNFile
-                  ? "rectangle.connected.to.line.below"
-                  : (change.isPlantUMLFile ? "point.3.connected.trianglepath.dotted" : "doc.plaintext"))
+            Image(systemName: fileIconName)
                 .font(.system(size: 11))
-                .foregroundStyle(change.isBPMNFile ? theme.accentAmber : (change.isPlantUMLFile ? theme.accent : theme.secondaryText))
+                .foregroundStyle(fileIconColor)
                 .frame(width: 13)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(change.fileName)
                     .font(.system(size: 12, weight: isActiveFile ? .semibold : .regular))
-                    .foregroundStyle(change.effectiveStatus == .deleted ? theme.secondaryText : theme.primaryText)
-                    .strikethrough(change.effectiveStatus == .deleted)
+                    .foregroundStyle(sectionStatus == .deleted ? theme.secondaryText : theme.primaryText)
+                    .strikethrough(sectionStatus == .deleted)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -446,22 +763,42 @@ private struct GitChangedFileRow: View {
 
             Spacer(minLength: 4)
 
-            if change.isStaged {
-                Text("S")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 3.5)
-                    .padding(.vertical, 1)
-                    .background(theme.accent.opacity(0.16))
-                    .foregroundStyle(theme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                    .help("Includes staged changes")
+            if isHovering && !isBusy {
+                if isStagedSection {
+                    Button(action: onUnstage) {
+                        Image(systemName: "minus")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Unstage Changes")
+                } else {
+                    Button(action: onDiscard) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Discard Changes…")
+
+                    Button(action: onStage) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(theme.secondaryText)
+                            .frame(width: 16, height: 16)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Stage Changes")
+                }
             }
 
-            Text(change.effectiveStatus.badgeLetter)
+            Text(sectionStatus.badgeLetter)
                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(gitStatusColor(change.effectiveStatus, theme: theme))
+                .foregroundStyle(gitStatusColor(sectionStatus, theme: theme))
                 .frame(width: 14, alignment: .trailing)
-                .help(change.effectiveStatus.displayName)
+                .help(sectionStatus.displayName)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
@@ -473,6 +810,13 @@ private struct GitChangedFileRow: View {
         .onTapGesture { onPrimaryClick() }
         .help(change.isDiagramFile ? "Click to compare HEAD → Working in Overlay Mode" : "Click to open file")
         .contextMenu {
+            if isStagedSection {
+                Button("Unstage Changes") { onUnstage() }
+            } else {
+                Button("Stage Changes") { onStage() }
+                Button("Discard Changes…", role: .destructive) { onDiscard() }
+            }
+            Divider()
             if change.isDiagramFile {
                 Button("Compare with Git HEAD") { onPrimaryClick() }
             }
