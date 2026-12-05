@@ -60,6 +60,19 @@
         <dict>
             <key>CFBundleTypeExtensions</key>
             <array>
+                <string>drawio</string>
+                <string>topograph</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>Topograph / Draw.io Whiteboard</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Default</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
                 <string>md</string>
                 <string>markdown</string>
             </array>

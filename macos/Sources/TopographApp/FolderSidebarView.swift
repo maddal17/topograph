@@ -4,11 +4,12 @@ import SwiftUI
 
 struct FolderSidebarView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isTreeFocused: Bool
     @State private var isOpenEditorsExpanded = true
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     var body: some View {
@@ -23,9 +24,6 @@ struct FolderSidebarView: View {
                     emptyWorkspaceState
                 }
             } else {
-                explorerActionBar
-                Rectangle().fill(theme.hairline).frame(height: 1)
-
                 if !viewModel.openEditorsList.isEmpty {
                     openEditorsSection
                     Rectangle().fill(theme.hairline).frame(height: 1)
@@ -141,140 +139,6 @@ struct FolderSidebarView: View {
         .background(theme.sidebarBackground)
     }
 
-    // MARK: - Top Explorer Action Bar (File & Template Actions)
-
-    private var explorerActionBar: some View {
-        HStack(spacing: 3) {
-            // Create New dropdown with templates + custom template management
-            Menu {
-                Section("Basic Templates") {
-                    ForEach(viewModel.builtInTemplates) { template in
-                        Button {
-                            viewModel.createFromTemplate(template)
-                        } label: {
-                            Label(template.name, systemImage: template.kind.systemImage)
-                        }
-                    }
-                }
-
-                if !viewModel.customTemplates.isEmpty {
-                    Section("Custom Templates") {
-                        ForEach(viewModel.customTemplates) { template in
-                            Button {
-                                viewModel.createFromTemplate(template)
-                            } label: {
-                                Label(template.name, systemImage: template.kind.systemImage)
-                            }
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    viewModel.createBlankDiagram()
-                } label: {
-                    Label("Blank PlantUML Diagram", systemImage: "doc")
-                }
-
-                Button {
-                    viewModel.createBlankBPMNDiagram()
-                } label: {
-                    Label("Blank BPMN 2.0 Diagram", systemImage: "rectangle.connected.to.line.below")
-                }
-
-                if viewModel.workspaceFolderURL != nil {
-                    Menu("New File in Folder…") {
-                        ForEach(viewModel.templates) { template in
-                            Button {
-                                viewModel.createNewDiagramInFolder(template: template)
-                            } label: {
-                                Label(template.name, systemImage: template.kind.systemImage)
-                            }
-                        }
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    viewModel.createNewTemplateInManager(fromCurrentEditor: false)
-                } label: {
-                    Label("New Template…", systemImage: "plus.rectangle.on.rectangle")
-                }
-
-                Button {
-                    viewModel.createNewTemplateInManager(fromCurrentEditor: true)
-                } label: {
-                    Label("Save Current as Template…", systemImage: "doc.on.doc")
-                }
-
-                Button {
-                    viewModel.openTemplateManager()
-                } label: {
-                    Label("Edit Templates…", systemImage: "slider.horizontal.3")
-                }
-            } label: {
-                HStack(spacing: 2.5) {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("New")
-                        .font(.system(size: 11, weight: .semibold, design: theme.isBlueprint ? .monospaced : .default))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
-                .background(theme.accent.opacity(0.16))
-                .foregroundColor(theme.accent)
-                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cornerRadius)
-                        .stroke(theme.accent.opacity(0.35), lineWidth: 1)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Create a new diagram from a template or manage templates (⌘N)")
-
-            ExplorerCompactActionButton(
-                title: "Open",
-                systemImage: "doc.text",
-                isHighlighted: false,
-                theme: theme,
-                helpText: "Open diagram file (⌘O)"
-            ) {
-                viewModel.openDocumentPanel()
-            }
-
-            ExplorerCompactActionButton(
-                title: "Folder",
-                systemImage: "folder",
-                isHighlighted: false,
-                theme: theme,
-                helpText: "Open workspace folder (⇧⌘O)"
-            ) {
-                viewModel.openFolderPanel()
-            }
-
-            ExplorerCompactActionButton(
-                title: "Save",
-                systemImage: "square.and.arrow.down",
-                isHighlighted: viewModel.isDirty,
-                theme: theme,
-                helpText: "Save active file (⌘S)"
-            ) {
-                viewModel.saveDocument()
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 7)
-        .background(theme.toolbarBackground)
-    }
-
     // MARK: - Workspace Folder Header
 
     private var workspaceFolderHeader: some View {
@@ -306,6 +170,16 @@ struct FolderSidebarView: View {
                 }
 
                 Button {
+                    viewModel.explorerViewMode = (viewModel.explorerViewMode == .compact) ? .extended : .compact
+                } label: {
+                    Image(systemName: viewModel.explorerViewMode == .extended ? "list.bullet.below.rectangle" : "list.bullet")
+                        .font(.caption)
+                        .foregroundStyle(viewModel.explorerViewMode == .extended ? theme.accent : theme.secondaryText)
+                }
+                .buttonStyle(.borderless)
+                .help(viewModel.explorerViewMode == .extended ? "Switch to Compact File View" : "Switch to Extended File View (Last Changed Date & Commit)")
+
+                Button {
                     viewModel.locateActiveFileInSidebar()
                 } label: {
                     Image(systemName: "scope")
@@ -321,6 +195,20 @@ struct FolderSidebarView: View {
                     }
                     Button("New Folder…") {
                         viewModel.promptNewFolder()
+                    }
+                    Divider()
+                    Section("File List View") {
+                        ForEach(ExplorerViewMode.allCases) { mode in
+                            Button {
+                                viewModel.explorerViewMode = mode
+                            } label: {
+                                if viewModel.explorerViewMode == mode {
+                                    Label(mode == .compact ? "Compact" : "Extended (Date & Commit)", systemImage: "checkmark")
+                                } else {
+                                    Text(mode == .compact ? "Compact" : "Extended (Date & Commit)")
+                                }
+                            }
+                        }
                     }
                     Divider()
                     Button("Expand All Folders") {
@@ -399,23 +287,41 @@ struct FolderSidebarView: View {
                     .stroke(theme.hairline, lineWidth: 1)
             )
 
-            Button {
-                viewModel.filterPlantUMLOnly.toggle()
+            Menu {
+                ForEach(WorkspaceFileTypeFilter.allCases) { filter in
+                    Button {
+                        viewModel.explorerFileTypeFilter = filter
+                    } label: {
+                        if viewModel.explorerFileTypeFilter == filter {
+                            Label(filter.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(filter.displayName)
+                        }
+                    }
+                }
             } label: {
-                Text("Diag")
-                    .font(.system(size: 10, weight: viewModel.filterPlantUMLOnly ? .semibold : .medium, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .background(viewModel.filterPlantUMLOnly ? theme.accent.opacity(0.22) : (theme.isBlueprint ? theme.cardBackground : Color(nsColor: .textBackgroundColor)))
-                    .foregroundColor(viewModel.filterPlantUMLOnly ? theme.accent : theme.secondaryText)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cornerRadius)
-                            .stroke(viewModel.filterPlantUMLOnly ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
-                    )
+                HStack(spacing: 3) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 10, weight: viewModel.explorerFileTypeFilter != .all ? .semibold : .medium))
+                    if viewModel.explorerFileTypeFilter != .all {
+                        Text(viewModel.explorerFileTypeFilter.shortLabel)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(viewModel.explorerFileTypeFilter != .all ? theme.accent.opacity(0.18) : (theme.isDark ? theme.cardBackground : Color(nsColor: .textBackgroundColor)))
+                .foregroundColor(viewModel.explorerFileTypeFilter != .all ? theme.accent : theme.secondaryText)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(viewModel.explorerFileTypeFilter != .all ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
+                )
             }
-            .buttonStyle(.plain)
-            .help("Show only diagram files (.puml, .plantuml, .iuml, .wsd, .pu, .bpmn, .bpmn2)")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Filter Explorer by File Type (\(viewModel.explorerFileTypeFilter.displayName))")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -441,13 +347,13 @@ struct FolderSidebarView: View {
                     .font(.title2)
                     .foregroundStyle(.tertiary)
 
-                if !viewModel.sidebarSearchQuery.isEmpty || viewModel.filterPlantUMLOnly {
+                if !viewModel.sidebarSearchQuery.isEmpty || viewModel.explorerFileTypeFilter != .all {
                     Text("No matching files")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Button("Reset Filters") {
                         viewModel.sidebarSearchQuery = ""
-                        viewModel.filterPlantUMLOnly = false
+                        viewModel.explorerFileTypeFilter = .all
                     }
                     .controlSize(.small)
                 } else {
@@ -484,10 +390,16 @@ struct FolderSidebarView: View {
                                     GitService.relativePath(for: entry.node.url, repoRootURL: $0)
                                 } != nil
 
+                            let rowLastCommit = entry.node.isDirectory
+                                ? nil
+                                : viewModel.fileLastCommit(forCanonicalPath: entry.id)
+
                             FileTreeRowView(
                                 entry: entry,
                                 templates: viewModel.templates,
                                 theme: theme,
+                                viewMode: viewModel.explorerViewMode,
+                                lastCommit: rowLastCommit,
                                 isSelected: !entry.node.isDirectory && entry.id == viewModel.activeCanonicalFilePath,
                                 isFocused: isTreeFocused && entry.id == viewModel.focusedTreeEntryID,
                                 hasUnsavedChanges: rowUnsaved,
@@ -496,7 +408,7 @@ struct FolderSidebarView: View {
                                 showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
                                 isCompareBase: viewModel.isCompareModeActive && viewModel.compareBaseDescriptor?.canonicalPath == entry.id,
                                 canCompareWithActive: !entry.node.isDirectory
-                                    && entry.node.isDiagramFile
+                                    && (entry.node.isPlantUMLFile || entry.node.isBPMNFile)
                                     && entry.id != viewModel.activeCanonicalFilePath
                                     && (entry.node.isBPMNFile ? viewModel.documentMode == .bpmn : viewModel.documentMode == .plantUML),
                                 canCompareWithGitHead: canCompareHead,
@@ -670,65 +582,12 @@ struct FolderSidebarView: View {
     }
 }
 
-private struct ExplorerCompactActionButton: View {
-    let title: String
-    let systemImage: String
-    let isHighlighted: Bool
-    let theme: StudioThemeColors
-    let helpText: String
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 2.5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10.5))
-                Text(title)
-                    .font(.system(size: 11, weight: isHighlighted ? .semibold : .medium, design: theme.isBlueprint ? .monospaced : .default))
-            }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 5)
-            .background(background)
-            .foregroundColor(foreground)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius)
-                    .stroke(borderColor, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .onHover { hovering in
-            isHovering = hovering
-        }
-        .help(helpText)
-    }
-
-    private var background: Color {
-        if isHighlighted {
-            return theme.accentAmber.opacity(0.16)
-        }
-        if isHovering {
-            return Color.primary.opacity(0.08)
-        }
-        return theme.controlBackground
-    }
-
-    private var foreground: Color {
-        isHighlighted ? theme.accentAmber : theme.primaryText
-    }
-
-    private var borderColor: Color {
-        isHighlighted ? theme.accentAmber.opacity(0.45) : theme.hairline
-    }
-}
-
 private struct FileTreeRowView: View {
     let entry: FlatTreeEntry
     let templates: [DiagramTemplate]
     let theme: StudioThemeColors
+    let viewMode: ExplorerViewMode
+    let lastCommit: GitFileLastCommit?
     let isSelected: Bool
     let isFocused: Bool
     let hasUnsavedChanges: Bool
@@ -762,80 +621,149 @@ private struct FileTreeRowView: View {
         return entry.node.url.deletingPathExtension().lastPathComponent
     }
 
+    private var extendedMetadataLine: String? {
+        guard viewMode == .extended, !entry.node.isDirectory else { return nil }
+        let dateText: String = {
+            if let lastCommit, !lastCommit.relativeDate.isEmpty {
+                return Self.compactRelativeDate(lastCommit.relativeDate)
+            }
+            if let modifiedDate = entry.node.modifiedDate {
+                return Self.fallbackDateFormatter.string(from: modifiedDate)
+            }
+            return ""
+        }()
+        let commentText: String = {
+            if let lastCommit, !lastCommit.subject.isEmpty {
+                return lastCommit.subject
+            }
+            if gitStatus == .untracked || gitStatus == .added {
+                return "Uncommitted"
+            }
+            return "Local file"
+        }()
+        if dateText.isEmpty {
+            return commentText
+        }
+        return "\(dateText) · \(commentText)"
+    }
+
+    private var rowTooltip: String {
+        if let lastCommit, !lastCommit.subject.isEmpty {
+            return "\(entry.node.name)\n\(lastCommit.relativeDate) — \(lastCommit.subject)"
+        }
+        return entry.node.name
+    }
+
+    private static let fallbackDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateStyle = .short
+        fmt.timeStyle = .none
+        return fmt
+    }()
+
+    private static func compactRelativeDate(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: " seconds ago", with: "s ago")
+            .replacingOccurrences(of: " second ago", with: "s ago")
+            .replacingOccurrences(of: " minutes ago", with: "m ago")
+            .replacingOccurrences(of: " minute ago", with: "m ago")
+            .replacingOccurrences(of: " hours ago", with: "h ago")
+            .replacingOccurrences(of: " hour ago", with: "h ago")
+            .replacingOccurrences(of: " days ago", with: "d ago")
+            .replacingOccurrences(of: " day ago", with: "d ago")
+            .replacingOccurrences(of: " weeks ago", with: "w ago")
+            .replacingOccurrences(of: " week ago", with: "w ago")
+            .replacingOccurrences(of: " months ago", with: "mo ago")
+            .replacingOccurrences(of: " month ago", with: "mo ago")
+            .replacingOccurrences(of: " years ago", with: "y ago")
+            .replacingOccurrences(of: " year ago", with: "y ago")
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            if entry.node.isDirectory {
-                Image(systemName: entry.isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(theme.secondaryText)
-                    .frame(width: 9, height: 10)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                if entry.node.isDirectory {
+                    Image(systemName: entry.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 9, height: 10)
+                }
+
+                Image(systemName: iconName)
+                    .font(.system(size: 12))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 13)
+
+                Text(displayName)
+                    .font(.system(
+                        size: 12.5,
+                        weight: (isSelected || entry.node.isDirectory) ? .semibold : .regular
+                    ))
+                    .foregroundStyle(rowTextColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+
+                Spacer(minLength: 3)
+
+                if entry.node.isDirectory {
+                    HStack(spacing: 4) {
+                        if hasUnsavedChanges {
+                            Circle()
+                                .fill(theme.accentAmber)
+                                .frame(width: 6, height: 6)
+                                .help("Contains files with unsaved edits")
+                        } else if directoryHasGitChanges {
+                            Circle()
+                                .fill(theme.accentNominal)
+                                .frame(width: 5.5, height: 5.5)
+                                .help("Contains Git working-tree changes")
+                        }
+                        if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
+                            Text("\(entry.node.plantUMLDescendantCount)")
+                                .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(theme.tertiaryText)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        if isCompareBase {
+                            Text("BASE")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.red.opacity(0.16))
+                                .foregroundStyle(.red)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                        if let gitStatus {
+                            Text(gitStatus.badgeLetter)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(gitStatusColor(gitStatus, theme: theme))
+                                .help("Git: \(gitStatus.displayName)")
+                        }
+                        if hasUnsavedChanges {
+                            Circle()
+                                .fill(theme.accentAmber)
+                                .frame(width: 7, height: 7)
+                                .help("Unsaved changes — press ⌘S or right-click to save")
+                        }
+                    }
+                }
             }
 
-            Image(systemName: iconName)
-                .font(.system(size: 12))
-                .foregroundStyle(iconColor)
-                .frame(width: 13)
-
-            Text(displayName)
-                .font(.system(
-                    size: 12.5,
-                    weight: (isSelected || entry.node.isDirectory) ? .semibold : .regular
-                ))
-                .foregroundStyle(rowTextColor)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-
-            Spacer(minLength: 3)
-
-            if entry.node.isDirectory {
-                HStack(spacing: 4) {
-                    if hasUnsavedChanges {
-                        Circle()
-                            .fill(theme.accentAmber)
-                            .frame(width: 6, height: 6)
-                            .help("Contains files with unsaved edits")
-                    } else if directoryHasGitChanges {
-                        Circle()
-                            .fill(theme.accentNominal)
-                            .frame(width: 5.5, height: 5.5)
-                            .help("Contains Git working-tree changes")
-                    }
-                    if !entry.isExpanded && entry.node.plantUMLDescendantCount > 0 {
-                        Text("\(entry.node.plantUMLDescendantCount)")
-                            .font(.system(size: 10, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(theme.tertiaryText)
-                    }
-                }
-            } else {
-                HStack(spacing: 4) {
-                    if isCompareBase {
-                        Text("BASE")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.red.opacity(0.16))
-                            .foregroundStyle(.red)
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                    }
-                    if let gitStatus {
-                        Text(gitStatus.badgeLetter)
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(gitStatusColor(gitStatus, theme: theme))
-                            .help("Git: \(gitStatus.displayName)")
-                    }
-                    if hasUnsavedChanges {
-                        Circle()
-                            .fill(theme.accentAmber)
-                            .frame(width: 7, height: 7)
-                            .help("Unsaved changes — press ⌘S or right-click to save")
-                    }
-                }
+            if let extendedMetadataLine {
+                Text(extendedMetadataLine)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, 17)
             }
         }
         .padding(.leading, CGFloat(entry.depth) * 10 + 6)
         .padding(.trailing, 5)
-        .padding(.vertical, 3.5)
+        .padding(.vertical, (viewMode == .extended && !entry.node.isDirectory) ? 4.5 : 3.5)
         .background(rowBackground)
         .overlay(alignment: .leading) {
             ZStack(alignment: .leading) {
@@ -861,7 +789,7 @@ private struct FileTreeRowView: View {
         )
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
-        .help(entry.node.name)
+        .help(rowTooltip)
         .onHover { hovering in
             isHovering = hovering
         }
@@ -959,6 +887,8 @@ private struct FileTreeRowView: View {
             return "point.3.connected.trianglepath.dotted"
         case .bpmn:
             return "rectangle.connected.to.line.below"
+        case .whiteboard:
+            return "square.on.circle"
         case .markdown:
             return "doc.richtext"
         case .swagger:
@@ -977,7 +907,9 @@ private struct FileTreeRowView: View {
         case .plantUML:
             return theme.accent
         case .bpmn:
-            return theme.isBlueprint ? theme.accentAmber : .teal
+            return theme.isDark ? theme.accentAmber : .teal
+        case .whiteboard:
+            return theme.isDark ? Color.orange : Color.indigo
         case .markdown:
             return theme.isBlueprint ? Color.indigo : Color.purple
         case .swagger:
@@ -1126,6 +1058,7 @@ private struct OpenEditorSidebarRow: View {
     private func openEditorIconName(for mode: DiagramDocumentMode) -> String {
         switch mode {
         case .bpmn: return "rectangle.connected.to.line.below"
+        case .whiteboard: return "square.on.circle"
         case .markdown: return "doc.richtext"
         case .swagger: return "curlybraces.square"
         case .plantUML: return "doc.plaintext"
@@ -1134,9 +1067,10 @@ private struct OpenEditorSidebarRow: View {
 
     private func openEditorIconColor(for mode: DiagramDocumentMode) -> Color {
         switch mode {
-        case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
-        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
-        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+        case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+        case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+        case .markdown: return theme.isDark ? Color.indigo : Color.purple
+        case .swagger: return theme.isDark ? Color.mint : Color.green
         case .plantUML: return theme.accent
         }
     }

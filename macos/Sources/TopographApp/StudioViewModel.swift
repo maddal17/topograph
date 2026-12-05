@@ -120,6 +120,9 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isBPMNSimulationActive: Bool = false
     @Published public var bpmnSimulationToggleNonce: UUID = UUID()
     @Published public var bpmnSimulationResetNonce: UUID = UUID()
+    @Published public private(set) var whiteboardCanvasXML: String = ""
+    @Published public private(set) var whiteboardImportRevision: UInt64 = 0
+    @Published public var whiteboardElementCount: Int = 0
 
     @Published public var lastValidSVG: String = ""
     @Published public private(set) var lastValidSourceLineOffset: Int = 0
@@ -132,14 +135,21 @@ public final class StudioViewModel: ObservableObject {
     @Published public var engineErrorMessage: String?
 
     @Published public var zoomPercent: Int = 100
-    @Published public var canvasBackdrop: CanvasBackdrop = .light {
+    @Published public var canvasBackdrop: CanvasBackdrop = .grid {
         didSet {
             if hasFinishedInit && oldValue != canvasBackdrop {
                 persistWindowLayoutPreferences()
             }
         }
     }
-    @Published public var appearanceTheme: StudioAppearanceTheme = .blueprint
+    @Published public var whiteboardSnapToGrid: Bool = true {
+        didSet {
+            if hasFinishedInit && oldValue != whiteboardSnapToGrid {
+                persistWindowLayoutPreferences()
+            }
+        }
+    }
+    @Published public var appearanceTheme: StudioAppearanceTheme = .system
     @Published public var cursorLine: Int = 1
     @Published public var cursorColumn: Int = 1
     @Published public var bpmnElementCount: Int = 0
@@ -167,7 +177,20 @@ public final class StudioViewModel: ObservableObject {
     @Published public var workspaceScanResult: WorkspaceScanResult?
     @Published public var expandedFolderPaths: Set<String> = []
     @Published public var sidebarSearchQuery: String = ""
-    @Published public var filterPlantUMLOnly: Bool = false
+    @Published public var explorerFileTypeFilter: WorkspaceFileTypeFilter = .all {
+        didSet {
+            if hasFinishedInit && oldValue != explorerFileTypeFilter {
+                persistWindowLayoutPreferences()
+            }
+        }
+    }
+    @Published public var explorerViewMode: ExplorerViewMode = .compact {
+        didSet {
+            if hasFinishedInit && oldValue != explorerViewMode {
+                persistWindowLayoutPreferences()
+            }
+        }
+    }
     @Published public var isScanningWorkspace: Bool = false
     @Published public private(set) var unsavedBuffers: [String: UnsavedFileBuffer] = [:]
 
@@ -185,6 +208,7 @@ public final class StudioViewModel: ObservableObject {
 
     @Published public private(set) var templates: [DiagramTemplate] = []
     @Published public var isTemplateManagerPresented: Bool = false
+    @Published public var isSettingsPresented: Bool = false
     @Published public var templateManagerInitialSelectionID: String?
     @Published public var isQuickOpenPresented: Bool = false
     @Published public var focusedTreeEntryID: String?
@@ -265,6 +289,11 @@ public final class StudioViewModel: ObservableObject {
         var verticalSplitRatio: Double
         var inspectorWidth: Double
         var canvasBackdrop: String
+        var explorerViewMode: String?
+        var explorerFileTypeFilter: String?
+        var whiteboardTextVisible: Bool?
+        var whiteboardInspectorVisible: Bool?
+        var whiteboardSnapToGrid: Bool?
     }
 
     private static let lastWorkspaceFolderDefaultsKey = "Topograph.lastOpenedWorkspaceFolderPath"
@@ -282,8 +311,11 @@ public final class StudioViewModel: ObservableObject {
     private var isSyncingFromEditor = false
     private var isSyncingFromInspector = false
     private var isSyncingFromBPMNCanvas = false
+    private var isSyncingFromWhiteboardCanvas = false
     private var bpmnSessionTextVisible: Bool = false
     private var bpmnSessionInspectorVisible: Bool = false
+    private var whiteboardSessionTextVisible: Bool = false
+    private var whiteboardSessionInspectorVisible: Bool = false
     private var plantUMLSessionTextVisible: Bool = true
     private var plantUMLSessionInspectorVisible: Bool = false
     private var markdownSessionTextVisible: Bool = true
@@ -296,9 +328,11 @@ public final class StudioViewModel: ObservableObject {
     private var untitledSessionID = UUID()
     private var renderTask: Task<Void, Never>?
     private var bpmnImportTask: Task<Void, Never>?
+    private var whiteboardImportTask: Task<Void, Never>?
     private var webPreviewTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
     private weak var bpmnBridge: BPMNCanvasBridge?
+    private weak var whiteboardBridge: WhiteboardCanvasBridge?
     private var statusClearTask: Task<Void, Never>?
     private var workspaceScanTask: Task<Void, Never>?
     private var folderWatchSource: DispatchSourceFileSystemObject?
@@ -341,10 +375,10 @@ public final class StudioViewModel: ObservableObject {
             Self.migrateLegacyDefaultsIfNeeded(into: resolvedDefaults)
         }
         if let savedThemeRaw = resolvedDefaults.string(forKey: Self.appearanceThemeDefaultsKey),
-           let savedTheme = StudioAppearanceTheme(rawValue: savedThemeRaw) {
+           let savedTheme = StudioAppearanceTheme.fromPersistedRawValue(savedThemeRaw) {
             self.appearanceTheme = savedTheme
         } else {
-            self.appearanceTheme = .blueprint
+            self.appearanceTheme = .system
         }
 
         let loadedTemplates = resolvedStore.loadTemplates()
@@ -410,6 +444,7 @@ public final class StudioViewModel: ObservableObject {
     public var defaultUntitledFilename: String {
         switch documentMode {
         case .bpmn: return "Untitled.bpmn"
+        case .whiteboard: return "Untitled.drawio"
         case .markdown: return "Untitled.md"
         case .swagger: return "swagger.json"
         case .plantUML: return "Untitled.puml"
@@ -439,7 +474,7 @@ public final class StudioViewModel: ObservableObject {
             root: scan.rootNode,
             expandedPaths: expandedFolderPaths,
             searchQuery: sidebarSearchQuery,
-            plantUMLOnly: filterPlantUMLOnly
+            fileTypeFilter: explorerFileTypeFilter
         )
     }
 
@@ -544,7 +579,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func updateCodeFromEditor(_ newCode: String) {
-        guard !isSyncingFromInspector && !isSyncingFromBPMNCanvas else { return }
+        guard !isSyncingFromInspector && !isSyncingFromBPMNCanvas && !isSyncingFromWhiteboardCanvas else { return }
         guard newCode != sourceCode else { return }
 
         isSyncingFromEditor = true
@@ -559,6 +594,8 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn:
             scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
+        case .whiteboard:
+            scheduleWhiteboardImportFromEditor(debounceNs: 220_000_000)
         case .plantUML:
             scheduleRender(debounceNs: 120_000_000)
         case .markdown:
@@ -652,6 +689,70 @@ public final class StudioViewModel: ObservableObject {
                 self.isRendering = true
                 self.bpmnCanvasXML = codeSnapshot
                 self.bpmnImportRevision &+= 1
+            }
+        }
+    }
+
+    public func attachWhiteboardBridge(_ bridge: WhiteboardCanvasBridge?) {
+        self.whiteboardBridge = bridge
+    }
+
+    public func updateCodeFromWhiteboardCanvas(_ newXML: String, diagramSize: CGSize, elementCount: Int = 0) {
+        guard documentMode == .whiteboard else { return }
+        if diagramSize.width > 0 && diagramSize.height > 0 {
+            diagramPixelSize = diagramSize
+        }
+        whiteboardElementCount = elementCount
+        guard newXML != sourceCode else { return }
+
+        isSyncingFromWhiteboardCanvas = true
+        sourceCode = newXML
+        refreshLineCount()
+        syntaxError = nil
+        syncActiveBufferDirtyState()
+        isSyncingFromWhiteboardCanvas = false
+    }
+
+    public func handleWhiteboardRendered(size: CGSize, durationMs: Int, zoomPercent: Int, elementCount: Int = 0) {
+        guard documentMode == .whiteboard else { return }
+        isRendering = false
+        syntaxError = nil
+        engineErrorMessage = nil
+        renderDurationMs = durationMs
+        if size.width > 0 && size.height > 0 {
+            diagramPixelSize = size
+        }
+        if zoomPercent > 0 {
+            self.zoomPercent = zoomPercent
+        }
+        whiteboardElementCount = elementCount
+    }
+
+    public func handleWhiteboardImportError(_ error: DiagramSyntaxError) {
+        guard documentMode == .whiteboard else { return }
+        isRendering = false
+        syntaxError = error
+    }
+
+    private func scheduleWhiteboardImportFromEditor(debounceNs: UInt64 = 220_000_000) {
+        let codeSnapshot = sourceCode
+        whiteboardImportTask?.cancel()
+        whiteboardImportTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.documentMode == .whiteboard else { return }
+            if let err = WhiteboardXMLValidator.validate(codeSnapshot) {
+                self.isRendering = false
+                self.syntaxError = err
+            } else {
+                self.syntaxError = nil
+                self.engineErrorMessage = nil
+                self.isRendering = true
+                self.whiteboardCanvasXML = codeSnapshot
+                self.whiteboardImportRevision &+= 1
             }
         }
     }
@@ -829,7 +930,7 @@ public final class StudioViewModel: ObservableObject {
         suggestedUntitledStem = template.kind.suggestedFileStem
         loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
         if !isTextVisible && !isDiagramVisible {
-            if documentMode == .bpmn {
+            if documentMode == .bpmn || documentMode == .whiteboard {
                 isDiagramVisible = true
             } else {
                 isTextVisible = true
@@ -864,6 +965,19 @@ public final class StudioViewModel: ObservableObject {
         showTransientStatus("New blank BPMN 2.0 diagram")
     }
 
+    public func createBlankWhiteboardDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        clearNavigationHistory()
+        let code = WhiteboardSupport.blankWhiteboardXML
+        suggestedUntitledStem = "whiteboard"
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false)
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        showTransientStatus("New blank whiteboard (.drawio)")
+    }
+
     public func loadTemplate(_ template: StarterTemplate) {
         let converted = DiagramTemplate(
             id: template.id,
@@ -884,7 +998,14 @@ public final class StudioViewModel: ObservableObject {
     public func createNewTemplateInManager(fromCurrentEditor: Bool = false) {
         let name = fromCurrentEditor ? "\(documentBaseName) Template" : "Custom Template"
         let code = fromCurrentEditor ? sourceCode : TemplateStore.blankTemplateCode
-        let kind: DiagramKind = (fromCurrentEditor && documentMode == .bpmn) ? .bpmn : .custom
+        let kind: DiagramKind = {
+            guard fromCurrentEditor else { return .custom }
+            switch documentMode {
+            case .bpmn: return .bpmn
+            case .whiteboard: return .whiteboard
+            default: return .custom
+            }
+        }()
         let created = templateStore.createCustomTemplate(name: name, kind: kind, code: code)
         reloadTemplates()
         openTemplateManager(selecting: created.id)
@@ -967,11 +1088,24 @@ public final class StudioViewModel: ObservableObject {
     @discardableResult
     public func saveDocumentAs() -> Bool {
         let panel = NSSavePanel()
-        panel.title = documentMode == .bpmn ? "Save BPMN 2.0 File" : "Save PlantUML File"
+        switch documentMode {
+        case .bpmn: panel.title = "Save BPMN 2.0 File"
+        case .whiteboard: panel.title = "Save Whiteboard File"
+        case .markdown: panel.title = "Save Markdown File"
+        case .swagger: panel.title = "Save Swagger / OpenAPI File"
+        case .plantUML: panel.title = "Save PlantUML File"
+        }
         panel.canCreateDirectories = true
         panel.allowedContentTypes = allowedSaveTypes(for: documentMode)
         panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
-        let defaultExt = documentMode == .bpmn ? "bpmn" : "puml"
+        let defaultExt: String
+        switch documentMode {
+        case .bpmn: defaultExt = "bpmn"
+        case .whiteboard: defaultExt = "drawio"
+        case .markdown: defaultExt = "md"
+        case .swagger: defaultExt = "json"
+        case .plantUML: defaultExt = "puml"
+        }
         panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "\(documentBaseName).\(defaultExt)"
 
         if panel.runModal() == .OK, let url = panel.url {
@@ -1274,11 +1408,11 @@ public final class StudioViewModel: ObservableObject {
         if !sidebarSearchQuery.isEmpty {
             sidebarSearchQuery = ""
         }
-        if filterPlantUMLOnly,
+        if explorerFileTypeFilter != .all,
            let scan = workspaceScanResult,
            let node = findNode(withCanonicalID: canonical, in: scan.rootNode),
-           !node.isDiagramFile {
-            filterPlantUMLOnly = false
+           !explorerFileTypeFilter.matches(node) {
+            explorerFileTypeFilter = .all
         }
         expandAncestorsIfInsideWorkspace(for: fileURL)
         focusedTreeEntryID = canonical
@@ -1932,6 +2066,9 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             bpmnSessionTextVisible = isTextVisible
             bpmnSessionInspectorVisible = isInspectorVisible
+        case .whiteboard:
+            whiteboardSessionTextVisible = isTextVisible
+            whiteboardSessionInspectorVisible = isInspectorVisible
         case .markdown:
             markdownSessionTextVisible = isTextVisible
             markdownSessionInspectorVisible = isInspectorVisible
@@ -1962,6 +2099,9 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             isTextVisible = bpmnSessionTextVisible
             isInspectorVisible = bpmnSessionInspectorVisible
+        case .whiteboard:
+            isTextVisible = whiteboardSessionTextVisible
+            isInspectorVisible = whiteboardSessionInspectorVisible
         case .markdown:
             isTextVisible = markdownSessionTextVisible
             isInspectorVisible = markdownSessionInspectorVisible
@@ -1984,8 +2124,10 @@ public final class StudioViewModel: ObservableObject {
         }
         isSyncingFromInspector = true
         isSyncingFromBPMNCanvas = true
+        isSyncingFromWhiteboardCanvas = true
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        whiteboardImportTask?.cancel()
         webPreviewTask?.cancel()
 
         if url == nil {
@@ -2017,14 +2159,18 @@ public final class StudioViewModel: ObservableObject {
         switch detectedMode {
         case .plantUML:
             bpmnElementCount = 0
+            whiteboardElementCount = 0
             params = DiagramParamsSyncEngine.parse(from: code)
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
             scheduleRender(debounceNs: 10_000_000)
         case .bpmn:
+            whiteboardElementCount = 0
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
             if let err = BPMNXMLValidator.validate(code) {
                 isRendering = false
                 syntaxError = err
@@ -2033,20 +2179,38 @@ public final class StudioViewModel: ObservableObject {
                 bpmnCanvasXML = code
                 bpmnImportRevision &+= 1
             }
+        case .whiteboard:
+            bpmnElementCount = 0
+            params = DiagramParameters()
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
+            if let err = WhiteboardXMLValidator.validate(code) {
+                isRendering = false
+                syntaxError = err
+            } else {
+                isRendering = true
+                whiteboardCanvasXML = code
+                whiteboardImportRevision &+= 1
+            }
         case .markdown:
             bpmnElementCount = 0
+            whiteboardElementCount = 0
             diagramPixelSize = .zero
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
             isRendering = false
             webPreviewRevision &+= 1
         case .swagger:
             bpmnElementCount = 0
+            whiteboardElementCount = 0
             diagramPixelSize = .zero
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
             if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 isRendering = false
                 syntaxError = DiagramSyntaxError(line: 1, message: "Swagger/OpenAPI document is empty.")
@@ -2062,18 +2226,44 @@ public final class StudioViewModel: ObservableObject {
 
     public func openExportJPEGSheet() {
         guard documentMode.isDiagramFormat else {
-            showTransientStatus("Image export is available for PlantUML and BPMN diagrams")
+            showTransientStatus("Image export is available for PlantUML, BPMN, and Whiteboard diagrams")
             return
         }
         if documentMode == .plantUML, let bg = params.canvasBackgroundColor {
             exportOptions.backgroundColorHex = bg
-        } else if documentMode == .bpmn {
+        } else if documentMode == .bpmn || documentMode == .whiteboard {
             exportOptions.backgroundColorHex = "#FFFFFF"
         }
         isExportSheetPresented = true
     }
 
     public func exportCurrentDiagramJPEG(options: JPEGExportOptions) async throws -> JPEGExportResult {
+        if documentMode == .whiteboard {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = whiteboardBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this whiteboard diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: options.sizingMode
+            )
+            let pngData = try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: options.backgroundColorHex
+            )
+            return try PlantUMLRenderService.compositePNGToJPEG(
+                pngData: pngData,
+                quality: options.quality,
+                backgroundColorHex: options.backgroundColorHex,
+                dpi: metrics.effectiveDPI
+            )
+        }
+
         if documentMode == .bpmn {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
@@ -2110,6 +2300,26 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramPNG(scaleMultiplier: Double = 2.0) async throws -> Data {
+        if documentMode == .whiteboard {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = whiteboardBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this whiteboard diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: .scaleMultiplier(scaleMultiplier)
+            )
+            return try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: nil
+            )
+        }
+
         if documentMode == .bpmn {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
@@ -2140,6 +2350,17 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramSVG() async throws -> Data {
+        if documentMode == .whiteboard {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = whiteboardBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this whiteboard diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            return Data(svgInfo.svg.utf8)
+        }
+
         if documentMode == .bpmn {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix BPMN XML error at line \(err.line): \(err.message)")
@@ -2363,8 +2584,10 @@ public final class StudioViewModel: ObservableObject {
         }
         isSyncingFromInspector = true
         isSyncingFromBPMNCanvas = true
+        isSyncingFromWhiteboardCanvas = true
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        whiteboardImportTask?.cancel()
         webPreviewTask?.cancel()
 
         hasActiveDocument = false
@@ -2382,12 +2605,14 @@ public final class StudioViewModel: ObservableObject {
         showRawErrorDiagram = false
         engineErrorMessage = nil
         bpmnElementCount = 0
+        whiteboardElementCount = 0
         swaggerEndpointCount = 0
         swaggerSpecTitle = nil
         markdownWordCount = 0
         params = DiagramParameters()
         isSyncingFromInspector = false
         isSyncingFromBPMNCanvas = false
+        isSyncingFromWhiteboardCanvas = false
     }
 
     private func openEditorSubtitlePath(for url: URL) -> String? {
@@ -2637,11 +2862,11 @@ public final class StudioViewModel: ObservableObject {
         guard appearanceTheme != theme else { return }
         appearanceTheme = theme
         userDefaults.set(theme.rawValue, forKey: Self.appearanceThemeDefaultsKey)
-        showTransientStatus(theme.isBlueprint ? "Theme: Blueprint CAD" : "Theme: Native macOS")
+        showTransientStatus("Theme: \(theme.rawValue)")
     }
 
     public func toggleAppearanceTheme() {
-        setAppearanceTheme(appearanceTheme.isBlueprint ? .native : .blueprint)
+        setAppearanceTheme(appearanceTheme.next)
     }
 
     public func updateCursorPosition(line: Int, column: Int) {
@@ -2974,6 +3199,15 @@ public final class StudioViewModel: ObservableObject {
                 bpmnCanvasXML = sourceCode
                 bpmnImportRevision &+= 1
             }
+        case .whiteboard:
+            if let err = WhiteboardXMLValidator.validate(sourceCode) {
+                syntaxError = err
+            } else {
+                syntaxError = nil
+                isRendering = true
+                whiteboardCanvasXML = sourceCode
+                whiteboardImportRevision &+= 1
+            }
         case .plantUML:
             scheduleRender(debounceNs: 0)
         case .markdown:
@@ -2998,6 +3232,7 @@ public final class StudioViewModel: ObservableObject {
         gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        whiteboardImportTask?.cancel()
         webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
@@ -3017,6 +3252,7 @@ public final class StudioViewModel: ObservableObject {
         gitFileHistoryTask?.cancel()
         renderTask?.cancel()
         bpmnImportTask?.cancel()
+        whiteboardImportTask?.cancel()
         webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
@@ -3049,7 +3285,12 @@ public final class StudioViewModel: ObservableObject {
             textSplitRatio: Double(textSplitRatio),
             verticalSplitRatio: Double(verticalSplitRatio),
             inspectorWidth: Double(inspectorWidth),
-            canvasBackdrop: canvasBackdrop.rawValue
+            canvasBackdrop: canvasBackdrop.rawValue,
+            explorerViewMode: explorerViewMode.rawValue,
+            explorerFileTypeFilter: explorerFileTypeFilter.rawValue,
+            whiteboardTextVisible: whiteboardSessionTextVisible,
+            whiteboardInspectorVisible: whiteboardSessionInspectorVisible,
+            whiteboardSnapToGrid: whiteboardSnapToGrid
         )
         if let data = try? JSONEncoder().encode(prefs) {
             userDefaults.set(data, forKey: Self.windowLayoutDefaultsKey)
@@ -3099,6 +3340,23 @@ public final class StudioViewModel: ObservableObject {
         if let backdrop = CanvasBackdrop(rawValue: prefs.canvasBackdrop) {
             canvasBackdrop = backdrop
         }
+        if let viewModeRaw = prefs.explorerViewMode,
+           let viewMode = ExplorerViewMode(rawValue: viewModeRaw) {
+            explorerViewMode = viewMode
+        }
+        if let filterRaw = prefs.explorerFileTypeFilter,
+           let filter = WorkspaceFileTypeFilter(rawValue: filterRaw) {
+            explorerFileTypeFilter = filter
+        }
+        if let snap = prefs.whiteboardSnapToGrid {
+            whiteboardSnapToGrid = snap
+        }
+        if let wbText = prefs.whiteboardTextVisible {
+            whiteboardSessionTextVisible = wbText
+        }
+        if let wbInsp = prefs.whiteboardInspectorVisible {
+            whiteboardSessionInspectorVisible = wbInsp
+        }
     }
 
     // MARK: - Helpers
@@ -3144,6 +3402,7 @@ public final class StudioViewModel: ObservableObject {
         let exts = Array(
             WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
+                .union(WorkspaceScanner.whiteboardExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
         ) + ["xml", "json", "yaml", "yml"]
         var types = exts.compactMap { UTType(filenameExtension: $0) }
@@ -3155,6 +3414,10 @@ public final class StudioViewModel: ObservableObject {
         switch mode {
         case .bpmn:
             var types = Array(WorkspaceScanner.bpmnExtensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .whiteboard:
+            var types = Array(WorkspaceScanner.whiteboardExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.xml, .plainText])
             return types
         case .markdown:

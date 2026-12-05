@@ -541,6 +541,24 @@ public enum TopographCLI {
                     print("Valid BPMN 2.0 XML document")
                 }
                 return 0
+            case .whiteboard:
+                await service.shutdown()
+                if let err = WhiteboardXMLValidator.validate(loaded.source) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "valid": true,
+                        "mode": "whiteboard",
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ])
+                } else {
+                    print("Valid Whiteboard mxGraph XML document")
+                }
+                return 0
             case .swagger:
                 await service.shutdown()
                 if let err = SwaggerValidator.validate(loaded.source) {

@@ -4,12 +4,13 @@ import SwiftUI
 
 struct GitSidebarView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isStagedExpanded: Bool = true
     @State private var isChangesExpanded: Bool = true
     @State private var isCommitsExpanded: Bool = true
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     var body: some View {

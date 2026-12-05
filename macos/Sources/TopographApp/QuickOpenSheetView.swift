@@ -5,13 +5,14 @@ import SwiftUI
 struct QuickOpenSheetView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
     @FocusState private var isSearchFieldFocused: Bool
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     private var candidates: [QuickOpenCandidate] {
@@ -37,7 +38,7 @@ struct QuickOpenSheetView: View {
         }
         .frame(width: 620, height: 420)
         .background(theme.windowBackground)
-        .preferredColorScheme(theme.isBlueprint ? .dark : nil)
+        .preferredColorScheme(viewModel.appearanceTheme.preferredColorScheme)
         .tint(theme.accent)
         .onAppear {
             selectedIndex = 0
@@ -268,6 +269,7 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return "point.3.connected.trianglepath.dotted"
         case .bpmn: return "rectangle.connected.to.line.below"
+        case .whiteboard: return "square.on.circle"
         case .markdown: return "doc.richtext"
         case .swagger: return "curlybraces.square"
         default: return "doc.plaintext"
@@ -277,9 +279,10 @@ private struct QuickOpenRow: View {
     private var iconColor: Color {
         switch candidate.node.kind {
         case .plantUML: return theme.accent
-        case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
-        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
-        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+        case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+        case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+        case .markdown: return theme.isDark ? Color.indigo : Color.purple
+        case .swagger: return theme.isDark ? Color.mint : Color.green
         default: return theme.secondaryText
         }
     }
@@ -288,6 +291,7 @@ private struct QuickOpenRow: View {
         switch candidate.node.kind {
         case .plantUML: return "PUML"
         case .bpmn: return "BPMN"
+        case .whiteboard: return "DRAW"
         case .markdown: return "MD"
         case .swagger: return "API"
         default:
@@ -299,9 +303,10 @@ private struct QuickOpenRow: View {
     private var badgeColor: Color {
         switch candidate.node.kind {
         case .plantUML: return theme.accent
-        case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
-        case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
-        case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+        case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+        case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+        case .markdown: return theme.isDark ? Color.indigo : Color.purple
+        case .swagger: return theme.isDark ? Color.mint : Color.green
         default: return theme.secondaryText
         }
     }

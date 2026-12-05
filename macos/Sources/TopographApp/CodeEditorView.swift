@@ -6,7 +6,7 @@ struct CodeEditorView: NSViewRepresentable {
     let text: String
     let documentIdentity: String
     var documentMode: DiagramDocumentMode = .plantUML
-    var theme: StudioAppearanceTheme = .blueprint
+    var isDark: Bool = true
     var errorLine: Int?
     var jumpToLineTrigger: (line: Int, nonce: UUID)?
     var onTextEdited: (String) -> Void
@@ -17,7 +17,7 @@ struct CodeEditorView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> EditorHostView {
-        let palette = EditorThemePalette.palette(for: theme)
+        let palette = EditorThemePalette.palette(isDark: isDark)
         let host = EditorHostView(frame: NSRect(x: 0, y: 0, width: 520, height: 640), palette: palette)
         let textView = host.textView
         textView.delegate = context.coordinator
@@ -28,7 +28,7 @@ struct CodeEditorView: NSViewRepresentable {
         context.coordinator.gutterView = host.gutterView
         context.coordinator.lastDocumentIdentity = documentIdentity
         context.coordinator.lastDocumentMode = documentMode
-        context.coordinator.lastTheme = theme
+        context.coordinator.lastIsDark = isDark
 
         textView.string = text
         context.coordinator.applyHighlighting(errorLine: errorLine)
@@ -59,11 +59,11 @@ struct CodeEditorView: NSViewRepresentable {
 
         let didSwitchDocument = context.coordinator.lastDocumentIdentity != documentIdentity
         let didSwitchMode = context.coordinator.lastDocumentMode != documentMode
-        let didSwitchTheme = context.coordinator.lastTheme != theme
+        let didSwitchTheme = context.coordinator.lastIsDark != isDark
 
         if didSwitchTheme {
-            context.coordinator.lastTheme = theme
-            host.applyTheme(EditorThemePalette.palette(for: theme))
+            context.coordinator.lastIsDark = isDark
+            host.applyTheme(EditorThemePalette.palette(isDark: isDark))
         }
 
         if didSwitchDocument {
@@ -130,7 +130,7 @@ struct CodeEditorView: NSViewRepresentable {
         var isApplyingExternalUpdate = false
         var lastDocumentIdentity: String?
         var lastDocumentMode: DiagramDocumentMode = .plantUML
-        var lastTheme: StudioAppearanceTheme = .blueprint
+        var lastIsDark: Bool = true
         var lastHighlightedErrorLine: Int?
         var lastJumpNonce: UUID?
         private var lastReportedCursor: (line: Int, col: Int) = (1, 1)
@@ -337,7 +337,7 @@ struct CodeEditorView: NSViewRepresentable {
         func applyHighlighting(errorLine: Int?) {
             lastHighlightedErrorLine = errorLine
             guard let textView, let storage = textView.textStorage else { return }
-            let palette = EditorThemePalette.palette(for: parent.theme)
+            let palette = EditorThemePalette.palette(isDark: parent.isDark)
             let text = textView.string
             let fullRange = NSRange(location: 0, length: (text as NSString).length)
 
@@ -353,7 +353,7 @@ struct CodeEditorView: NSViewRepresentable {
                 tokens = []
             } else {
                 switch parent.documentMode {
-                case .bpmn:
+                case .bpmn, .whiteboard:
                     tokens = XMLSyntaxHighlighter.tokenize(text)
                 case .plantUML:
                     tokens = PlantUMLSyntaxHighlighter.tokenize(text)
@@ -486,7 +486,7 @@ final class EditorHostView: NSView {
         tv.drawsBackground = true
         tv.insertionPointColor = palette.caret
         tv.selectedTextAttributes = [
-            .backgroundColor: NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35)
+            .backgroundColor: palette.selectionBackground
         ]
 
         // Disable prose smart-substitutions so PlantUML quotes and `--` arrows stay raw.
@@ -579,7 +579,11 @@ final class EditorHostView: NSView {
         textView.backgroundColor = palette.background
         textView.textColor = palette.foreground
         textView.insertionPointColor = palette.caret
+        textView.selectedTextAttributes = [
+            .backgroundColor: palette.selectionBackground
+        ]
         gutterView.palette = palette
+        textView.setNeedsDisplay(textView.visibleRect)
         textView.needsDisplay = true
         gutterView.needsDisplay = true
     }
@@ -636,7 +640,7 @@ protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
 
 final class PlantUMLTextView: NSTextView {
     weak var autocompleteDelegate: PlantUMLTextViewAutocompleteDelegate?
-    var palette: EditorThemePalette = EditorThemePalette.palette(for: .blueprint)
+    var palette: EditorThemePalette = EditorThemePalette.palette(isDark: true)
 
     override func draw(_ dirtyRect: NSRect) {
         palette.background.setFill()

@@ -3,9 +3,10 @@ import TopographCore
 
 struct WelcomeStartView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     private var customTemplates: [DiagramTemplate] {
@@ -66,7 +67,7 @@ struct WelcomeStartView: View {
                     .foregroundStyle(theme.secondaryText)
                     .padding(.top, 2)
             } else {
-                Text("Open a workspace folder to browse PlantUML, BPMN, Markdown, and Swagger files, or start with a template.")
+                Text("Open a workspace folder to browse PlantUML, BPMN, Whiteboard, Markdown, and Swagger files, or start with a template.")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryText)
             }
@@ -170,14 +171,14 @@ struct WelcomeStartView: View {
                     }
 
                     WelcomeActionCard(
-                        title: "New Blank BPMN 2.0",
-                        subtitle: "Start with a visual BPMN process canvas",
+                        title: "New Blank Whiteboard",
+                        subtitle: "Sketch boxes, icons & arrows (.drawio)",
                         shortcut: nil,
-                        systemImage: "rectangle.connected.to.line.below",
+                        systemImage: "square.on.circle",
                         isPrimary: false,
                         theme: theme
                     ) {
-                        viewModel.createBlankBPMNDiagram()
+                        viewModel.createBlankWhiteboardDiagram()
                     }
                 }
             }
@@ -210,6 +211,17 @@ struct WelcomeStartView: View {
                         viewModel.createBlankBPMNDiagram()
                     } label: {
                         Label("Blank BPMN", systemImage: "rectangle.connected.to.line.below")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .padding(.trailing, 10)
+
+                    Button {
+                        viewModel.createBlankWhiteboardDiagram()
+                    } label: {
+                        Label("Whiteboard", systemImage: "square.on.circle")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(theme.secondaryText)
                     }

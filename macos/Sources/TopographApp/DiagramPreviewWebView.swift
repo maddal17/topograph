@@ -125,13 +125,13 @@ struct DiagramPreviewWebView: NSViewRepresentable {
 
         var lastSVG: String = ""
         var lastZoom: Int = 100
-        var lastBackdrop: CanvasBackdrop = .light
+        var lastBackdrop: CanvasBackdrop = .grid
         var lastZoomFitNonce: UUID?
         var lastReloadNonce: UUID?
 
         var pendingSVG: String = ""
         var pendingZoom: Int = 100
-        var pendingBackdrop: CanvasBackdrop = .light
+        var pendingBackdrop: CanvasBackdrop = .grid
 
         private var pendingMenuLocation: DiagramSourceLocation?
 
@@ -463,7 +463,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
   }
 </style>
 </head>
-<body class="backdrop-light">
+<body class="backdrop-grid">
   <div id="viewport">
     <div id="canvas">
       <div id="svg-host"><div id="empty-state">Rendering diagram preview…</div></div>

@@ -11,6 +11,9 @@ public enum BPMNSupport {
             if bpmnExtensions.contains(ext) {
                 return .bpmn
             }
+            if WhiteboardSupport.extensions.contains(ext) {
+                return .whiteboard
+            }
             if WorkspaceScanner.plantUMLExtensions.contains(ext) {
                 return .plantUML
             }
@@ -27,6 +30,10 @@ public enum BPMNSupport {
 
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .plantUML }
+
+        if WhiteboardSupport.isWhiteboardContent(content) {
+            return .whiteboard
+        }
 
         if url == nil && SwaggerValidator.isSwaggerContent(content) {
             return .swagger

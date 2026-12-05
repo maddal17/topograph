@@ -12,16 +12,25 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case mindmap = "MindMap"
     case wbs = "WBS"
     case bpmn = "BPMN 2.0"
+    case whiteboard = "Whiteboard"
     case custom = "Custom"
 
     public var id: String { rawValue }
 
     public var documentMode: DiagramDocumentMode {
-        self == .bpmn ? .bpmn : .plantUML
+        switch self {
+        case .bpmn: return .bpmn
+        case .whiteboard: return .whiteboard
+        default: return .plantUML
+        }
     }
 
     public var fileExtension: String {
-        self == .bpmn ? "bpmn" : "puml"
+        switch self {
+        case .bpmn: return "bpmn"
+        case .whiteboard: return "drawio"
+        default: return "puml"
+        }
     }
 
     public var systemImage: String {
@@ -37,6 +46,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .mindmap: return "list.bullet.indent"
         case .wbs: return "rectangle.3.group"
         case .bpmn: return "rectangle.connected.to.line.below"
+        case .whiteboard: return "square.on.circle"
         case .custom: return "doc.text"
         }
     }
@@ -54,6 +64,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .mindmap: return "mindmap"
         case .wbs: return "wbs"
         case .bpmn: return "bpmn-process"
+        case .whiteboard: return "whiteboard"
         case .custom: return "diagram"
         }
     }
@@ -747,6 +758,20 @@ public final class TemplateStore: Sendable {
               </bpmndi:BPMNDiagram>
             </bpmn:definitions>
             """,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "whiteboard-blank",
+            name: "Whiteboard Canvas",
+            kind: .whiteboard,
+            code: WhiteboardSupport.blankWhiteboardXML,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "whiteboard-architecture",
+            name: "System Architecture Whiteboard",
+            kind: .whiteboard,
+            code: WhiteboardSupport.starterArchitectureXML,
             isBuiltIn: true
         )
     ]

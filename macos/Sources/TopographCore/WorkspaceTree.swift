@@ -5,10 +5,74 @@ public enum WorkspaceFileKind: String, Sendable, Equatable {
     case directory
     case plantUML
     case bpmn
+    case whiteboard
     case markdown
     case swagger
     case textDocument
     case other
+}
+
+public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable, Sendable {
+    case all = "All"
+    case diagrams = "Diagrams"
+    case plantUML = "PlantUML"
+    case bpmn = "BPMN"
+    case whiteboard = "Whiteboard"
+    case markdown = "Markdown"
+    case swagger = "Swagger"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .all: return "All"
+        case .diagrams: return "Diag"
+        case .plantUML: return "PUML"
+        case .bpmn: return "BPMN"
+        case .whiteboard: return "Draw"
+        case .markdown: return "MD"
+        case .swagger: return "API"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .all: return "All Files"
+        case .diagrams: return "All Diagrams"
+        case .plantUML: return "PlantUML (.puml)"
+        case .bpmn: return "BPMN 2.0 (.bpmn)"
+        case .whiteboard: return "Whiteboard (.drawio / .topograph)"
+        case .markdown: return "Markdown (.md)"
+        case .swagger: return "Swagger / OpenAPI"
+        }
+    }
+
+    public func matches(_ node: FileTreeNode) -> Bool {
+        guard !node.isDirectory else { return false }
+        switch self {
+        case .all:
+            return true
+        case .diagrams:
+            return node.isDiagramFile
+        case .plantUML:
+            return node.kind == .plantUML
+        case .bpmn:
+            return node.kind == .bpmn
+        case .whiteboard:
+            return node.kind == .whiteboard
+        case .markdown:
+            return node.kind == .markdown
+        case .swagger:
+            return node.kind == .swagger
+        }
+    }
+}
+
+public enum ExplorerViewMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case compact = "Compact"
+    case extended = "Extended"
+
+    public var id: String { rawValue }
 }
 
 /// Immutable tree node representing a file or directory within an opened workspace folder.
@@ -19,6 +83,7 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
     public let kind: WorkspaceFileKind
     public let children: [FileTreeNode]
     public let plantUMLDescendantCount: Int
+    public let modifiedDate: Date?
 
     public init(
         id: String,
@@ -26,7 +91,8 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
         name: String,
         kind: WorkspaceFileKind,
         children: [FileTreeNode] = [],
-        plantUMLDescendantCount: Int = 0
+        plantUMLDescendantCount: Int = 0,
+        modifiedDate: Date? = nil
     ) {
         self.id = id
         self.url = url
@@ -34,16 +100,18 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
         self.kind = kind
         self.children = children
         self.plantUMLDescendantCount = plantUMLDescendantCount
+        self.modifiedDate = modifiedDate
     }
 
     public var isDirectory: Bool { kind == .directory }
     public var isPlantUMLFile: Bool { kind == .plantUML }
     public var isBPMNFile: Bool { kind == .bpmn }
+    public var isWhiteboardFile: Bool { kind == .whiteboard }
     public var isMarkdownFile: Bool { kind == .markdown }
     public var isSwaggerFile: Bool { kind == .swagger }
-    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn }
+    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .whiteboard }
     public var isEditableText: Bool {
-        kind == .plantUML || kind == .bpmn || kind == .markdown || kind == .swagger || kind == .textDocument
+        kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .markdown || kind == .swagger || kind == .textDocument
     }
 }
 
@@ -119,6 +187,7 @@ public struct UnsavedFileBuffer: Sendable, Equatable {
 public enum WorkspaceScanner {
     public static let plantUMLExtensions: Set<String> = ["puml", "plantuml", "iuml", "wsd", "pu"]
     public static let bpmnExtensions: Set<String> = BPMNSupport.bpmnExtensions
+    public static let whiteboardExtensions: Set<String> = ["drawio", "topograph"]
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
     public static let textDocumentExtensions: Set<String> = ["md", "markdown", "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"]
     private static let ignoredDirectories: Set<String> = [
@@ -154,6 +223,9 @@ public enum WorkspaceScanner {
         if bpmnExtensions.contains(ext) {
             return .bpmn
         }
+        if whiteboardExtensions.contains(ext) {
+            return .whiteboard
+        }
         if markdownExtensions.contains(ext) {
             return .markdown
         }
@@ -182,12 +254,27 @@ public enum WorkspaceScanner {
         )
     }
 
-    /// Produces a flat list of visible rows applying PlantUML-only filtering, search matching, and expansion state.
+    /// Produces a flat list of visible rows applying diagram-only filtering, search matching, and expansion state.
     public static func flattenVisible(
         root: FileTreeNode,
         expandedPaths: Set<String>,
         searchQuery: String,
         plantUMLOnly: Bool
+    ) -> [FlatTreeEntry] {
+        flattenVisible(
+            root: root,
+            expandedPaths: expandedPaths,
+            searchQuery: searchQuery,
+            fileTypeFilter: plantUMLOnly ? .diagrams : .all
+        )
+    }
+
+    /// Produces a flat list of visible rows applying file-type filtering, search matching, and expansion state.
+    public static func flattenVisible(
+        root: FileTreeNode,
+        expandedPaths: Set<String>,
+        searchQuery: String,
+        fileTypeFilter: WorkspaceFileTypeFilter
     ) -> [FlatTreeEntry] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         var entries: [FlatTreeEntry] = []
@@ -197,7 +284,7 @@ public enum WorkspaceScanner {
                 children: root.children,
                 depth: 0,
                 expandedPaths: expandedPaths,
-                plantUMLOnly: plantUMLOnly,
+                fileTypeFilter: fileTypeFilter,
                 into: &entries
             )
         } else {
@@ -205,7 +292,7 @@ public enum WorkspaceScanner {
                 children: root.children,
                 depth: 0,
                 query: trimmedQuery,
-                plantUMLOnly: plantUMLOnly,
+                fileTypeFilter: fileTypeFilter,
                 into: &entries
             )
         }
@@ -391,7 +478,7 @@ public enum WorkspaceScanner {
             return DirectoryBuild(node: FileTreeNode(id: canonical, url: url, name: name, kind: .directory))
         }
 
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey]
         let contents = (try? FileManager.default.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: keys,
@@ -438,7 +525,7 @@ public enum WorkspaceScanner {
             } else {
                 state.totalFiles += 1
                 let kind = classifyFile(url: childURL, isDirectory: false)
-                let leafCount = (kind == .plantUML || kind == .bpmn) ? 1 : 0
+                let leafCount = (kind == .plantUML || kind == .bpmn || kind == .whiteboard) ? 1 : 0
                 pumlCount += leafCount
                 let standardizedFileURL = childURL.standardizedFileURL
                 let canonicalFilePath = canonicalPath(for: childURL)
@@ -462,7 +549,8 @@ public enum WorkspaceScanner {
                     name: childName,
                     kind: kind,
                     children: [],
-                    plantUMLDescendantCount: leafCount
+                    plantUMLDescendantCount: leafCount,
+                    modifiedDate: values?.contentModificationDate
                 )
                 builtChildren.append(node)
             }
@@ -486,19 +574,32 @@ public enum WorkspaceScanner {
         return DirectoryBuild(node: dirNode)
     }
 
+    private static func nodeHasMatchingFile(_ node: FileTreeNode, filter: WorkspaceFileTypeFilter) -> Bool {
+        guard filter != .all else { return true }
+        if !node.isDirectory {
+            return filter.matches(node)
+        }
+        for child in node.children {
+            if nodeHasMatchingFile(child, filter: filter) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func appendVisible(
         children: [FileTreeNode],
         depth: Int,
         expandedPaths: Set<String>,
-        plantUMLOnly: Bool,
+        fileTypeFilter: WorkspaceFileTypeFilter,
         into entries: inout [FlatTreeEntry]
     ) {
         for child in children {
-            if plantUMLOnly {
-                if child.isDirectory && child.plantUMLDescendantCount == 0 {
+            if fileTypeFilter != .all {
+                if child.isDirectory && !nodeHasMatchingFile(child, filter: fileTypeFilter) {
                     continue
                 }
-                if !child.isDirectory && !child.isDiagramFile {
+                if !child.isDirectory && !fileTypeFilter.matches(child) {
                     continue
                 }
             }
@@ -511,7 +612,7 @@ public enum WorkspaceScanner {
                     children: child.children,
                     depth: depth + 1,
                     expandedPaths: expandedPaths,
-                    plantUMLOnly: plantUMLOnly,
+                    fileTypeFilter: fileTypeFilter,
                     into: &entries
                 )
             }
@@ -523,13 +624,13 @@ public enum WorkspaceScanner {
         children: [FileTreeNode],
         depth: Int,
         query: String,
-        plantUMLOnly: Bool,
+        fileTypeFilter: WorkspaceFileTypeFilter,
         into entries: inout [FlatTreeEntry]
     ) -> Bool {
         var anyAdded = false
         for child in children {
             if child.isDirectory {
-                if plantUMLOnly && child.plantUMLDescendantCount == 0 {
+                if fileTypeFilter != .all && !nodeHasMatchingFile(child, filter: fileTypeFilter) {
                     continue
                 }
                 var nested: [FlatTreeEntry] = []
@@ -537,7 +638,7 @@ public enum WorkspaceScanner {
                     children: child.children,
                     depth: depth + 1,
                     query: query,
-                    plantUMLOnly: plantUMLOnly,
+                    fileTypeFilter: fileTypeFilter,
                     into: &nested
                 )
                 let dirNameMatched = child.name.localizedCaseInsensitiveContains(query)
@@ -553,14 +654,14 @@ public enum WorkspaceScanner {
                             children: child.children,
                             depth: depth + 1,
                             expandedPaths: [],
-                            plantUMLOnly: plantUMLOnly,
+                            fileTypeFilter: fileTypeFilter,
                             into: &entries
                         )
                     }
                     anyAdded = true
                 }
             } else {
-                if plantUMLOnly && !child.isDiagramFile {
+                if fileTypeFilter != .all && !fileTypeFilter.matches(child) {
                     continue
                 }
                 if child.name.localizedCaseInsensitiveContains(query) {

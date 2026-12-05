@@ -256,14 +256,14 @@ struct SwaggerPreviewWebView: NSViewRepresentable {
         var lastRevision: UInt64 = 0
         var lastDocIdentity: String = ""
         var lastZoom: Int = 100
-        var lastBackdrop: CanvasBackdrop = .light
+        var lastBackdrop: CanvasBackdrop = .grid
         var lastReloadNonce: UUID?
 
         var pendingSource: String = ""
         var pendingRevision: UInt64 = 0
         var pendingDocIdentity: String = ""
         var pendingZoom: Int = 100
-        var pendingBackdrop: CanvasBackdrop = .light
+        var pendingBackdrop: CanvasBackdrop = .grid
 
         init(parent: SwaggerPreviewWebView) {
             self.parent = parent

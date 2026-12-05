@@ -3,11 +3,12 @@ import Foundation
 public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case plantUML
     case bpmn
+    case whiteboard
     case markdown
     case swagger
 
     public var isDiagramFormat: Bool {
-        self == .plantUML || self == .bpmn
+        self == .plantUML || self == .bpmn || self == .whiteboard
     }
 }
 

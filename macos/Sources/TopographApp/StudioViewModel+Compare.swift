@@ -34,7 +34,7 @@ extension StudioViewModel {
     }
 
     public func openCompareFilePanel() {
-        guard documentMode.isDiagramFormat else {
+        guard documentMode == .plantUML || documentMode == .bpmn else {
             showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
             return
         }
@@ -53,7 +53,7 @@ extension StudioViewModel {
     }
 
     public func startCompareWithFile(_ url: URL) {
-        guard documentMode.isDiagramFormat else {
+        guard documentMode == .plantUML || documentMode == .bpmn else {
             showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
             return
         }
@@ -100,7 +100,7 @@ extension StudioViewModel {
     }
 
     public func startCompareWithSavedOnDisk() {
-        guard documentMode.isDiagramFormat else {
+        guard documentMode == .plantUML || documentMode == .bpmn else {
             showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
             return
         }
@@ -142,7 +142,7 @@ extension StudioViewModel {
     }
 
     public func openCompareSnapshotSheet() {
-        guard documentMode.isDiagramFormat else {
+        guard documentMode == .plantUML || documentMode == .bpmn else {
             showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
             return
         }
@@ -170,7 +170,7 @@ extension StudioViewModel {
     }
 
     public func captureSnapshotAndCompare() {
-        guard documentMode.isDiagramFormat else {
+        guard documentMode == .plantUML || documentMode == .bpmn else {
             showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
             return
         }
@@ -542,7 +542,7 @@ extension StudioViewModel {
             var types = exts.compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
-        case .markdown, .swagger:
+        case .markdown, .swagger, .whiteboard:
             return [.plainText]
         }
     }

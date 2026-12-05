@@ -3,9 +3,10 @@ import SwiftUI
 
 struct CompareDiffInspectorView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     private var report: DiagramDiffReport? {

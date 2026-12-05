@@ -124,10 +124,14 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     private func applyWindowTheme(_ theme: StudioAppearanceTheme, to window: NSWindow) {
-        if theme.isBlueprint {
+        switch theme {
+        case .dark:
             window.appearance = NSAppearance(named: .darkAqua)
             window.backgroundColor = NSColor(calibratedRed: 0.043, green: 0.063, blue: 0.094, alpha: 1.0)
-        } else {
+        case .light:
+            window.appearance = NSAppearance(named: .aqua)
+            window.backgroundColor = .windowBackgroundColor
+        case .system:
             window.appearance = nil
             window.backgroundColor = .windowBackgroundColor
         }
@@ -135,9 +139,11 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     // MARK: - Menu Actions & Validation
 
+    @objc private func menuOpenSettings(_ sender: Any?) { viewModel.isSettingsPresented = true }
     @objc private func menuNewDocument(_ sender: Any?) { viewModel.newDocument() }
     @objc private func menuNewBlankDiagram(_ sender: Any?) { viewModel.createBlankDiagram() }
     @objc private func menuNewBlankBPMNDiagram(_ sender: Any?) { viewModel.createBlankBPMNDiagram() }
+    @objc private func menuNewBlankWhiteboard(_ sender: Any?) { viewModel.createBlankWhiteboardDiagram() }
     @objc private func menuNewDiagramInFolder(_ sender: Any?) { viewModel.createNewDiagramInFolder() }
     @objc private func menuManageTemplates(_ sender: Any?) { viewModel.openTemplateManager() }
     @objc private func menuCreateFromTemplate(_ sender: NSMenuItem) {
@@ -171,6 +177,11 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuToggleDiagramPlacement(_ sender: Any?) { viewModel.toggleDiagramPlacement() }
     @objc private func menuToggleDiagramFullScreen(_ sender: Any?) { viewModel.toggleDiagramFullScreen() }
     @objc private func menuToggleAppearanceTheme(_ sender: Any?) { viewModel.toggleAppearanceTheme() }
+    @objc private func menuSelectAppearanceTheme(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let theme = StudioAppearanceTheme(rawValue: raw) else { return }
+        viewModel.setAppearanceTheme(theme)
+    }
     @objc private func menuCompareWithFile(_ sender: Any?) { viewModel.openCompareFilePanel() }
     @objc private func menuCompareWithGitHead(_ sender: Any?) { viewModel.compareActiveWithGitHead() }
     @objc private func menuShowGitSidebar(_ sender: Any?) { viewModel.toggleGitSidebarFromStatusBar() }
@@ -209,7 +220,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             menuItem.state = viewModel.isDiagramFullScreen ? .on : .off
             return viewModel.hasActiveDocument
         case #selector(menuToggleAppearanceTheme(_:)):
-            menuItem.state = viewModel.appearanceTheme.isBlueprint ? .on : .off
+            menuItem.state = viewModel.appearanceTheme == .system ? .off : .on
+        case #selector(menuSelectAppearanceTheme(_:)):
+            if let raw = menuItem.representedObject as? String,
+               let theme = StudioAppearanceTheme(rawValue: raw) {
+                menuItem.state = viewModel.appearanceTheme == theme ? .on : .off
+            }
         case #selector(menuCloseFolder(_:)), #selector(menuQuickOpen(_:)), #selector(menuNewFolder(_:)):
             return viewModel.workspaceFolderURL != nil
         case #selector(menuLocateActiveFile(_:)):
@@ -228,13 +244,14 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
         case #selector(menuCompareSavedOnDisk(_:)):
-            return viewModel.hasActiveDocument && viewModel.documentMode.isDiagramFormat && viewModel.canCompareSavedOnDisk
+            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn) && viewModel.canCompareSavedOnDisk
         case #selector(menuCompareWithGitHead(_:)):
-            return viewModel.hasActiveDocument && viewModel.documentMode.isDiagramFormat && viewModel.canCompareActiveWithGitHead
+            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn) && viewModel.canCompareActiveWithGitHead
         case #selector(menuCompareWithFile(_:)),
              #selector(menuComparePastedCode(_:)),
-             #selector(menuCaptureCompareSnapshot(_:)),
-             #selector(menuCopyJPEG(_:)),
+             #selector(menuCaptureCompareSnapshot(_:)):
+            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn)
+        case #selector(menuCopyJPEG(_:)),
              #selector(menuExportJPEG(_:)),
              #selector(menuExportPNG(_:)),
              #selector(menuExportSVG(_:)):
@@ -270,6 +287,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Topograph", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(menuOpenSettings(_:)), keyEquivalent: ",")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Topograph", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -289,6 +308,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(templatesMenuItem)
         fileMenu.addItem(withTitle: "New Blank Diagram", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank BPMN 2.0 Diagram", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New Blank Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
         let newInFolder = fileMenu.addItem(withTitle: "New Diagram in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
         newInFolder.keyEquivalentModifierMask = [.command, .option]
         let manageTemplates = fileMenu.addItem(withTitle: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "t")
@@ -343,8 +363,16 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let fullDiagramItem = viewMenu.addItem(withTitle: "Whole Screen Diagram", action: #selector(menuToggleDiagramFullScreen(_:)), keyEquivalent: "f")
         fullDiagramItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(.separator())
-        let themeItem = viewMenu.addItem(withTitle: "Blueprint CAD Theme", action: #selector(menuToggleAppearanceTheme(_:)), keyEquivalent: "t")
+        let themeItem = viewMenu.addItem(withTitle: "Cycle Appearance Theme", action: #selector(menuToggleAppearanceTheme(_:)), keyEquivalent: "t")
         themeItem.keyEquivalentModifierMask = [.command, .option]
+        let appearanceMenu = NSMenu(title: "Appearance")
+        for mode in StudioAppearanceTheme.allCases {
+            let item = appearanceMenu.addItem(withTitle: mode.rawValue, action: #selector(menuSelectAppearanceTheme(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+        }
+        let appearanceMenuItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        appearanceMenuItem.submenu = appearanceMenu
+        viewMenu.addItem(appearanceMenuItem)
         let locateItem = viewMenu.addItem(withTitle: "Locate Active File in Sidebar", action: #selector(menuLocateActiveFile(_:)), keyEquivalent: "l")
         locateItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Navigate Back", action: #selector(menuNavigateBack(_:)), keyEquivalent: "[")
@@ -702,7 +730,9 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         vm1.toggleDiagramPlacement()
         vm1.sidebarWidth = 310
         vm1.textSplitRatio = 0.38
-        vm1.canvasBackdrop = .grid
+        vm1.canvasBackdrop = .dark
+        vm1.explorerViewMode = .extended
+        vm1.explorerFileTypeFilter = .diagrams
         vm1.toggleSidebarPane()
         vm1.persistWindowLayoutPreferences()
         try? await Task.sleep(nanoseconds: 350_000_000)
@@ -722,7 +752,9 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         guard vm2.diagramPlacement == .below,
               abs(vm2.sidebarWidth - 310) < 0.5,
               abs(vm2.textSplitRatio - 0.38) < 0.01,
-              vm2.canvasBackdrop == .grid,
+              vm2.canvasBackdrop == .dark,
+              vm2.explorerViewMode == .extended,
+              vm2.explorerFileTypeFilter == .diagrams,
               !vm2.isSidebarVisible else {
             await vm2.shutdownAsync()
             persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
@@ -730,6 +762,24 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         await vm2.shutdownAsync()
         persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
+
+        // 8b. Verify Light vs Dark theme updates CodeEditorView background luminance
+        guard viewModel.canvasBackdrop == .grid else {
+            await failSelfTest("Default canvasBackdrop should be .grid, got \(viewModel.canvasBackdrop)")
+        }
+        viewModel.setAppearanceTheme(.light)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard let themedTextView = findFirstSubview(of: PlantUMLTextView.self, in: contentView),
+              let lightBg = themedTextView.backgroundColor.usingColorSpace(.sRGB),
+              lightBg.redComponent > 0.85 else {
+            await failSelfTest("Setting appearanceTheme to .light did not update editor background to light")
+        }
+        viewModel.setAppearanceTheme(.dark)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard let darkBg = themedTextView.backgroundColor.usingColorSpace(.sRGB),
+              darkBg.redComponent < 0.20 else {
+            await failSelfTest("Setting appearanceTheme to .dark did not update editor background to dark")
+        }
 
         // 9. Verify deleting rows in the middle leaves no ghost glyph pixels below the final line
         viewModel.isTextVisible = true
@@ -969,9 +1019,6 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
 
         // 13a. Default closed Code Editor and Inspector when opening BPMN
-        guard viewModel.appearanceTheme == .blueprint else {
-            await failSelfTest("Default appearanceTheme should be .blueprint, got \(viewModel.appearanceTheme)")
-        }
         viewModel.openFile(at: bpmnFileURL)
         guard viewModel.documentMode == .bpmn else {
             await failSelfTest("Opening .bpmn file did not switch documentMode to .bpmn")
@@ -1302,16 +1349,22 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         viewModel.openFile(at: alphaEntry.node.url)
         try? await Task.sleep(nanoseconds: 500_000_000)
 
-        // 14. Verify appearance theme toggle (Blueprint <-> Native)
+        // 14. Verify appearance theme cycle (Dark -> System -> Light -> Dark)
+        viewModel.setAppearanceTheme(.dark)
         viewModel.toggleAppearanceTheme()
         try? await Task.sleep(nanoseconds: 150_000_000)
-        guard viewModel.appearanceTheme == .native else {
-            await failSelfTest("toggleAppearanceTheme did not switch to .native")
+        guard viewModel.appearanceTheme == .system else {
+            await failSelfTest("toggleAppearanceTheme did not cycle .dark -> .system")
         }
         viewModel.toggleAppearanceTheme()
         try? await Task.sleep(nanoseconds: 150_000_000)
-        guard viewModel.appearanceTheme == .blueprint else {
-            await failSelfTest("toggleAppearanceTheme did not restore .blueprint")
+        guard viewModel.appearanceTheme == .light else {
+            await failSelfTest("toggleAppearanceTheme did not cycle .system -> .light")
+        }
+        viewModel.toggleAppearanceTheme()
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        guard viewModel.appearanceTheme == .dark else {
+            await failSelfTest("toggleAppearanceTheme did not cycle .light -> .dark")
         }
 
         // 15. Verify workspace files/folders navigation: expand/collapse all, locate active file, keyboard tree nav, Quick Open, and create/rename/trash
@@ -1671,6 +1724,52 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         } catch {
             await failSelfTest("Step 17 Git integration self-test threw: \(error.localizedDescription)")
         }
+
+        // 18. Verify Whiteboard (.drawio) canvas mount, canvas-to-XML sync, and SVG export
+        let wbFileURL = tempWorkspace.appendingPathComponent("architecture.drawio")
+        do {
+            try WhiteboardSupport.starterArchitectureXML.write(to: wbFileURL, atomically: true, encoding: .utf8)
+        } catch {
+            await failSelfTest("Failed writing .drawio self-test file: \(error.localizedDescription)")
+        }
+        viewModel.isDirty = false
+        viewModel.openFile(at: wbFileURL)
+        guard viewModel.documentMode == .whiteboard else {
+            await failSelfTest("Opening .drawio file did not switch documentMode to .whiteboard")
+        }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+
+        guard let wbWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+            await failSelfTest("Whiteboard DiagramCanvasWebView not found in view hierarchy")
+        }
+        do {
+            let wbStateRaw = try await wbWebView.evaluateJavaScript("window.whiteboardInspectState()")
+            guard let wbStr = wbStateRaw as? String,
+                  let wbData = wbStr.data(using: .utf8),
+                  let wbObj = try JSONSerialization.jsonObject(with: wbData) as? [String: Any],
+                  wbObj["hasSVG"] as? Bool == true,
+                  (wbObj["elementCount"] as? Int ?? 0) >= 5 else {
+                await failSelfTest("Whiteboard WebView did not mount items cleanly: \(String(describing: wbStateRaw))")
+            }
+
+            let addedID = try await wbWebView.evaluateJavaScript("window.whiteboardAddItemForTest('rounded')") as? String
+            guard let addedID, !addedID.isEmpty else {
+                await failSelfTest("whiteboardAddItemForTest failed to add shape")
+            }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard viewModel.isDirty, viewModel.sourceCode.contains(addedID) else {
+                await failSelfTest("Adding item on Whiteboard did not sync back to XML sourceCode & dirty state")
+            }
+
+            let wbSVGBytes = try await viewModel.exportCurrentDiagramSVG()
+            let wbSVGStr = String(data: wbSVGBytes, encoding: .utf8) ?? ""
+            guard wbSVGStr.contains("<svg"), wbSVGStr.contains("API Gateway") else {
+                await failSelfTest("Whiteboard SVG export missing expected diagram content")
+            }
+        } catch {
+            await failSelfTest("Whiteboard self-test threw: \(error.localizedDescription)")
+        }
+        viewModel.isDirty = false
 
         print("UI_SELF_TEST_PASSED")
         await viewModel.shutdownAsync()

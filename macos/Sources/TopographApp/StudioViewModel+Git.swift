@@ -13,7 +13,11 @@ extension StudioViewModel {
     }
 
     public var canCompareActiveWithGitHead: Bool {
-        hasActiveDocument && isGitRepository && currentFileURL != nil && gitRelativePathForActiveFile != nil
+        hasActiveDocument
+            && (documentMode == .plantUML || documentMode == .bpmn)
+            && isGitRepository
+            && currentFileURL != nil
+            && gitRelativePathForActiveFile != nil
     }
 
     /// Merges git porcelain working-tree changes with unsaved in-memory edits on tracked workspace files
@@ -79,6 +83,10 @@ extension StudioViewModel {
             && !isRunningGitAction
             && gitSnapshot.hasRemote
             && !gitSnapshot.isDetachedHead
+    }
+
+    public func fileLastCommit(forCanonicalPath canonicalPath: String) -> GitFileLastCommit? {
+        gitSnapshot.fileLastCommitByCanonicalPath[canonicalPath]
     }
 
     public func gitStatus(forCanonicalPath canonicalPath: String) -> GitChangeStatus? {

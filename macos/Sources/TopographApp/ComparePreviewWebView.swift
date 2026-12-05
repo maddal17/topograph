@@ -224,13 +224,13 @@ struct ComparePreviewWebView: NSViewRepresentable {
         var lastOptionsSig: String = ""
         var lastBlinkBase: Bool = false
         var lastZoom: Int = 100
-        var lastBackdrop: CanvasBackdrop = .light
+        var lastBackdrop: CanvasBackdrop = .grid
         var lastZoomFitNonce: UUID?
         var lastFocusNonce: UUID?
 
         var pendingPayloadJSON: String = ""
         var pendingPayloadRevision: UInt64 = 0
-        var pendingBackdrop: CanvasBackdrop = .light
+        var pendingBackdrop: CanvasBackdrop = .grid
 
         init(parent: ComparePreviewWebView) {
             self.parent = parent

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct StudioMainWindowView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var dragStartSidebarWidth: CGFloat?
     @State private var dragStartRatio: CGFloat?
@@ -12,7 +13,7 @@ struct StudioMainWindowView: View {
     @State private var dragStartInspectorWidth: CGFloat?
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     var body: some View {
@@ -41,7 +42,7 @@ struct StudioMainWindowView: View {
         }
         .background(theme.windowBackground)
         .tint(theme.accent)
-        .preferredColorScheme(theme.isBlueprint ? .dark : nil)
+        .preferredColorScheme(viewModel.appearanceTheme.preferredColorScheme)
         .frame(minWidth: 1140, minHeight: 680)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             handleFileDrop(providers: providers)
@@ -57,6 +58,9 @@ struct StudioMainWindowView: View {
         }
         .sheet(isPresented: $viewModel.isCompareSnapshotSheetPresented) {
             CompareSnapshotSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isSettingsPresented) {
+            SettingsSheetView(viewModel: viewModel)
         }
     }
 
@@ -143,6 +147,16 @@ struct StudioMainWindowView: View {
             }
 
             Spacer(minLength: 0)
+
+            ActivityBarIconButton(
+                systemImage: "gearshape",
+                isActive: viewModel.isSettingsPresented,
+                badgeCount: 0,
+                theme: theme,
+                tooltip: "Settings (⌘,)"
+            ) {
+                viewModel.isSettingsPresented = true
+            }
         }
         .padding(.vertical, 8)
         .frame(maxHeight: .infinity)
@@ -337,9 +351,136 @@ struct StudioMainWindowView: View {
 
     private var topToolbar: some View {
         HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                Menu {
+                    Section("Basic Templates") {
+                        ForEach(viewModel.builtInTemplates) { template in
+                            Button {
+                                viewModel.createFromTemplate(template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+
+                    if !viewModel.customTemplates.isEmpty {
+                        Section("Custom Templates") {
+                            ForEach(viewModel.customTemplates) { template in
+                                Button {
+                                    viewModel.createFromTemplate(template)
+                                } label: {
+                                    Label(template.name, systemImage: template.kind.systemImage)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        viewModel.createBlankDiagram()
+                    } label: {
+                        Label("Blank PlantUML Diagram", systemImage: "doc")
+                    }
+
+                    Button {
+                        viewModel.createBlankBPMNDiagram()
+                    } label: {
+                        Label("Blank BPMN 2.0 Diagram", systemImage: "rectangle.connected.to.line.below")
+                    }
+
+                    Button {
+                        viewModel.createBlankWhiteboardDiagram()
+                    } label: {
+                        Label("Blank Whiteboard (.drawio)", systemImage: "square.on.circle")
+                    }
+
+                    if viewModel.workspaceFolderURL != nil {
+                        Menu("New File in Folder…") {
+                            ForEach(viewModel.templates) { template in
+                                Button {
+                                    viewModel.createNewDiagramInFolder(template: template)
+                                } label: {
+                                    Label(template.name, systemImage: template.kind.systemImage)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        viewModel.createNewTemplateInManager(fromCurrentEditor: false)
+                    } label: {
+                        Label("New Template…", systemImage: "plus.rectangle.on.rectangle")
+                    }
+
+                    Button {
+                        viewModel.createNewTemplateInManager(fromCurrentEditor: true)
+                    } label: {
+                        Label("Save Current as Template…", systemImage: "doc.on.doc")
+                    }
+
+                    Button {
+                        viewModel.openTemplateManager()
+                    } label: {
+                        Label("Edit Templates…", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    ToolbarGhostMenuLabel(
+                        title: "New",
+                        systemImage: "doc.badge.plus",
+                        theme: theme
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .pointingHandCursor()
+                .help("Create a new diagram from a template or manage templates (⌘N)")
+
+                ToolbarGhostButton(
+                    title: "Open",
+                    systemImage: "doc",
+                    isAccent: false,
+                    isDisabled: false,
+                    theme: theme,
+                    helpText: "Open file (⌘O)"
+                ) {
+                    viewModel.openDocumentPanel()
+                }
+
+                ToolbarGhostButton(
+                    title: "Folder",
+                    systemImage: "folder",
+                    isAccent: false,
+                    isDisabled: false,
+                    theme: theme,
+                    helpText: "Open workspace folder (⇧⌘O)"
+                ) {
+                    viewModel.openFolderPanel()
+                }
+
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 4)
+
+                ToolbarGhostButton(
+                    title: "Save",
+                    systemImage: "square.and.arrow.down",
+                    isAccent: viewModel.isDirty,
+                    isDisabled: !viewModel.hasActiveDocument,
+                    theme: theme,
+                    helpText: "Save active file (⌘S)"
+                ) {
+                    viewModel.saveDocument()
+                }
+            }
+
             Spacer(minLength: 10)
 
-            // Window Management Controls (Layout Placement | Navigator | Editor | Diagram | Inspector | Theme)
+            // Window Management Controls (Split | Editor | Diagram | Inspector | Theme)
             HStack(spacing: 2) {
                 ModernPaneIconToggle(
                     title: viewModel.diagramPlacement == .beside ? "Move Diagram Below Editor" : "Move Diagram Beside Editor",
@@ -349,16 +490,6 @@ struct StudioMainWindowView: View {
                     theme: theme
                 ) {
                     viewModel.toggleDiagramPlacement()
-                }
-
-                ModernPaneIconToggle(
-                    title: "Show/Hide Files Navigator",
-                    systemImage: "sidebar.left",
-                    isOn: viewModel.isSidebarVisible,
-                    shortcutHint: "⌘B",
-                    theme: theme
-                ) {
-                    viewModel.toggleSidebarPane()
                 }
 
                 ModernPaneIconToggle(
@@ -397,9 +528,9 @@ struct StudioMainWindowView: View {
                     .padding(.horizontal, 2)
 
                 ModernPaneIconToggle(
-                    title: theme.isBlueprint ? "Switch to Native macOS Theme" : "Switch to Blueprint CAD Theme",
-                    systemImage: theme.isBlueprint ? "cpu" : "macwindow",
-                    isOn: theme.isBlueprint,
+                    title: "Theme: \(viewModel.appearanceTheme.rawValue) — Switch Theme",
+                    systemImage: viewModel.appearanceTheme.iconName,
+                    isOn: viewModel.appearanceTheme != .system,
                     shortcutHint: "⌥⌘T",
                     theme: theme
                 ) {
@@ -545,7 +676,7 @@ struct StudioMainWindowView: View {
                 text: viewModel.sourceCode,
                 documentIdentity: viewModel.activeDocumentIdentity,
                 documentMode: viewModel.documentMode,
-                theme: viewModel.appearanceTheme,
+                isDark: theme.isDark,
                 errorLine: viewModel.syntaxError?.line,
                 jumpToLineTrigger: viewModel.jumpToLineTrigger,
                 onTextEdited: { newText in
@@ -750,6 +881,10 @@ struct StudioMainWindowView: View {
                         Text("NODES:\(viewModel.bpmnElementCount)")
                             .foregroundStyle(theme.secondaryText)
                         telemetryDivider
+                    } else if viewModel.documentMode == .whiteboard && viewModel.whiteboardElementCount > 0 {
+                        Text("ITEMS:\(viewModel.whiteboardElementCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
                     } else if viewModel.documentMode == .swagger && viewModel.swaggerEndpointCount > 0 {
                         Text("ENDPOINTS:\(viewModel.swaggerEndpointCount)")
                             .foregroundStyle(theme.secondaryText)
@@ -785,16 +920,20 @@ struct StudioMainWindowView: View {
                 Button {
                     viewModel.toggleAppearanceTheme()
                 } label: {
-                    Text(theme.isBlueprint ? "UI:BLUEPRINT" : "UI:NATIVE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(theme.isBlueprint ? theme.accent.opacity(0.14) : theme.controlBackground)
-                        .foregroundStyle(theme.isBlueprint ? theme.accent : theme.secondaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                    HStack(spacing: 4) {
+                        Image(systemName: viewModel.appearanceTheme.iconName)
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(viewModel.appearanceTheme.statusBadgeLabel)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(viewModel.appearanceTheme != .system ? theme.accent.opacity(0.14) : theme.controlBackground)
+                    .foregroundStyle(viewModel.appearanceTheme != .system ? theme.accent : theme.secondaryText)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
                 }
                 .buttonStyle(.plain)
-                .help("Toggle UI Theme: Blueprint CAD / Native macOS (⌥⌘T)")
+                .help("Cycle Appearance Theme: System / Light / Dark (⌥⌘T)")
             }
             .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
             .fixedSize()
@@ -1036,73 +1175,65 @@ struct StudioMainWindowView: View {
                         .pointingHandCursor()
                         .help("Fit diagram in viewport")
                     }
-
-                    Picker("Backdrop", selection: $viewModel.canvasBackdrop) {
-                        ForEach(CanvasBackdrop.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 122)
                 }
                 .fixedSize()
 
                 if viewModel.documentMode.isDiagramFormat {
-                    Divider()
-                        .frame(height: 14)
+                    if viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn {
+                        Divider()
+                            .frame(height: 14)
 
-                    // Compare Mode Menu
-                    Menu {
-                        Button("Compare with File… (⇧⌘D)") {
-                            viewModel.openCompareFilePanel()
-                        }
-                        Button("Compare with Git HEAD (⌥⌘D)") {
-                            viewModel.compareActiveWithGitHead()
-                        }
-                        .disabled(!viewModel.canCompareActiveWithGitHead)
-                        Button("Compare Unsaved vs. Saved on Disk") {
-                            viewModel.startCompareWithSavedOnDisk()
-                        }
-                        .disabled(!viewModel.canCompareSavedOnDisk)
-                        Button("Compare with Pasted Code…") {
-                            viewModel.openCompareSnapshotSheet()
-                        }
-                        Button("Capture Snapshot as Base") {
-                            viewModel.captureSnapshotAndCompare()
-                        }
-                        if viewModel.isCompareModeActive {
-                            Divider()
-                            Button("Swap Base ↔ Target") {
-                                viewModel.swapCompareSides()
+                        // Compare Mode Menu
+                        Menu {
+                            Button("Compare with File… (⇧⌘D)") {
+                                viewModel.openCompareFilePanel()
                             }
-                            Button("Exit Compare Mode") {
-                                viewModel.exitCompareMode()
+                            Button("Compare with Git HEAD (⌥⌘D)") {
+                                viewModel.compareActiveWithGitHead()
                             }
+                            .disabled(!viewModel.canCompareActiveWithGitHead)
+                            Button("Compare Unsaved vs. Saved on Disk") {
+                                viewModel.startCompareWithSavedOnDisk()
+                            }
+                            .disabled(!viewModel.canCompareSavedOnDisk)
+                            Button("Compare with Pasted Code…") {
+                                viewModel.openCompareSnapshotSheet()
+                            }
+                            Button("Capture Snapshot as Base") {
+                                viewModel.captureSnapshotAndCompare()
+                            }
+                            if viewModel.isCompareModeActive {
+                                Divider()
+                                Button("Swap Base ↔ Target") {
+                                    viewModel.swapCompareSides()
+                                }
+                                Button("Exit Compare Mode") {
+                                    viewModel.exitCompareMode()
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.on.square.dashed")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
+                            .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
+                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                    .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+                            )
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.on.square.dashed")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
-                                .font(.caption.weight(.medium))
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
-                        .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.cornerRadius)
-                                .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
-                        )
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .pointingHandCursor()
+                        .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .pointingHandCursor()
-                    .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
 
                     Divider()
                         .frame(height: 14)
@@ -1559,6 +1690,36 @@ struct StudioMainWindowView: View {
                 )
             }
 
+        case .whiteboard:
+            WhiteboardPreviewWebView(
+                xmlSource: viewModel.whiteboardCanvasXML,
+                importRevision: viewModel.whiteboardImportRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                snapToGrid: viewModel.whiteboardSnapToGrid,
+                zoomFitNonce: viewModel.zoomFitNonce,
+                reloadNonce: viewModel.previewReloadNonce,
+                onAttachBridge: { bridge in
+                    viewModel.attachWhiteboardBridge(bridge)
+                },
+                onXMLChangedFromCanvas: { xml, size, elementCount in
+                    viewModel.updateCodeFromWhiteboardCanvas(xml, diagramSize: size, elementCount: elementCount)
+                },
+                onRendered: { size, durationMs, zoomPct, elementCount in
+                    viewModel.handleWhiteboardRendered(size: size, durationMs: durationMs, zoomPercent: zoomPct, elementCount: elementCount)
+                },
+                onImportError: { err in
+                    viewModel.handleWhiteboardImportError(err)
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                }
+            )
+
         case .markdown:
             MarkdownPreviewWebView(
                 markdownSource: viewModel.sourceCode,
@@ -1620,6 +1781,7 @@ struct StudioMainWindowView: View {
         switch viewModel.documentMode {
         case .plantUML: return "MODE:PLANTUML"
         case .bpmn: return "MODE:BPMN-2.0"
+        case .whiteboard: return "MODE:DRAW.IO"
         case .markdown: return "MODE:MARKDOWN"
         case .swagger: return "MODE:SWAGGER"
         }
@@ -1646,6 +1808,7 @@ struct StudioMainWindowView: View {
             let ext = url.pathExtension.lowercased()
             let supported = WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
+                .union(WorkspaceScanner.whiteboardExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
                 .union(["xml", "txt", "json", "yaml", "yml"])
             guard supported.contains(ext) else { return }
@@ -1662,6 +1825,7 @@ struct StudioMainWindowView: View {
 private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
     switch mode {
     case .bpmn: return "rectangle.connected.to.line.below"
+    case .whiteboard: return "square.on.circle"
     case .markdown: return "doc.richtext"
     case .swagger: return "curlybraces.square"
     case .plantUML: return "doc.plaintext"
@@ -1670,14 +1834,94 @@ private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
 
 private func documentModeIconColor(_ mode: DiagramDocumentMode, theme: StudioThemeColors) -> Color {
     switch mode {
-    case .bpmn: return theme.isBlueprint ? theme.accentAmber : .teal
-    case .markdown: return theme.isBlueprint ? Color.indigo : Color.purple
-    case .swagger: return theme.isBlueprint ? Color.mint : Color.green
+    case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+    case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+    case .markdown: return theme.isDark ? Color.indigo : Color.purple
+    case .swagger: return theme.isDark ? Color.mint : Color.green
     case .plantUML: return theme.accent
     }
 }
 
 // MARK: - Modern Pane Icon Toggle & Interactive Split Divider
+
+private struct ToolbarGhostButton: View {
+    let title: String
+    let systemImage: String
+    let isAccent: Bool
+    let isDisabled: Bool
+    let theme: StudioThemeColors
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11.5, weight: isAccent ? .semibold : .regular))
+                Text(title)
+                    .font(.system(size: 11.5, weight: isAccent ? .semibold : .medium))
+                if isAccent {
+                    Circle()
+                        .fill(theme.accentAmber)
+                        .frame(width: 5, height: 5)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                isHovering && !isDisabled
+                    ? Color.primary.opacity(0.07)
+                    : (isAccent ? theme.accentAmber.opacity(0.10) : Color.clear)
+            )
+            .foregroundColor(
+                isDisabled
+                    ? theme.tertiaryText
+                    : (isAccent ? theme.accentAmber : theme.primaryText)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: max(4, theme.cornerRadius)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .pointingHandCursor()
+        .help(helpText)
+    }
+}
+
+private struct ToolbarGhostMenuLabel: View {
+    let title: String
+    let systemImage: String
+    let theme: StudioThemeColors
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(theme.accent)
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(theme.primaryText)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundColor(theme.tertiaryText)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(isHovering ? Color.primary.opacity(0.07) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: max(4, theme.cornerRadius)))
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
+}
 
 private struct ModernPaneIconToggle: View {
     let title: String

@@ -114,6 +114,12 @@ if [ -d "$REPO_ROOT/shared/markdown" ]; then
     echo "  Bundled shared Markdown preview resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/drawio" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/drawio"
+    cp -R "$REPO_ROOT/shared/drawio" "$DIST_APP/Contents/Resources/drawio"
+    echo "  Bundled shared draw.io whiteboard resources."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

@@ -24,10 +24,11 @@ private enum DiagramParamGroup: String, CaseIterable, Identifiable {
 
 struct InspectorPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var expandedDiagramGroups: Set<DiagramParamGroup> = []
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     private func paramsBinding<Value>(
@@ -52,6 +53,8 @@ struct InspectorPanelView: View {
                 switch viewModel.documentMode {
                 case .bpmn:
                     bpmnInspectorView
+                case .whiteboard:
+                    whiteboardInspectorView
                 case .plantUML:
                     plantUMLInspectorView
                 case .markdown, .swagger:
@@ -124,6 +127,51 @@ struct InspectorPanelView: View {
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
+        }
+    }
+
+    private var whiteboardInspectorView: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("Whiteboard", systemImage: "square.on.circle")
+                    .font(.headline)
+                    .foregroundStyle(theme.primaryText)
+                Spacer()
+                Text("DRAW.IO XML")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.accent.opacity(0.16))
+                    .foregroundColor(theme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(theme.toolbarBackground)
+
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GeneralSubgroupCard(title: "Whiteboard Status", theme: theme) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            summaryRow("Format", value: "draw.io / Topograph XML")
+                            summaryRow("Items", value: "\(viewModel.whiteboardElementCount)")
+                            if viewModel.diagramPixelSize != .zero {
+                                summaryRow("Bounds", value: "\(Int(viewModel.diagramPixelSize.width)) × \(Int(viewModel.diagramPixelSize.height)) px")
+                            }
+                            summaryRow("Zoom", value: "\(viewModel.zoomPercent)%")
+                        }
+                    }
+
+                    GeneralSubgroupCard(title: "Canvas Preferences", theme: theme) {
+                        Toggle("Snap items to 20px grid", isOn: $viewModel.whiteboardSnapToGrid)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(14)
+            }
         }
     }
 

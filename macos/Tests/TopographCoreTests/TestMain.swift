@@ -43,6 +43,7 @@ struct TestRunner {
             try await testPlantUMLDiffEngine()
             try testGitService()
             try testMarkdownAndSwaggerSupport()
+            try testFileTypeFiltersWhiteboardAndFileCommits()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1299,5 +1300,84 @@ struct TestRunner {
         try assertTrue(!jsonTokens.isEmpty, "JSON highlighter must produce tokens")
 
         print("  PASS testMarkdownAndSwaggerSupport")
+    }
+
+    static func testFileTypeFiltersWhiteboardAndFileCommits() throws {
+        print("Running testFileTypeFiltersWhiteboardAndFileCommits...")
+
+        // 1. Whiteboard detection & validation
+        let drawioURL = URL(fileURLWithPath: "/tmp/arch.drawio")
+        let topographURL = URL(fileURLWithPath: "/tmp/notes.topograph")
+        try assertEqual(WorkspaceScanner.classifyFile(url: drawioURL, isDirectory: false), .whiteboard, ".drawio must classify as .whiteboard")
+        try assertEqual(WorkspaceScanner.classifyFile(url: topographURL, isDirectory: false), .whiteboard, ".topograph must classify as .whiteboard")
+        try assertEqual(BPMNSupport.detectMode(for: drawioURL, content: ""), .whiteboard, ".drawio must detect .whiteboard mode")
+        try assertEqual(BPMNSupport.detectMode(for: topographURL, content: ""), .whiteboard, ".topograph must detect .whiteboard mode")
+        try assertEqual(BPMNSupport.detectMode(for: nil, content: WhiteboardSupport.blankWhiteboardXML), .whiteboard, "<mxfile> content must detect .whiteboard mode")
+        try assertTrue(WhiteboardXMLValidator.validate(WhiteboardSupport.starterArchitectureXML) == nil, "Starter whiteboard XML must validate cleanly")
+        try assertTrue(WhiteboardXMLValidator.validate("<mxfile><broken") != nil, "Malformed whiteboard XML must return syntax error")
+        try assertTrue(WhiteboardXMLValidator.validate("<otherRoot/>") != nil, "Wrong root XML element must return syntax error")
+
+        // 2. WorkspaceFileTypeFilter & empty-directory pruning
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TopographFilterTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let pumlDir = tempRoot.appendingPathComponent("puml-only", isDirectory: true)
+        let wbDir = tempRoot.appendingPathComponent("boards", isDirectory: true)
+        let docsDir = tempRoot.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: pumlDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: wbDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        try "@startuml\nA -> B\n@enduml\n".write(to: pumlDir.appendingPathComponent("flow.puml"), atomically: true, encoding: .utf8)
+        try WhiteboardSupport.blankWhiteboardXML.write(to: wbDir.appendingPathComponent("sketch.drawio"), atomically: true, encoding: .utf8)
+        try "# Notes".write(to: docsDir.appendingPathComponent("readme.md"), atomically: true, encoding: .utf8)
+
+        let scan = WorkspaceScanner.scan(rootURL: tempRoot)
+        let allExpanded = WorkspaceScanner.allDirectoryPaths(in: scan.rootNode)
+
+        let onlyWB = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: allExpanded,
+            searchQuery: "",
+            fileTypeFilter: .whiteboard
+        )
+        try assertTrue(onlyWB.contains(where: { $0.node.name == "sketch.drawio" }), "Whiteboard filter must include .drawio files")
+        try assertTrue(!onlyWB.contains(where: { $0.node.name == "puml-only" }), "Whiteboard filter must prune directories without whiteboard files")
+        try assertTrue(!onlyWB.contains(where: { $0.node.name == "flow.puml" }), "Whiteboard filter must exclude .puml files")
+
+        let onlyMD = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: allExpanded,
+            searchQuery: "",
+            fileTypeFilter: .markdown
+        )
+        try assertTrue(onlyMD.contains(where: { $0.node.name == "readme.md" }), "Markdown filter must include .md files")
+        try assertTrue(!onlyMD.contains(where: { $0.node.name == "sketch.drawio" }), "Markdown filter must exclude .drawio files")
+
+        // 3. GitService.fetchFileLastCommits on real repo
+        func runGit(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = args
+            p.currentDirectoryURL = tempRoot
+            try p.run()
+            p.waitUntilExit()
+            try assertEqual(p.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+        }
+        try runGit(["init"])
+        try runGit(["config", "user.name", "Topograph Test"])
+        try runGit(["config", "user.email", "test@topograph.local"])
+        try runGit(["add", "puml-only/flow.puml"])
+        try runGit(["commit", "-m", "Add sequence flow"])
+        try runGit(["add", "boards/sketch.drawio"])
+        try runGit(["commit", "-m", "Add whiteboard sketch"])
+
+        let commitsByFile = GitService.fetchFileLastCommits(repoRootURL: tempRoot, maxCommits: 50)
+        let flowKey = WorkspaceScanner.canonicalPath(for: pumlDir.appendingPathComponent("flow.puml"))
+        let boardKey = WorkspaceScanner.canonicalPath(for: wbDir.appendingPathComponent("sketch.drawio"))
+        try assertEqual(commitsByFile[flowKey]?.subject, "Add sequence flow", "flow.puml must map to its last commit subject")
+        try assertEqual(commitsByFile[boardKey]?.subject, "Add whiteboard sketch", "sketch.drawio must map to its last commit subject")
+
+        print("  PASS testFileTypeFiltersWhiteboardAndFileCommits")
     }
 }

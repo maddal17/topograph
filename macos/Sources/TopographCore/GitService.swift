@@ -170,6 +170,18 @@ public struct GitCommandResult: Sendable, Equatable {
     }
 }
 
+public struct GitFileLastCommit: Sendable, Equatable {
+    public let timestamp: Int64
+    public let relativeDate: String
+    public let subject: String
+
+    public init(timestamp: Int64, relativeDate: String, subject: String) {
+        self.timestamp = timestamp
+        self.relativeDate = relativeDate
+        self.subject = subject
+    }
+}
+
 public struct GitRepositorySnapshot: Sendable, Equatable {
     public let isGitRepo: Bool
     public let repoRootURL: URL?
@@ -183,6 +195,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
     public let changes: [GitChangedFile]
     public let statusByCanonicalPath: [String: GitChangeStatus]
     public let recentCommits: [GitCommitEntry]
+    public let fileLastCommitByCanonicalPath: [String: GitFileLastCommit]
 
     public static let notAGitRepo = GitRepositorySnapshot(
         isGitRepo: false,
@@ -196,7 +209,8 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         localBranches: [],
         changes: [],
         statusByCanonicalPath: [:],
-        recentCommits: []
+        recentCommits: [],
+        fileLastCommitByCanonicalPath: [:]
     )
 
     public init(
@@ -211,7 +225,8 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         localBranches: [String] = [],
         changes: [GitChangedFile],
         statusByCanonicalPath: [String: GitChangeStatus],
-        recentCommits: [GitCommitEntry]
+        recentCommits: [GitCommitEntry],
+        fileLastCommitByCanonicalPath: [String: GitFileLastCommit] = [:]
     ) {
         self.isGitRepo = isGitRepo
         self.repoRootURL = repoRootURL
@@ -225,6 +240,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         self.changes = changes
         self.statusByCanonicalPath = statusByCanonicalPath
         self.recentCommits = recentCommits
+        self.fileLastCommitByCanonicalPath = fileLastCommitByCanonicalPath
     }
 }
 
@@ -307,6 +323,7 @@ public enum GitService {
         // Recent repository commits
         let logRes = runGit(["log", "-n", "\(maxCommits)", "--format=\(logFormat)"], workingDirectory: repoRootURL)
         let recentCommits = logRes.exitCode == 0 ? parseCommitLog(logRes.stdout) : []
+        let fileLastCommits = fetchFileLastCommits(repoRootURL: repoRootURL, maxCommits: 500)
 
         return GitRepositorySnapshot(
             isGitRepo: true,
@@ -320,8 +337,46 @@ public enum GitService {
             localBranches: localBranches,
             changes: changes,
             statusByCanonicalPath: statusMap,
-            recentCommits: recentCommits
+            recentCommits: recentCommits,
+            fileLastCommitByCanonicalPath: fileLastCommits
         )
+    }
+
+    /// Fetches the most recent commit date & subject for every tracked file using a single `git log` pass.
+    public static func fetchFileLastCommits(repoRootURL: URL, maxCommits: Int = 500) -> [String: GitFileLastCommit] {
+        let logRes = runGit(
+            ["log", "-m", "--first-parent", "-n", "\(maxCommits)", "--name-only", "-z", "--format=%x1e%at%x1f%ar%x1f%s%x1f"],
+            workingDirectory: repoRootURL
+        )
+        guard logRes.exitCode == 0, !logRes.stdout.isEmpty else { return [:] }
+
+        let canonicalRoot = WorkspaceScanner.canonicalPath(for: repoRootURL)
+        let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        var result: [String: GitFileLastCommit] = [:]
+
+        let records = logRes.stdout.split(separator: 0x1e, omittingEmptySubsequences: true)
+        for recordSlice in records {
+            let tokens = recordSlice.split(separator: 0x00, omittingEmptySubsequences: false)
+            guard let headerData = tokens.first,
+                  let headerStr = String(data: Data(headerData), encoding: .utf8) else { continue }
+            let fields = headerStr.split(separator: "\u{001F}", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 3 else { continue }
+            let timestamp = Int64(fields[0]) ?? 0
+            let relativeDate = fields[1]
+            let subject = fields[2]
+            let commitInfo = GitFileLastCommit(timestamp: timestamp, relativeDate: relativeDate, subject: subject)
+
+            for pathSlice in tokens.dropFirst() where !pathSlice.isEmpty {
+                guard let rawPath = String(data: Data(pathSlice), encoding: .utf8) else { continue }
+                let relPath = rawPath.trimmingCharacters(in: .newlines)
+                guard !relPath.isEmpty else { continue }
+                let canonical = rootPrefix + relPath
+                if result[canonical] == nil {
+                    result[canonical] = commitInfo
+                }
+            }
+        }
+        return result
     }
 
     public static func fileCommits(fileURL: URL, repoRootURL: URL, maxCommits: Int = 30) -> [GitCommitEntry] {

@@ -305,7 +305,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         var lastImportRevision: UInt64 = 0
         var lastDocIdentity: String = ""
         var lastZoom: Int = 100
-        var lastBackdrop: CanvasBackdrop = .light
+        var lastBackdrop: CanvasBackdrop = .grid
         var lastZoomFitNonce: UUID?
         var lastReloadNonce: UUID?
         var lastSimulationToggleNonce: UUID?
@@ -315,7 +315,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         var pendingDocIdentity: String = ""
         var pendingImportRevision: UInt64 = 0
         var pendingZoom: Int = 100
-        var pendingBackdrop: CanvasBackdrop = .light
+        var pendingBackdrop: CanvasBackdrop = .grid
 
         private var pendingMenuElement: (line: Int, label: String)?
         private var pendingCallActivity: (calledElement: String, elementID: String, elementName: String?)?

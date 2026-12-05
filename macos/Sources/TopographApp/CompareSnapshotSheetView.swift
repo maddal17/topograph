@@ -5,12 +5,13 @@ import SwiftUI
 struct CompareSnapshotSheetView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var labelText: String = "Pasted Snapshot"
     @State private var sourceText: String = ""
 
     private var theme: StudioThemeColors {
-        StudioThemeColors.palette(for: viewModel.appearanceTheme)
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
     private var trimmedSource: String {
@@ -112,7 +113,7 @@ struct CompareSnapshotSheetView: View {
         }
         .frame(width: 680, height: 470)
         .background(theme.windowBackground)
-        .preferredColorScheme(theme.isBlueprint ? .dark : nil)
+        .preferredColorScheme(viewModel.appearanceTheme.preferredColorScheme)
         .tint(theme.accent)
         .onAppear {
             if sourceText.isEmpty, let clip = NSPasteboard.general.string(forType: .string) {
