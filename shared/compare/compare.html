@@ -655,14 +655,16 @@
   }
 
   function fitAndCenter(notify) {
-    const vw = options.lens === 'split' ? (splitLeft.clientWidth || viewport.clientWidth / 2) : viewport.clientWidth;
+    const isSplit = options.lens === 'split';
+    const vw = isSplit ? (splitLeft.clientWidth || viewport.clientWidth / 2) : viewport.clientWidth;
     const vh = viewport.clientHeight;
     if (!naturalWidth || !naturalHeight || vw < 40 || vh < 40) return;
     const availW = Math.max(60, vw - 56);
-    const availH = Math.max(60, vh - 76);
+    const minTop = isSplit ? 44 : 16;
+    const availH = Math.max(60, vh - (isSplit ? 88 : 76));
     scale = Math.max(0.15, Math.min(1.5, Math.min(availW / naturalWidth, availH / naturalHeight)));
     panX = Math.round((vw - naturalWidth * scale) / 2);
-    panY = Math.round(Math.max(16, (vh - naturalHeight * scale) / 2 - 8));
+    panY = Math.round(Math.max(minTop, (vh - naturalHeight * scale) / 2 - (isSplit ? 0 : 8)));
     hasInitialFit = true;
     applyTransform();
     if (notify) notifyZoom();
@@ -1243,41 +1245,41 @@
     const vbBase = parseSvgViewBox(baseSvg);
     const vbTarget = parseSvgViewBox(targetSvg);
 
-    const { dx, dy } = getEffectiveAlignment(report);
-    const effectiveDx = report?.format === 'bpmn'
-      ? dx
-      : (options.autoAlign ? ((vbTarget.x + vbTarget.width / 2) - (vbBase.x + vbBase.width / 2)) : 0);
-    const effectiveDy = report?.format === 'bpmn'
-      ? dy
-      : (options.autoAlign ? ((vbTarget.y + vbTarget.height / 2) - (vbBase.y + vbBase.height / 2)) : 0);
-
-    const vbUnion = unionViewBox(vbBase, vbTarget, effectiveDx, effectiveDy, 28);
-
-    const wrapBase = createSvgNode('svg', {
-      viewBox: `${vbUnion.x} ${vbUnion.y} ${vbUnion.width} ${vbUnion.height}`,
-      width: Math.round(vbUnion.width),
-      height: Math.round(vbUnion.height)
-    });
-    for (const d of baseSvg.querySelectorAll('defs')) wrapBase.appendChild(d.cloneNode(true));
-    const gBase = createSvgNode('g', { transform: `translate(${effectiveDx}, ${effectiveDy})` });
-    for (const c of Array.from(baseSvg.children)) {
-      if (c.nodeName.toLowerCase() !== 'defs') gBase.appendChild(c);
-    }
-    wrapBase.appendChild(gBase);
-
-    const wrapTarget = createSvgNode('svg', {
-      viewBox: `${vbUnion.x} ${vbUnion.y} ${vbUnion.width} ${vbUnion.height}`,
-      width: Math.round(vbUnion.width),
-      height: Math.round(vbUnion.height)
-    });
-    for (const d of targetSvg.querySelectorAll('defs')) wrapTarget.appendChild(d.cloneNode(true));
-    const gTarget = createSvgNode('g');
-    for (const c of Array.from(targetSvg.children)) {
-      if (c.nodeName.toLowerCase() !== 'defs') gTarget.appendChild(c);
-    }
-    wrapTarget.appendChild(gTarget);
+    let wrapBase;
+    let wrapTarget;
 
     if (isSplitMode) {
+      const pad = 28;
+      const splitCardWidth = Math.max(100, Math.max(vbBase.width, vbTarget.width) + pad * 2);
+      const basePadX = (splitCardWidth - vbBase.width) / 2;
+      const targetPadX = (splitCardWidth - vbTarget.width) / 2;
+      const baseCardH = Math.max(100, vbBase.height + pad * 2);
+      const targetCardH = Math.max(100, vbTarget.height + pad * 2);
+
+      wrapBase = createSvgNode('svg', {
+        viewBox: `${vbBase.x - basePadX} ${vbBase.y - pad} ${splitCardWidth} ${baseCardH}`,
+        width: Math.round(splitCardWidth),
+        height: Math.round(baseCardH)
+      });
+      for (const d of baseSvg.querySelectorAll('defs')) wrapBase.appendChild(d.cloneNode(true));
+      const gBase = createSvgNode('g');
+      for (const c of Array.from(baseSvg.children)) {
+        if (c.nodeName.toLowerCase() !== 'defs') gBase.appendChild(c);
+      }
+      wrapBase.appendChild(gBase);
+
+      wrapTarget = createSvgNode('svg', {
+        viewBox: `${vbTarget.x - targetPadX} ${vbTarget.y - pad} ${splitCardWidth} ${targetCardH}`,
+        width: Math.round(splitCardWidth),
+        height: Math.round(targetCardH)
+      });
+      for (const d of targetSvg.querySelectorAll('defs')) wrapTarget.appendChild(d.cloneNode(true));
+      const gTarget = createSvgNode('g');
+      for (const c of Array.from(targetSvg.children)) {
+        if (c.nodeName.toLowerCase() !== 'defs') gTarget.appendChild(c);
+      }
+      wrapTarget.appendChild(gTarget);
+
       // Apply semantic diff classes on both Base and Target in split view!
       const { itemByBaseId, itemByTargetId, unchangedBase, unchangedTarget } = buildLookupMaps(report);
       if (report?.format === 'bpmn') {
@@ -1343,7 +1345,49 @@
       const itemById = new Map((report?.items || []).map(i => [i.id, i]));
       attachDiffInteractions(wrapBase, itemById);
       attachDiffInteractions(wrapTarget, itemById);
+
+      wrapBase.style.width = splitCardWidth + 'px';
+      wrapBase.style.height = baseCardH + 'px';
+      wrapTarget.style.width = splitCardWidth + 'px';
+      wrapTarget.style.height = targetCardH + 'px';
+
+      naturalWidth = splitCardWidth;
+      naturalHeight = Math.max(baseCardH, targetCardH);
     } else {
+      const { dx, dy } = getEffectiveAlignment(report);
+      const effectiveDx = report?.format === 'bpmn'
+        ? dx
+        : (options.autoAlign ? ((vbTarget.x + vbTarget.width / 2) - (vbBase.x + vbBase.width / 2)) : 0);
+      const effectiveDy = report?.format === 'bpmn'
+        ? dy
+        : (options.autoAlign ? (vbTarget.y - vbBase.y) : 0);
+
+      const vbUnion = unionViewBox(vbBase, vbTarget, effectiveDx, effectiveDy, 28);
+
+      wrapBase = createSvgNode('svg', {
+        viewBox: `${vbUnion.x} ${vbUnion.y} ${vbUnion.width} ${vbUnion.height}`,
+        width: Math.round(vbUnion.width),
+        height: Math.round(vbUnion.height)
+      });
+      for (const d of baseSvg.querySelectorAll('defs')) wrapBase.appendChild(d.cloneNode(true));
+      const gBase = createSvgNode('g', { transform: `translate(${effectiveDx}, ${effectiveDy})` });
+      for (const c of Array.from(baseSvg.children)) {
+        if (c.nodeName.toLowerCase() !== 'defs') gBase.appendChild(c);
+      }
+      wrapBase.appendChild(gBase);
+
+      wrapTarget = createSvgNode('svg', {
+        viewBox: `${vbUnion.x} ${vbUnion.y} ${vbUnion.width} ${vbUnion.height}`,
+        width: Math.round(vbUnion.width),
+        height: Math.round(vbUnion.height)
+      });
+      for (const d of targetSvg.querySelectorAll('defs')) wrapTarget.appendChild(d.cloneNode(true));
+      const gTarget = createSvgNode('g');
+      for (const c of Array.from(targetSvg.children)) {
+        if (c.nodeName.toLowerCase() !== 'defs') gTarget.appendChild(c);
+      }
+      wrapTarget.appendChild(gTarget);
+
       if (options.lens === 'onion') {
         if (report?.format !== 'bpmn') {
           stripOpaqueRootBackground(wrapTarget, vbUnion);
@@ -1358,14 +1402,14 @@
       hostTarget.innerHTML = '';
       hostBase.appendChild(wrapBase);
       hostTarget.appendChild(wrapTarget);
-    }
 
-    naturalWidth = vbUnion.width;
-    naturalHeight = vbUnion.height;
-    wrapBase.style.width = naturalWidth + 'px';
-    wrapBase.style.height = naturalHeight + 'px';
-    wrapTarget.style.width = naturalWidth + 'px';
-    wrapTarget.style.height = naturalHeight + 'px';
+      naturalWidth = vbUnion.width;
+      naturalHeight = vbUnion.height;
+      wrapBase.style.width = naturalWidth + 'px';
+      wrapBase.style.height = naturalHeight + 'px';
+      wrapTarget.style.width = naturalWidth + 'px';
+      wrapTarget.style.height = naturalHeight + 'px';
+    }
   }
 
   function updateVisualChrome() {
@@ -1531,12 +1575,14 @@
 
     const ownerSvg = targetEl.ownerSVGElement || svg;
     const vb = parseSvgViewBox(ownerSvg);
+    const svgW = parseFloat(ownerSvg.style.width) || naturalWidth;
+    const svgH = parseFloat(ownerSvg.style.height) || naturalHeight;
     const vw = options.lens === 'split' ? (splitLeft.clientWidth || viewport.clientWidth / 2) : viewport.clientWidth;
     const vh = viewport.clientHeight;
 
     // Center smoothly on the element's coordinates in svg space
-    const relX = ((box.x + box.width / 2) - vb.x) / vb.width * naturalWidth;
-    const relY = ((box.y + box.height / 2) - vb.y) / vb.height * naturalHeight;
+    const relX = ((box.x + box.width / 2) - vb.x) / vb.width * svgW;
+    const relY = ((box.y + box.height / 2) - vb.y) / vb.height * svgH;
     panX = Math.round(vw / 2 - relX * scale);
     panY = Math.round(vh / 2 - relY * scale);
     userModifiedView = true;

@@ -19,6 +19,8 @@ public enum DiagramParamsSyncEngine {
         case document
         case element
         case arrow
+        case sequenceDiagram
+        case participant
         case mindmapDiagram
         case mindmapNode
         case other
@@ -58,7 +60,9 @@ public enum DiagramParamsSyncEngine {
                     case (.root, "document"): childContext = .document
                     case (.root, "element"): childContext = .element
                     case (.root, "arrow"): childContext = .arrow
-                    case (.root, "mindmapdiagram"): childContext = .mindmapDiagram
+                    case (.root, "sequencediagram"): childContext = .sequenceDiagram
+                    case (.root, "participant"), (.sequenceDiagram, "participant"): childContext = .participant
+                    case (.root, "mindmapdiagram"), (.root, "wbsdiagram"): childContext = .mindmapDiagram
                     case (.mindmapDiagram, "node"): childContext = .mindmapNode
                     default: childContext = .other
                     }
@@ -91,6 +95,9 @@ public enum DiagramParamsSyncEngine {
                 params.direction = .topToBottom
             } else if let themeName = matchString(trimmed, pattern: #"^!theme\s+([A-Za-z0-9_-]+)"#) {
                 params.theme = themeName
+            } else if let hwVal = matchString(trimmed, pattern: #"^!option\s+handwritten\s+(true|false|yes|no)\b"#),
+                      let hwBool = parseBool(hwVal) {
+                params.handwritten = hwBool
             } else if collapsedLower == "autonumber" {
                 params.autonumber = true
             } else if collapsedLower == "hide footbox" {
@@ -115,6 +122,7 @@ public enum DiagramParamsSyncEngine {
             .replacingOccurrences(of: "\r", with: "\n")
 
         let isUMLDiagram = detectIsUMLDiagram(in: normalized)
+        let isWBSDiagram = detectIsWBSDiagram(in: normalized)
 
         var lines = normalized.components(separatedBy: "\n")
         lines = stripManagedBlock(from: lines)
@@ -124,7 +132,7 @@ public enum DiagramParamsSyncEngine {
             return cleanupExcessBlankLines(lines).joined(separator: "\n")
         }
 
-        let blockLines = renderManagedBlock(for: params, isUMLDiagram: isUMLDiagram)
+        let blockLines = renderManagedBlock(for: params, isUMLDiagram: isUMLDiagram, isWBSDiagram: isWBSDiagram)
         guard blockLines.count > 2 else {
             return cleanupExcessBlankLines(lines).joined(separator: "\n")
         }
@@ -173,6 +181,15 @@ public enum DiagramParamsSyncEngine {
         return true
     }
 
+    private static func detectIsWBSDiagram(in normalizedSource: String) -> Bool {
+        for rawLine in normalizedSource.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
+            if trimmed.isEmpty || trimmed.hasPrefix("'") { continue }
+            return trimmed.hasPrefix("@startwbs")
+        }
+        return false
+    }
+
     private static func collapsedWhitespaceLower(_ text: String) -> String {
         text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
     }
@@ -216,6 +233,10 @@ public enum DiagramParamsSyncEngine {
             default:
                 break
             }
+        case .participant:
+            if key == "padding", let v = Int(val) {
+                params.participantPadding = v
+            }
         case .mindmapNode:
             switch key {
             case "padding":
@@ -225,7 +246,7 @@ public enum DiagramParamsSyncEngine {
             default:
                 break
             }
-        case .root, .mindmapDiagram, .other:
+        case .root, .sequenceDiagram, .mindmapDiagram, .other:
             break
         }
     }
@@ -406,7 +427,8 @@ public enum DiagramParamsSyncEngine {
                 || matchInt(trimmed, pattern: #"^scale\s+\d+\s+height\b"#) != nil
                 || matchDouble(trimmed, pattern: #"^scale\s+\d+(?:\.\d+)?\s*$"#) != nil
                 || managedStandaloneDirectives.contains(collapsedLower)
-                || matchString(trimmed, pattern: #"^!theme\s+[A-Za-z0-9_-]+"#) != nil {
+                || matchString(trimmed, pattern: #"^!theme\s+[A-Za-z0-9_-]+"#) != nil
+                || matchString(trimmed, pattern: #"^!option\s+handwritten\s+(true|false|yes|no)\b"#) != nil {
                 continue
             }
 
@@ -422,7 +444,7 @@ public enum DiagramParamsSyncEngine {
         return result
     }
 
-    private static func renderManagedBlock(for params: DiagramParameters, isUMLDiagram: Bool) -> [String] {
+    private static func renderManagedBlock(for params: DiagramParameters, isUMLDiagram: Bool, isWBSDiagram: Bool) -> [String] {
         var out: [String] = [startMarker]
 
         if let theme = params.theme, !theme.isEmpty {
@@ -459,7 +481,7 @@ public enum DiagramParamsSyncEngine {
 
         if let shadowing = params.shadowing { out.append("skinparam shadowing \(shadowing ? "true" : "false")") }
         if let monochrome = params.monochrome { out.append("skinparam monochrome \(monochrome ? "true" : "false")") }
-        if let handwritten = params.handwritten { out.append("skinparam handwritten \(handwritten ? "true" : "false")") }
+        if let handwritten = params.handwritten { out.append("!option handwritten \(handwritten ? "true" : "false")") }
 
         // Diagram-Specific UML directives & skinparams
         if isUMLDiagram {
@@ -486,7 +508,6 @@ public enum DiagramParamsSyncEngine {
         case .solid: out.append("skinparam lifelineStrategy solid")
         }
         if let boxPadding = params.boxPadding { out.append("skinparam BoxPadding \(boxPadding)") }
-        if let participantPadding = params.participantPadding { out.append("skinparam ParticipantPadding \(participantPadding)") }
 
         if let iconSize = params.classAttributeIconSize {
             out.append("skinparam classAttributeIconSize \(iconSize)")
@@ -561,6 +582,11 @@ public enum DiagramParamsSyncEngine {
             arrowStyle.append(String(format: "    LineThickness %.1f", arrowThickness))
         }
 
+        var participantStyle: [String] = []
+        if let participantPadding = params.participantPadding {
+            participantStyle.append("    Padding \(participantPadding)")
+        }
+
         var mindmapNodeStyle: [String] = []
         if let mmPad = params.mindmapNodePadding {
             mindmapNodeStyle.append("      Padding \(mmPad)")
@@ -569,7 +595,7 @@ public enum DiagramParamsSyncEngine {
             mindmapNodeStyle.append("      Margin \(mmMargin)")
         }
 
-        if !documentStyle.isEmpty || !elementStyle.isEmpty || !arrowStyle.isEmpty || !mindmapNodeStyle.isEmpty {
+        if !documentStyle.isEmpty || !elementStyle.isEmpty || !arrowStyle.isEmpty || !participantStyle.isEmpty || !mindmapNodeStyle.isEmpty {
             out.append("<style>")
             if !documentStyle.isEmpty {
                 out.append("  document {")
@@ -586,8 +612,13 @@ public enum DiagramParamsSyncEngine {
                 out.append(contentsOf: arrowStyle)
                 out.append("  }")
             }
+            if !participantStyle.isEmpty {
+                out.append("  participant {")
+                out.append(contentsOf: participantStyle)
+                out.append("  }")
+            }
             if !mindmapNodeStyle.isEmpty {
-                out.append("  mindmapDiagram {")
+                out.append(isWBSDiagram ? "  wbsDiagram {" : "  mindmapDiagram {")
                 out.append("    node {")
                 out.append(contentsOf: mindmapNodeStyle)
                 out.append("    }")

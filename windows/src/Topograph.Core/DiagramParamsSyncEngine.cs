@@ -22,6 +22,8 @@ public static partial class DiagramParamsSyncEngine
         Document,
         Element,
         Arrow,
+        SequenceDiagram,
+        Participant,
         MindmapDiagram,
         MindmapNode,
         Other
@@ -92,7 +94,9 @@ public static partial class DiagramParamsSyncEngine
                         (StyleContext.Root, "document") => StyleContext.Document,
                         (StyleContext.Root, "element") => StyleContext.Element,
                         (StyleContext.Root, "arrow") => StyleContext.Arrow,
-                        (StyleContext.Root, "mindmapdiagram") => StyleContext.MindmapDiagram,
+                        (StyleContext.Root, "sequencediagram") => StyleContext.SequenceDiagram,
+                        (StyleContext.Root, "participant") or (StyleContext.SequenceDiagram, "participant") => StyleContext.Participant,
+                        (StyleContext.Root, "mindmapdiagram") or (StyleContext.Root, "wbsdiagram") => StyleContext.MindmapDiagram,
                         (StyleContext.MindmapDiagram, "node") => StyleContext.MindmapNode,
                         _ => StyleContext.Other
                     };
@@ -140,6 +144,10 @@ public static partial class DiagramParamsSyncEngine
             {
                 p.Theme = themeName;
             }
+            else if (TryMatchString(trimmed, OptionHandwrittenRegex(), out var hwOpt) && ParseBool(hwOpt.ToLowerInvariant()) is { } hwBool)
+            {
+                p.Handwritten = hwBool;
+            }
             else if (collapsedLower == "autonumber")
             {
                 p.Autonumber = true;
@@ -176,6 +184,7 @@ public static partial class DiagramParamsSyncEngine
             .Replace("\r", "\n");
 
         bool isUmlDiagram = DetectIsUmlDiagram(normalized);
+        bool isWbsDiagram = DetectIsWbsDiagram(normalized);
 
         var lines = normalized.Split('\n').ToList();
         lines = StripManagedBlock(lines);
@@ -186,7 +195,7 @@ public static partial class DiagramParamsSyncEngine
             return string.Join('\n', CleanupExcessBlankLines(lines));
         }
 
-        var blockLines = RenderManagedBlock(p, isUmlDiagram);
+        var blockLines = RenderManagedBlock(p, isUmlDiagram, isWbsDiagram);
         if (blockLines.Count <= 2)
         {
             return string.Join('\n', CleanupExcessBlankLines(lines));
@@ -246,6 +255,17 @@ public static partial class DiagramParamsSyncEngine
             return true;
         }
         return true;
+    }
+
+    private static bool DetectIsWbsDiagram(string normalizedSource)
+    {
+        foreach (var rawLine in normalizedSource.Split('\n'))
+        {
+            var trimmed = rawLine.Trim().ToLowerInvariant();
+            if (trimmed.Length == 0 || trimmed.StartsWith('\'')) continue;
+            return trimmed.StartsWith("@startwbs", StringComparison.Ordinal);
+        }
+        return false;
     }
 
     private static string CollapsedWhitespaceLower(string text)
@@ -308,6 +328,11 @@ public static partial class DiagramParamsSyncEngine
                             p.ArrowThickness = at;
                         break;
                 }
+                break;
+
+            case StyleContext.Participant:
+                if (key == "padding" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pp))
+                    p.ParticipantPadding = pp;
                 break;
 
             case StyleContext.MindmapNode:
@@ -514,7 +539,8 @@ public static partial class DiagramParamsSyncEngine
                 || ScaleHeightRegex().IsMatch(trimmed)
                 || ScaleFactorRegex().IsMatch(trimmed)
                 || ManagedStandaloneDirectives.Contains(collapsedLower)
-                || ThemeRegex().IsMatch(trimmed))
+                || ThemeRegex().IsMatch(trimmed)
+                || OptionHandwrittenRegex().IsMatch(trimmed))
             {
                 continue;
             }
@@ -534,7 +560,7 @@ public static partial class DiagramParamsSyncEngine
         return result;
     }
 
-    private static List<string> RenderManagedBlock(DiagramParameters p, bool isUmlDiagram)
+    private static List<string> RenderManagedBlock(DiagramParameters p, bool isUmlDiagram, bool isWbsDiagram)
     {
         var outLines = new List<string> { StartMarker };
 
@@ -581,7 +607,7 @@ public static partial class DiagramParamsSyncEngine
 
         if (p.Shadowing is bool sh) outLines.Add($"skinparam shadowing {(sh ? "true" : "false")}");
         if (p.Monochrome is bool mono) outLines.Add($"skinparam monochrome {(mono ? "true" : "false")}");
-        if (p.Handwritten is bool hw) outLines.Add($"skinparam handwritten {(hw ? "true" : "false")}");
+        if (p.Handwritten is bool hw) outLines.Add($"!option handwritten {(hw ? "true" : "false")}");
 
         if (isUmlDiagram)
         {
@@ -612,7 +638,6 @@ public static partial class DiagramParamsSyncEngine
         }
 
         if (p.BoxPadding is int bp) outLines.Add($"skinparam BoxPadding {bp}");
-        if (p.ParticipantPadding is int pp) outLines.Add($"skinparam ParticipantPadding {pp}");
 
         if (p.ClassAttributeIconSize is int cis) outLines.Add($"skinparam classAttributeIconSize {cis}");
         switch (p.PackageStyle)
@@ -669,11 +694,14 @@ public static partial class DiagramParamsSyncEngine
         if (p.ArrowThickness is double aThick)
             arrowStyle.Add(string.Create(CultureInfo.InvariantCulture, $"    LineThickness {aThick:F1}"));
 
+        var participantStyle = new List<string>();
+        if (p.ParticipantPadding is int partPad) participantStyle.Add($"    Padding {partPad}");
+
         var mindmapNodeStyle = new List<string>();
         if (p.MindmapNodePadding is int mmPad) mindmapNodeStyle.Add($"      Padding {mmPad}");
         if (p.MindmapNodeMargin is int mmMargin) mindmapNodeStyle.Add($"      Margin {mmMargin}");
 
-        if (documentStyle.Count > 0 || elementStyle.Count > 0 || arrowStyle.Count > 0 || mindmapNodeStyle.Count > 0)
+        if (documentStyle.Count > 0 || elementStyle.Count > 0 || arrowStyle.Count > 0 || participantStyle.Count > 0 || mindmapNodeStyle.Count > 0)
         {
             outLines.Add("<style>");
             if (documentStyle.Count > 0)
@@ -694,9 +722,15 @@ public static partial class DiagramParamsSyncEngine
                 outLines.AddRange(arrowStyle);
                 outLines.Add("  }");
             }
+            if (participantStyle.Count > 0)
+            {
+                outLines.Add("  participant {");
+                outLines.AddRange(participantStyle);
+                outLines.Add("  }");
+            }
             if (mindmapNodeStyle.Count > 0)
             {
-                outLines.Add("  mindmapDiagram {");
+                outLines.Add(isWbsDiagram ? "  wbsDiagram {" : "  mindmapDiagram {");
                 outLines.Add("    node {");
                 outLines.AddRange(mindmapNodeStyle);
                 outLines.Add("    }");
@@ -777,6 +811,9 @@ public static partial class DiagramParamsSyncEngine
 
     [GeneratedRegex(@"^!theme\s+([A-Za-z0-9_-]+)", RegexOptions.IgnoreCase)]
     private static partial Regex ThemeRegex();
+
+    [GeneratedRegex(@"^!option\s+handwritten\s+(true|false|yes|no)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex OptionHandwrittenRegex();
 
     [GeneratedRegex(@"^skinparam\s+([A-Za-z0-9_]+)\s+(.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex SkinparamRegex();

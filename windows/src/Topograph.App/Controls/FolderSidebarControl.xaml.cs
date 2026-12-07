@@ -437,7 +437,7 @@ public partial class FolderSidebarControl : UserControl
         var menu = new ContextMenu();
         if (node.IsDirectory)
         {
-            var newHere = new MenuItem { Header = "New Diagram Here…" };
+            var newHere = new MenuItem { Header = "New File Here…" };
             newHere.Click += (_, _) => _vm?.CreateNewDiagramInFolder(targetDirectory: node.FullPath);
             menu.Items.Add(newHere);
         }
@@ -515,9 +515,13 @@ public partial class FolderSidebarControl : UserControl
         blankBpmn.Click += (_, _) => _vm.CreateBlankBpmnDiagram();
         menu.Items.Add(blankBpmn);
 
+        var blankMarkdown = new MenuItem { Header = "Blank Markdown (.md)" };
+        blankMarkdown.Click += (_, _) => _vm.CreateBlankMarkdownDocument();
+        menu.Items.Add(blankMarkdown);
+
         if (_vm.WorkspaceFolderPath is not null)
         {
-            var inFolder = new MenuItem { Header = "New Diagram in Folder…" };
+            var inFolder = new MenuItem { Header = "New File in Folder…" };
             inFolder.Click += (_, _) => _vm.CreateNewDiagramInFolder();
             menu.Items.Add(inFolder);
         }

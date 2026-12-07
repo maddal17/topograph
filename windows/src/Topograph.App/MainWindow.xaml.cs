@@ -920,6 +920,7 @@ public partial class MainWindow : Window
     private void OnMenuNewClick(object sender, RoutedEventArgs e) => _vm.NewDocument();
     private void OnMenuNewBlankClick(object sender, RoutedEventArgs e) => _vm.CreateBlankDiagram();
     private void OnMenuNewBlankBpmnClick(object sender, RoutedEventArgs e) => _vm.CreateBlankBpmnDiagram();
+    private void OnMenuNewBlankMarkdownClick(object sender, RoutedEventArgs e) => _vm.CreateBlankMarkdownDocument();
     private void OnMenuNewInFolderClick(object sender, RoutedEventArgs e) => _vm.CreateNewDiagramInFolder();
     private void OnMenuManageTemplatesClick(object sender, RoutedEventArgs e) => _vm.OpenTemplateManager();
     private void OnMenuOpenFileClick(object sender, RoutedEventArgs e) => _vm.OpenDocumentPanel();

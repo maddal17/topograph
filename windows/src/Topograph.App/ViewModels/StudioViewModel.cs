@@ -664,8 +664,20 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if (!ConfirmDiscardIfDirty()) return;
         ClearNavigationHistory();
         _suggestedUntitledStem = template.Kind.SuggestedFileStem();
-        LoadFreshContent(template.Code, null, template.Code, dirty: false);
-        ShowTransientStatus($"New {template.Name} diagram");
+        LoadFreshContent(
+            template.Code,
+            null,
+            template.Code,
+            dirty: false,
+            preferredMode: template.Kind.DocumentMode());
+        if (_documentMode == DiagramDocumentMode.Markdown && !_isTextVisible)
+        {
+            _isTextVisible = true;
+            _markdownSessionTextVisible = true;
+            OnPropertyChanged(nameof(IsTextVisible));
+        }
+        var statusNoun = _documentMode == DiagramDocumentMode.Markdown ? "" : " diagram";
+        ShowTransientStatus($"New {template.Name}{statusNoun}");
     }
 
     public void CreateBlankDiagram()
@@ -686,6 +698,26 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         ShowTransientStatus("New blank BPMN 2.0 diagram");
     }
 
+    public void CreateBlankMarkdownDocument()
+    {
+        if (!ConfirmDiscardIfDirty()) return;
+        ClearNavigationHistory();
+        _suggestedUntitledStem = "document";
+        LoadFreshContent(
+            TemplateStore.BlankMarkdownTemplateCode,
+            null,
+            TemplateStore.BlankMarkdownTemplateCode,
+            dirty: false,
+            preferredMode: DiagramDocumentMode.Markdown);
+        if (!_isTextVisible)
+        {
+            _isTextVisible = true;
+            _markdownSessionTextVisible = true;
+            OnPropertyChanged(nameof(IsTextVisible));
+        }
+        ShowTransientStatus("New blank Markdown document");
+    }
+
     public void CreateNewDiagramInFolder(DiagramTemplate? template = null, string? targetDirectory = null)
     {
         var dir = targetDirectory ?? _workspaceFolderPath;
@@ -698,7 +730,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var chosen = template ?? Templates.FirstOrDefault() ?? TemplateStore.FactoryBuiltIns[0];
         var ext = chosen.Kind.FileExtension();
         var defaultName = SuggestAvailableFilename(dir, chosen.Kind.SuggestedFileStem(), ext);
-        var entered = PromptTextRequested?.Invoke("New Diagram in Folder", $"Enter filename inside \"{Path.GetFileName(dir)}\" (e.g. flow.{ext}):");
+        var title = template is null ? "New File in Folder" : $"New {chosen.Name} File";
+        var prompt = template is null
+            ? $"Enter filename inside \"{Path.GetFileName(dir)}\" (e.g. flow.puml or notes.md):"
+            : $"Enter filename inside \"{Path.GetFileName(dir)}\" (e.g. {defaultName}):";
+        var entered = PromptTextRequested?.Invoke(title, prompt);
         // If UI provides prefill or returns entered name
         if (entered is null) return;
         var clean = entered.Trim();
@@ -712,9 +748,23 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        var initialCode = chosen.Code;
+        if (template is null)
+        {
+            var chosenExt = Path.GetExtension(clean).TrimStart('.').ToLowerInvariant();
+            if (chosenExt is "md" or "markdown")
+            {
+                initialCode = TemplateStore.BlankMarkdownTemplateCode;
+            }
+            else if (chosenExt is "bpmn" or "bpmn2")
+            {
+                initialCode = TemplateStore.BlankBpmnTemplateCode;
+            }
+        }
+
         try
         {
-            File.WriteAllText(destPath, chosen.Code, Encoding.UTF8);
+            File.WriteAllText(destPath, initialCode, Encoding.UTF8);
             RefreshWorkspaceTree(silent: true);
             EnsureParentsExpanded(destPath);
             OpenFile(destPath);
@@ -722,7 +772,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            ErrorAlertRequested?.Invoke("Failed to Create Diagram", ex.Message);
+            ErrorAlertRequested?.Invoke("Failed to Create File", ex.Message);
         }
     }
 
@@ -2050,10 +2100,22 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public void CreateNewTemplateInManager(bool fromCurrentEditor)
     {
-        var kind = _documentMode == DiagramDocumentMode.Bpmn ? DiagramKind.Bpmn : DiagramKind.Custom;
+        var kind = fromCurrentEditor
+            ? (_documentMode switch
+            {
+                DiagramDocumentMode.Bpmn => DiagramKind.Bpmn,
+                DiagramDocumentMode.Markdown => DiagramKind.Markdown,
+                _ => DiagramKind.Custom
+            })
+            : (_documentMode == DiagramDocumentMode.Bpmn ? DiagramKind.Bpmn : DiagramKind.Custom);
         var code = fromCurrentEditor
             ? _sourceCode
-            : (_documentMode == DiagramDocumentMode.Bpmn ? TemplateStore.BlankBpmnTemplateCode : TemplateStore.BlankTemplateCode);
+            : (_documentMode switch
+            {
+                DiagramDocumentMode.Bpmn => TemplateStore.BlankBpmnTemplateCode,
+                DiagramDocumentMode.Markdown => TemplateStore.BlankMarkdownTemplateCode,
+                _ => TemplateStore.BlankTemplateCode
+            });
         var created = _templateStore.CreateCustomTemplate(fromCurrentEditor ? $"{DocumentBaseName} Template" : "Custom Template", kind, code);
         ReloadTemplates();
         OpenTemplateManager(created.Id);
@@ -2226,7 +2288,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(IsInspectorVisible));
     }
 
-    private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty, bool asPreview = false)
+    private void LoadFreshContent(string code, string? filePath, string? savedBaseline, bool dirty, bool asPreview = false, DiagramDocumentMode? preferredMode = null)
     {
         if (_isCompareModeActive)
         {
@@ -2241,7 +2303,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if (filePath is null) _untitledSessionId = Guid.NewGuid();
 
         var previousMode = _documentMode;
-        var detectedMode = BpmnSupport.DetectMode(filePath, code);
+        var detectedMode = (filePath is null ? preferredMode : null) ?? BpmnSupport.DetectMode(filePath, code);
         ApplyPaneVisibility(previousMode, detectedMode);
 
         _hasActiveDocument = true;

@@ -360,7 +360,7 @@ struct FolderSidebarView: View {
                     Text("Folder is empty")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    Button("New Diagram…") {
+                    Button("New File…") {
                         viewModel.createNewDiagramInFolder()
                     }
                     .controlSize(.small)
@@ -723,13 +723,19 @@ private struct FileTreeRowView: View {
                             Text("\(entry.node.plantUMLDescendantCount)")
                                 .font(.system(size: 10, design: .monospaced).monospacedDigit())
                                 .foregroundStyle(theme.tertiaryText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 } else {
                     HStack(spacing: 4) {
                         if isCompareBase {
                             Text("BASE")
                                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
                                 .background(Color.red.opacity(0.16))
@@ -739,6 +745,8 @@ private struct FileTreeRowView: View {
                         if let gitStatus {
                             Text(gitStatus.badgeLetter)
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(gitStatusColor(gitStatus, theme: theme))
                                 .help("Git: \(gitStatus.displayName)")
                         }
@@ -749,6 +757,8 @@ private struct FileTreeRowView: View {
                                 .help("Unsaved changes — press ⌘S or right-click to save")
                         }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 }
             }
 
@@ -801,7 +811,7 @@ private struct FileTreeRowView: View {
         }
         .contextMenu {
             if entry.node.isDirectory {
-                Menu("New Diagram Here…") {
+                Menu("New File Here…") {
                     ForEach(templates) { template in
                         Button(template.name) {
                             onNewDiagramHere(template)
@@ -1009,6 +1019,8 @@ private struct OpenEditorSidebarRow: View {
                 } else {
                     Text("M")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(theme.accentAmber)
                         .help("Unsaved changes")
                 }

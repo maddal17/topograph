@@ -13,6 +13,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case wbs = "WBS"
     case bpmn = "BPMN 2.0"
     case whiteboard = "Whiteboard"
+    case markdown = "Markdown"
     case custom = "Custom"
 
     public var id: String { rawValue }
@@ -21,6 +22,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return .bpmn
         case .whiteboard: return .whiteboard
+        case .markdown: return .markdown
         default: return .plantUML
         }
     }
@@ -29,6 +31,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return "bpmn"
         case .whiteboard: return "drawio"
+        case .markdown: return "md"
         default: return "puml"
         }
     }
@@ -47,6 +50,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "rectangle.3.group"
         case .bpmn: return "rectangle.connected.to.line.below"
         case .whiteboard: return "square.on.circle"
+        case .markdown: return "doc.richtext"
         case .custom: return "doc.text"
         }
     }
@@ -65,6 +69,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "wbs"
         case .bpmn: return "bpmn-process"
         case .whiteboard: return "whiteboard"
+        case .markdown: return "document"
         case .custom: return "diagram"
         }
     }
@@ -127,6 +132,12 @@ public final class TemplateStore: Sendable {
     @startuml
 
     @enduml
+    """
+
+    public static let blankMarkdownTemplateCode = """
+    # Untitled Document
+
+    Write your notes or specification here.
     """
 
     public static let blankBPMNTemplateCode = """
@@ -772,6 +783,36 @@ public final class TemplateStore: Sendable {
             name: "System Architecture Whiteboard",
             kind: .whiteboard,
             code: WhiteboardSupport.starterArchitectureXML,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "markdown-doc",
+            name: "Markdown Document",
+            kind: .markdown,
+            code: """
+            # Architecture Decision Record
+
+            ## Context
+
+            Describe the background, constraints, and forces driving this change.
+
+            ## Decision
+
+            - Primary approach and key trade-offs
+            - Open follow-up items
+
+            | Component | Owner | Status |
+            | --- | --- | --- |
+            | API Gateway | Platform | Proposed |
+            | Worker | Core | Ready |
+
+            ```plantuml
+            @startuml
+            Client -> Gateway : HTTPS Request
+            Gateway -> Worker : Enqueue Job
+            @enduml
+            ```
+            """,
             isBuiltIn: true
         )
     ]

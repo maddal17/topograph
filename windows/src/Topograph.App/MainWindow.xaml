@@ -28,7 +28,8 @@
                 <MenuItem x:Name="TemplatesSubmenu" Header="New From _Template" SubmenuOpened="OnTemplatesSubmenuOpened" />
                 <MenuItem Header="New _Blank PlantUML Diagram" Click="OnMenuNewBlankClick" />
                 <MenuItem Header="New Blank _BPMN 2.0 Diagram" Click="OnMenuNewBlankBpmnClick" />
-                <MenuItem Header="New Diagram in _Folder…" InputGestureText="Ctrl+Alt+N" Click="OnMenuNewInFolderClick" />
+                <MenuItem Header="New Blank _Markdown (.md)" Click="OnMenuNewBlankMarkdownClick" />
+                <MenuItem Header="New File in _Folder…" InputGestureText="Ctrl+Alt+N" Click="OnMenuNewInFolderClick" />
                 <MenuItem Header="_Manage Templates…" InputGestureText="Ctrl+Shift+T" Click="OnMenuManageTemplatesClick" />
                 <Separator />
                 <MenuItem Header="_Open File…" InputGestureText="Ctrl+O" Click="OnMenuOpenFileClick" />

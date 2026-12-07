@@ -16,6 +16,7 @@ public enum DiagramKind
     Mindmap,
     Wbs,
     Bpmn,
+    Markdown,
     Custom
 }
 
@@ -34,14 +35,23 @@ public static class DiagramKindExtensions
         DiagramKind.Mindmap => "MindMap",
         DiagramKind.Wbs => "WBS",
         DiagramKind.Bpmn => "BPMN 2.0",
+        DiagramKind.Markdown => "Markdown",
         _ => "Custom"
     };
 
-    public static DiagramDocumentMode DocumentMode(this DiagramKind kind) =>
-        kind == DiagramKind.Bpmn ? DiagramDocumentMode.Bpmn : DiagramDocumentMode.PlantUML;
+    public static DiagramDocumentMode DocumentMode(this DiagramKind kind) => kind switch
+    {
+        DiagramKind.Bpmn => DiagramDocumentMode.Bpmn,
+        DiagramKind.Markdown => DiagramDocumentMode.Markdown,
+        _ => DiagramDocumentMode.PlantUML
+    };
 
-    public static string FileExtension(this DiagramKind kind) =>
-        kind == DiagramKind.Bpmn ? "bpmn" : "puml";
+    public static string FileExtension(this DiagramKind kind) => kind switch
+    {
+        DiagramKind.Bpmn => "bpmn",
+        DiagramKind.Markdown => "md",
+        _ => "puml"
+    };
 
     public static string SuggestedFileStem(this DiagramKind kind) => kind switch
     {
@@ -56,6 +66,7 @@ public static class DiagramKindExtensions
         DiagramKind.Mindmap => "mindmap",
         DiagramKind.Wbs => "wbs",
         DiagramKind.Bpmn => "bpmn-process",
+        DiagramKind.Markdown => "document",
         _ => "diagram"
     };
 }
@@ -122,6 +133,8 @@ public sealed class TemplateStore
     }
 
     public const string BlankTemplateCode = "@startuml\n\n@enduml";
+
+    public const string BlankMarkdownTemplateCode = "# Untitled Document\n\nWrite your notes or specification here.\n";
 
     public const string BlankBpmnTemplateCode = """
 <?xml version="1.0" encoding="UTF-8"?>
@@ -693,6 +706,31 @@ Worker --> S3 : Daily Exports
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>
+""", isBuiltIn: true),
+
+        new DiagramTemplate("markdown-doc", "Markdown Document", DiagramKind.Markdown, """
+# Architecture Decision Record
+
+## Context
+
+Describe the background, constraints, and forces driving this change.
+
+## Decision
+
+- Primary approach and key trade-offs
+- Open follow-up items
+
+| Component | Owner | Status |
+| --- | --- | --- |
+| API Gateway | Platform | Proposed |
+| Worker | Core | Ready |
+
+```plantuml
+@startuml
+Client -> Gateway : HTTPS Request
+Gateway -> Worker : Enqueue Job
+@enduml
+```
 """, isBuiltIn: true)
     ];
 

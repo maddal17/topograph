@@ -38,7 +38,6 @@ public static partial class PlantUmlAutocompleteEngine
         ("ArrowColor", "Connector arrow stroke color"),
         ("ArrowThickness", "Connector stroke width"),
         ("monochrome", "Monochrome grayscale rendering (true | false)"),
-        ("handwritten", "Sketchy hand-drawn lines (true | false)"),
         ("PackageStyle", "Package shape (rectangle | folder | frame | cloud | database)"),
         ("dpi", "Rasterization DPI (e.g. 192, 288)"),
         ("maxMessageSize", "Wrap sequence labels after N pixels"),
@@ -73,6 +72,8 @@ public static partial class PlantUmlAutocompleteEngine
     private static readonly (string Name, string Detail)[] PreprocessorDirectives =
     [
         ("!theme ", "Apply a built-in PlantUML theme"),
+        ("!option handwritten true", "Enable sketchy hand-drawn rendering"),
+        ("!option handwritten false", "Disable sketchy hand-drawn rendering"),
         ("!pragma layout smetana", "Use built-in Java layout engine"),
         ("!include ", "Include external .puml / .iuml file"),
         ("!define ", "Define preprocessor constant or macro")
@@ -294,7 +295,7 @@ public static partial class PlantUmlAutocompleteEngine
                 new CompletionItem("polyline", "polyline", CompletionCategory.Keyword, "Straight polyline edges")
             ];
         }
-        if (lower is "shadowing" or "monochrome" or "handwritten")
+        if (lower is "shadowing" or "monochrome")
         {
             return
             [

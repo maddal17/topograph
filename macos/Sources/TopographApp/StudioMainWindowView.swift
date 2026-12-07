@@ -395,6 +395,12 @@ struct StudioMainWindowView: View {
                         Label("Blank Whiteboard (.drawio)", systemImage: "square.on.circle")
                     }
 
+                    Button {
+                        viewModel.createBlankMarkdownDocument()
+                    } label: {
+                        Label("Blank Markdown (.md)", systemImage: "doc.richtext")
+                    }
+
                     if viewModel.workspaceFolderURL != nil {
                         Menu("New File in Folder…") {
                             ForEach(viewModel.templates) { template in
@@ -1184,39 +1190,17 @@ struct StudioMainWindowView: View {
                             .frame(height: 14)
 
                         // Compare Mode Menu
-                        Menu {
-                            Button("Compare with File… (⇧⌘D)") {
-                                viewModel.openCompareFilePanel()
-                            }
-                            Button("Compare with Git HEAD (⌥⌘D)") {
-                                viewModel.compareActiveWithGitHead()
-                            }
-                            .disabled(!viewModel.canCompareActiveWithGitHead)
-                            Button("Compare Unsaved vs. Saved on Disk") {
-                                viewModel.startCompareWithSavedOnDisk()
-                            }
-                            .disabled(!viewModel.canCompareSavedOnDisk)
-                            Button("Compare with Pasted Code…") {
-                                viewModel.openCompareSnapshotSheet()
-                            }
-                            Button("Capture Snapshot as Base") {
-                                viewModel.captureSnapshotAndCompare()
-                            }
-                            if viewModel.isCompareModeActive {
-                                Divider()
-                                Button("Swap Base ↔ Target") {
-                                    viewModel.swapCompareSides()
-                                }
-                                Button("Exit Compare Mode") {
-                                    viewModel.exitCompareMode()
-                                }
-                            }
-                        } label: {
+                        NativePopupMenuButton(
+                            actions: compareToolbarMenuActions,
+                            accessibilityLabel: "Compare Mode Options"
+                        ) {
                             HStack(spacing: 4) {
                                 Image(systemName: "square.on.square.dashed")
                                     .font(.system(size: 11, weight: .semibold))
                                 Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
                                     .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -1228,9 +1212,6 @@ struct StudioMainWindowView: View {
                                     .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
                             )
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
                         .pointingHandCursor()
                         .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
                     }
@@ -1397,147 +1378,191 @@ struct StudioMainWindowView: View {
         }
     }
 
+    private var compareToolbarMenuActions: [NativeMenuAction] {
+        var items: [NativeMenuAction] = [
+            .item(title: "Compare with File… (⇧⌘D)") {
+                viewModel.openCompareFilePanel()
+            },
+            .item(title: "Compare with Git HEAD (⌥⌘D)", isEnabled: viewModel.canCompareActiveWithGitHead) {
+                viewModel.compareActiveWithGitHead()
+            },
+            .item(title: "Compare Unsaved vs. Saved on Disk", isEnabled: viewModel.canCompareSavedOnDisk) {
+                viewModel.startCompareWithSavedOnDisk()
+            },
+            .item(title: "Compare with Pasted Code…") {
+                viewModel.openCompareSnapshotSheet()
+            },
+            .item(title: "Capture Snapshot as Base") {
+                viewModel.captureSnapshotAndCompare()
+            }
+        ]
+        if viewModel.isCompareModeActive {
+            items.append(.divider)
+            items.append(.item(title: "Swap Base ↔ Target") {
+                viewModel.swapCompareSides()
+            })
+            items.append(.item(title: "Exit Compare Mode") {
+                viewModel.exitCompareMode()
+            })
+        }
+        return items
+    }
+
+    private var compareBaseSourceMenuActions: [NativeMenuAction] {
+        [
+            .item(title: "Choose Base File…") {
+                viewModel.openCompareFilePanel()
+            },
+            .item(title: "Git HEAD", isEnabled: viewModel.canCompareActiveWithGitHead) {
+                viewModel.compareActiveWithGitHead()
+            },
+            .item(title: "Use Saved Version on Disk", isEnabled: viewModel.canCompareSavedOnDisk) {
+                viewModel.startCompareWithSavedOnDisk()
+            },
+            .item(title: "Paste Base Code…") {
+                viewModel.openCompareSnapshotSheet()
+            },
+            .item(title: "Capture Current Snapshot") {
+                viewModel.captureSnapshotAndCompare()
+            }
+        ]
+    }
+
     private var compareControlStrip: some View {
         HStack(spacing: 8) {
-            // Base <-> Target Header Pills
-            HStack(spacing: 4) {
-                Menu {
-                    Button("Choose Base File…") {
-                        viewModel.openCompareFilePanel()
-                    }
-                    Button("Git HEAD") {
-                        viewModel.compareActiveWithGitHead()
-                    }
-                    .disabled(!viewModel.canCompareActiveWithGitHead)
-                    Button("Use Saved Version on Disk") {
-                        viewModel.startCompareWithSavedOnDisk()
-                    }
-                    .disabled(!viewModel.canCompareSavedOnDisk)
-                    Button("Paste Base Code…") {
-                        viewModel.openCompareSnapshotSheet()
-                    }
-                    Button("Capture Current Snapshot") {
-                        viewModel.captureSnapshotAndCompare()
-                    }
-                } label: {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    // Base <-> Target Header Pills
                     HStack(spacing: 4) {
-                        Text("BASE:")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.red)
-                        Text(viewModel.compareBaseDescriptor?.label ?? "None")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(theme.primaryText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: 140, alignment: .leading)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.red.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cornerRadius)
-                            .stroke(Color.red.opacity(0.32), lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-
-                Button {
-                    viewModel.swapCompareSides()
-                } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 4)
-                        .background(theme.controlBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                }
-                .buttonStyle(.plain)
-                .help("Swap Base ↔ Target")
-
-                HStack(spacing: 4) {
-                    Text("TARGET:")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.green)
-                    Text(viewModel.compareTargetDescriptor?.label ?? "Active")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(theme.primaryText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 140, alignment: .leading)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.green.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cornerRadius)
-                        .stroke(Color.green.opacity(0.32), lineWidth: 1)
-                )
-            }
-
-            Divider().frame(height: 16)
-
-            Picker("Lens", selection: $viewModel.compareLens) {
-                ForEach(CompareLens.allCases) { lens in
-                    Text(lens.displayName).tag(lens)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 210)
-
-            if viewModel.compareLens == .onion {
-                HStack(spacing: 5) {
-                    Text("Target")
-                        .font(.caption2)
-                        .foregroundStyle(theme.secondaryText)
-                    Slider(value: $viewModel.compareOnionOpacity, in: 0...1)
-                        .frame(width: 78)
-                    Button(viewModel.isCompareBlinkingBase ? "Base ON" : "Blink") {
-                        viewModel.isCompareBlinkingBase.toggle()
-                    }
-                    .controlSize(.small)
-                    .tint(viewModel.isCompareBlinkingBase ? .red : theme.accent)
-                }
-            } else if viewModel.compareLens == .diff {
-                HStack(spacing: 6) {
-                    if viewModel.compareDocumentMode == .bpmn || !viewModel.comparePreferUnifiedPlantUML || viewModel.compareReport?.strategy == .plantUmlSvgOverlay {
-                        Text("Dim")
-                            .font(.caption2)
-                            .foregroundStyle(theme.secondaryText)
-                        Slider(value: $viewModel.compareContextOpacity, in: 0.1...0.85)
-                            .frame(width: 64)
-                        Toggle("Align", isOn: $viewModel.compareAutoAlign)
-                            .toggleStyle(.checkbox)
-                            .font(.caption2)
-                    }
-                    if viewModel.compareDocumentMode == .plantUML && viewModel.compareCanToggleUnifiedPlantUML {
-                        Button(viewModel.comparePreferUnifiedPlantUML ? "Unified" : "SVG Overlay") {
-                            viewModel.setComparePreferUnifiedPlantUML(!viewModel.comparePreferUnifiedPlantUML)
+                        NativePopupMenuButton(
+                            actions: compareBaseSourceMenuActions,
+                            accessibilityLabel: "Choose Base diagram source"
+                        ) {
+                            HStack(spacing: 4) {
+                                Text("BASE:")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.red)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(viewModel.compareBaseDescriptor?.label ?? "None")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(theme.primaryText)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 150, alignment: .leading)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(theme.secondaryText)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                    .stroke(Color.red.opacity(0.32), lineWidth: 1)
+                            )
                         }
-                        .controlSize(.small)
-                        .help("Toggle between Unified Diff Graph and Aligned SVG Overlay")
+                        .pointingHandCursor()
+                        .help("Choose Base diagram source")
+
+                        Button {
+                            viewModel.swapCompareSides()
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 4)
+                                .background(theme.controlBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor()
+                        .help("Swap Base ↔ Target")
+
+                        HStack(spacing: 4) {
+                            Text("TARGET:")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.green)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(viewModel.compareTargetDescriptor?.label ?? "Active")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(theme.primaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 150, alignment: .leading)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(Color.green.opacity(0.32), lineWidth: 1)
+                        )
+                    }
+
+                    Divider().frame(height: 16)
+
+                    Picker("Lens", selection: $viewModel.compareLens) {
+                        ForEach(CompareLens.allCases) { lens in
+                            Text(lens.displayName).tag(lens)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+
+                    if viewModel.compareLens == .onion {
+                        HStack(spacing: 5) {
+                            Text("Target")
+                                .font(.caption2)
+                                .foregroundStyle(theme.secondaryText)
+                            Slider(value: $viewModel.compareOnionOpacity, in: 0...1)
+                                .frame(width: 78)
+                            Button(viewModel.isCompareBlinkingBase ? "Base ON" : "Blink") {
+                                viewModel.isCompareBlinkingBase.toggle()
+                            }
+                            .controlSize(.small)
+                            .tint(viewModel.isCompareBlinkingBase ? .red : theme.accent)
+                        }
+                    } else if viewModel.compareLens == .diff {
+                        HStack(spacing: 6) {
+                            if viewModel.compareDocumentMode == .bpmn || !viewModel.comparePreferUnifiedPlantUML || viewModel.compareReport?.strategy == .plantUmlSvgOverlay {
+                                Text("Dim")
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.secondaryText)
+                                Slider(value: $viewModel.compareContextOpacity, in: 0.1...0.85)
+                                    .frame(width: 64)
+                                Toggle("Align", isOn: $viewModel.compareAutoAlign)
+                                    .toggleStyle(.checkbox)
+                                    .font(.caption2)
+                            }
+                            if viewModel.compareDocumentMode == .plantUML && viewModel.compareCanToggleUnifiedPlantUML {
+                                Button(viewModel.comparePreferUnifiedPlantUML ? "Unified" : "SVG Overlay") {
+                                    viewModel.setComparePreferUnifiedPlantUML(!viewModel.comparePreferUnifiedPlantUML)
+                                }
+                                .controlSize(.small)
+                                .help("Toggle between Unified Diff Graph and Aligned SVG Overlay")
+                            }
+                        }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                if viewModel.isCompareComputing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
 
-            if viewModel.isCompareComputing {
-                ProgressView()
-                    .controlSize(.small)
+                Button("Exit") {
+                    viewModel.exitCompareMode()
+                }
+                .controlSize(.small)
             }
-
-            Button("Exit") {
-                viewModel.exitCompareMode()
-            }
-            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -2200,5 +2225,107 @@ struct PointingHandCursorModifier: ViewModifier {
 extension View {
     func pointingHandCursor() -> some View {
         modifier(PointingHandCursorModifier())
+    }
+}
+
+private enum NativeMenuAction {
+    case item(title: String, isEnabled: Bool = true, action: @MainActor () -> Void)
+    case divider
+}
+
+/// Renders an arbitrary SwiftUI pill/button label and opens a positioned AppKit `NSMenu` on click,
+/// avoiding `MenuStyle.borderlessButton`'s single-text `NSPopUpButton` cell truncation and chevron quirks.
+private struct NativePopupMenuButton<Label: View>: View {
+    let actions: [NativeMenuAction]
+    let accessibilityLabel: String
+    @ViewBuilder let label: () -> Label
+
+    @State private var anchorView: NSView?
+
+    var body: some View {
+        Button {
+            showMenu()
+        } label: {
+            label()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .background(
+            MenuAnchorViewRepresentable { view in
+                anchorView = view
+            }
+        )
+    }
+
+    @MainActor
+    private func showMenu() {
+        let menu = NSMenu(title: accessibilityLabel)
+        menu.autoenablesItems = false
+
+        var retainedTargets: [MenuActionTarget] = []
+        for entry in actions {
+            switch entry {
+            case .divider:
+                menu.addItem(.separator())
+            case .item(let title, let isEnabled, let handler):
+                let target = MenuActionTarget(handler: handler)
+                retainedTargets.append(target)
+                let item = NSMenuItem(
+                    title: title,
+                    action: #selector(MenuActionTarget.trigger(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = target
+                item.isEnabled = isEnabled
+                menu.addItem(item)
+            }
+        }
+
+        if let anchorView {
+            let origin = NSPoint(x: 0, y: anchorView.bounds.height + 4)
+            _ = withExtendedLifetime(retainedTargets) {
+                menu.popUp(positioning: nil, at: origin, in: anchorView)
+            }
+        } else if let window = NSApp.keyWindow {
+            let location = window.mouseLocationOutsideOfEventStream
+            _ = withExtendedLifetime(retainedTargets) {
+                menu.popUp(positioning: nil, at: location, in: window.contentView)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class MenuActionTarget: NSObject {
+    private let handler: @MainActor () -> Void
+
+    init(handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func trigger(_ sender: Any?) {
+        handler()
+    }
+}
+
+private final class FlippedMenuAnchorNSView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private struct MenuAnchorViewRepresentable: NSViewRepresentable {
+    let onResolve: (NSView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = FlippedMenuAnchorNSView(frame: .zero)
+        DispatchQueue.main.async {
+            onResolve(view)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            onResolve(nsView)
+        }
     }
 }

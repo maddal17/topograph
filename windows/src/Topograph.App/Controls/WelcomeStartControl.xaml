@@ -50,9 +50,16 @@
                             Style="{StaticResource FlatIconButtonStyle}"
                             FontSize="11.5"
                             Padding="8,2"
-                            Margin="0,0,8,0"
+                            Margin="0,0,6,0"
                             Content="Blank BPMN"
                             Click="OnBlankBpmnClick" />
+                    <Button x:Name="QuickBlankMarkdownButton"
+                            Style="{StaticResource FlatIconButtonStyle}"
+                            FontSize="11.5"
+                            Padding="8,2"
+                            Margin="0,0,8,0"
+                            Content="Blank Markdown"
+                            Click="OnBlankMarkdownClick" />
                     <Button Style="{StaticResource FlatIconButtonStyle}"
                             FontSize="11.5"
                             Foreground="{DynamicResource AccentBrush}"

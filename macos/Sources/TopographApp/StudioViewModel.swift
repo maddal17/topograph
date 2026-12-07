@@ -928,15 +928,25 @@ public final class StudioViewModel: ObservableObject {
         syncActiveBufferDirtyState()
         clearNavigationHistory()
         suggestedUntitledStem = template.kind.suggestedFileStem
-        loadFreshContent(template.code, url: nil, savedBaseline: template.code, dirty: false)
-        if !isTextVisible && !isDiagramVisible {
+        loadFreshContent(
+            template.code,
+            url: nil,
+            savedBaseline: template.code,
+            dirty: false,
+            preferredMode: template.kind.documentMode
+        )
+        if documentMode == .markdown && !isTextVisible {
+            isTextVisible = true
+            markdownSessionTextVisible = true
+        } else if !isTextVisible && !isDiagramVisible {
             if documentMode == .bpmn || documentMode == .whiteboard {
                 isDiagramVisible = true
             } else {
                 isTextVisible = true
             }
         }
-        showTransientStatus("New \(template.name) diagram")
+        let statusNoun = (documentMode == .markdown || documentMode == .whiteboard) ? "" : " diagram"
+        showTransientStatus("New \(template.name)\(statusNoun)")
     }
 
     public func createBlankDiagram() {
@@ -978,6 +988,19 @@ public final class StudioViewModel: ObservableObject {
         showTransientStatus("New blank whiteboard (.drawio)")
     }
 
+    public func createBlankMarkdownDocument() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        clearNavigationHistory()
+        let code = TemplateStore.blankMarkdownTemplateCode
+        suggestedUntitledStem = "document"
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false, preferredMode: .markdown)
+        if !isTextVisible && !isDiagramVisible {
+            isTextVisible = true
+        }
+        showTransientStatus("New blank Markdown document")
+    }
+
     public func loadTemplate(_ template: StarterTemplate) {
         let converted = DiagramTemplate(
             id: template.id,
@@ -1003,6 +1026,7 @@ public final class StudioViewModel: ObservableObject {
             switch documentMode {
             case .bpmn: return .bpmn
             case .whiteboard: return .whiteboard
+            case .markdown: return .markdown
             default: return .custom
             }
         }()
@@ -1862,9 +1886,11 @@ public final class StudioViewModel: ObservableObject {
         let chosenTemplate = template ?? templates.first ?? TemplateStore.factoryBuiltIns[0]
         let baseDir = targetDirectory ?? workspaceFolderURL ?? currentFileURL?.deletingLastPathComponent()
         let panel = NSSavePanel()
-        panel.title = "New \(chosenTemplate.name) File"
+        panel.title = template == nil ? "New File in Folder" : "New \(chosenTemplate.name) File"
         panel.canCreateDirectories = true
-        panel.allowedContentTypes = allowedSaveTypes(for: chosenTemplate.kind.documentMode)
+        panel.allowedContentTypes = template == nil
+            ? allowedCreatableFileTypes()
+            : allowedSaveTypes(for: chosenTemplate.kind.documentMode)
         panel.directoryURL = baseDir
         panel.nameFieldStringValue = uniqueDefaultFileName(
             stem: chosenTemplate.kind.suggestedFileStem,
@@ -1876,13 +1902,32 @@ public final class StudioViewModel: ObservableObject {
 
         syncActiveBufferDirtyState()
         let standardized = destURL.standardizedFileURL
+        let initialContent: String
+        if template == nil {
+            let ext = standardized.pathExtension.lowercased()
+            if WorkspaceScanner.markdownExtensions.contains(ext) {
+                initialContent = TemplateStore.blankMarkdownTemplateCode
+            } else if WorkspaceScanner.bpmnExtensions.contains(ext) {
+                initialContent = TemplateStore.blankBPMNTemplateCode
+            } else if WorkspaceScanner.whiteboardExtensions.contains(ext) {
+                initialContent = WhiteboardSupport.blankWhiteboardXML
+            } else {
+                initialContent = chosenTemplate.code
+            }
+        } else {
+            initialContent = chosenTemplate.code
+        }
+
         do {
-            try chosenTemplate.code.write(to: standardized, atomically: true, encoding: .utf8)
+            try initialContent.write(to: standardized, atomically: true, encoding: .utf8)
             NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
-            loadFreshContent(chosenTemplate.code, url: standardized, savedBaseline: chosenTemplate.code, dirty: false)
-            if chosenTemplate.kind.documentMode == .plantUML {
+            loadFreshContent(initialContent, url: standardized, savedBaseline: initialContent, dirty: false)
+            if documentMode == .plantUML {
                 isTextVisible = true
                 plantUMLSessionTextVisible = true
+            } else if documentMode == .markdown {
+                isTextVisible = true
+                markdownSessionTextVisible = true
             } else if !isTextVisible && !isDiagramVisible {
                 isDiagramVisible = true
             }
@@ -2118,7 +2163,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool, asPreview: Bool = false) {
+    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool, asPreview: Bool = false, preferredMode: DiagramDocumentMode? = nil) {
         if isCompareModeActive {
             exitCompareMode()
         }
@@ -2135,7 +2180,7 @@ public final class StudioViewModel: ObservableObject {
         }
 
         let previousMode = documentMode
-        let detectedMode = BPMNSupport.detectMode(for: url, content: code)
+        let detectedMode = (url == nil ? preferredMode : nil) ?? BPMNSupport.detectMode(for: url, content: code)
         applyPaneVisibility(from: previousMode, to: detectedMode)
         hasActiveDocument = true
         documentMode = detectedMode
@@ -3407,6 +3452,18 @@ public final class StudioViewModel: ObservableObject {
         ) + ["xml", "json", "yaml", "yml"]
         var types = exts.compactMap { UTType(filenameExtension: $0) }
         types.append(contentsOf: [.xml, .json, .plainText])
+        return types
+    }
+
+    private func allowedCreatableFileTypes() -> [UTType] {
+        let exts = Array(
+            WorkspaceScanner.plantUMLExtensions
+                .union(WorkspaceScanner.bpmnExtensions)
+                .union(WorkspaceScanner.whiteboardExtensions)
+                .union(WorkspaceScanner.markdownExtensions)
+        )
+        var types = exts.compactMap { UTType(filenameExtension: $0) }
+        types.append(contentsOf: [.plainText, .xml])
         return types
     }
 

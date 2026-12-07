@@ -100,7 +100,7 @@ struct WelcomeStartView: View {
 
                     WelcomeActionCard(
                         title: "New File in Folder…",
-                        subtitle: "Create a diagram inside the workspace",
+                        subtitle: "Create a diagram or Markdown file in the workspace",
                         shortcut: "⌥⌘N",
                         systemImage: "doc.badge.plus",
                         isPrimary: false,
@@ -222,6 +222,17 @@ struct WelcomeStartView: View {
                         viewModel.createBlankWhiteboardDiagram()
                     } label: {
                         Label("Whiteboard", systemImage: "square.on.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .padding(.trailing, 10)
+
+                    Button {
+                        viewModel.createBlankMarkdownDocument()
+                    } label: {
+                        Label("Markdown", systemImage: "doc.richtext")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(theme.secondaryText)
                     }

@@ -41,6 +41,11 @@ public class TopographCoreTests
             Assert.True(loaded.Count >= 12);
             Assert.Contains(loaded, t => t.Id == "er" && t.Name == "ER Diagram");
             Assert.Contains(loaded, t => t.Id == "bpmn-process" && t.Kind == DiagramKind.Bpmn);
+            Assert.Contains(loaded, t => t.Id == "markdown-doc"
+                && t.Kind == DiagramKind.Markdown
+                && t.Kind.FileExtension() == "md"
+                && t.Kind.DocumentMode() == DiagramDocumentMode.Markdown);
+            Assert.False(string.IsNullOrWhiteSpace(TemplateStore.BlankMarkdownTemplateCode));
 
             var custom = store.CreateCustomTemplate("Kafka Saga", DiagramKind.Sequence, "@startuml\nA -> B\n@enduml");
             var reloaded = store.LoadTemplates();
@@ -74,6 +79,7 @@ public class TopographCoreTests
             NodeSpacing = 45,
             Theme = "blueprint",
             Shadowing = false,
+            Handwritten = true,
             CanvasBackgroundColor = "#f8fafc",
             ElementBackgroundColor = "#eff6ff",
             FontName = "Segoe UI",
@@ -81,6 +87,7 @@ public class TopographCoreTests
             Autonumber = true,
             HideFootbox = true,
             SequenceMessageAlign = SequenceMessageAlignment.Center,
+            ParticipantPadding = 20,
             PackageStyle = PackageVisualStyle.Folder
         };
 
@@ -89,6 +96,10 @@ public class TopographCoreTests
         Assert.Contains("left to right direction", applied);
         Assert.Contains("skinparam linetype ortho", applied);
         Assert.Contains("!theme blueprint", applied);
+        Assert.Contains("!option handwritten true", applied);
+        Assert.DoesNotContain("skinparam handwritten", applied, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("participant {", applied);
+        Assert.DoesNotContain("ParticipantPadding", applied, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("BackgroundColor #F8FAFC", applied);
         Assert.Contains("autonumber", applied);
 
@@ -98,6 +109,7 @@ public class TopographCoreTests
         Assert.Equal(45, parsed.NodeSpacing);
         Assert.Equal("blueprint", parsed.Theme);
         Assert.False(parsed.Shadowing);
+        Assert.True(parsed.Handwritten);
         Assert.Equal("#F8FAFC", parsed.CanvasBackgroundColor);
         Assert.Equal("#EFF6FF", parsed.ElementBackgroundColor);
         Assert.Equal("Segoe UI", parsed.FontName);
@@ -105,21 +117,39 @@ public class TopographCoreTests
         Assert.True(parsed.Autonumber);
         Assert.True(parsed.HideFootbox);
         Assert.Equal(SequenceMessageAlignment.Center, parsed.SequenceMessageAlign);
+        Assert.Equal(20, parsed.ParticipantPadding);
         Assert.Equal(PackageVisualStyle.Folder, parsed.PackageStyle);
 
         var legacySource = """
         @startuml
         ' === PlantUML Studio Parameters ===
         skinparam linetype ortho
+        skinparam ParticipantPadding 20
+        skinparam handwritten true
         ' === End PlantUML Studio Parameters ===
         Alice -> Bob
         @enduml
         """;
         var legacyParsed = DiagramParamsSyncEngine.Parse(legacySource);
         Assert.Equal(LineRoutingType.Orthogonal, legacyParsed.LineType);
+        Assert.Equal(20, legacyParsed.ParticipantPadding);
+        Assert.True(legacyParsed.Handwritten);
         var migrated = DiagramParamsSyncEngine.Apply(legacyParsed, legacySource);
         Assert.DoesNotContain("PlantUML Studio Parameters", migrated);
+        Assert.DoesNotContain("skinparam ParticipantPadding", migrated, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("skinparam handwritten", migrated, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("participant {", migrated);
+        Assert.Contains("!option handwritten true", migrated);
         Assert.Contains(DiagramParamsSyncEngine.StartMarker, migrated);
+
+        var wbsSource = "@startwbs\n* Root\n** Child\n@endwbs\n";
+        var wbsParams = new DiagramParameters { MindmapNodePadding = 14, MindmapNodeMargin = 10 };
+        var appliedWbs = DiagramParamsSyncEngine.Apply(wbsParams, wbsSource);
+        Assert.Contains("wbsDiagram {", appliedWbs);
+        Assert.DoesNotContain("mindmapDiagram {", appliedWbs);
+        var reparsedWbs = DiagramParamsSyncEngine.Parse(appliedWbs);
+        Assert.Equal(14, reparsedWbs.MindmapNodePadding);
+        Assert.Equal(10, reparsedWbs.MindmapNodeMargin);
     }
 
     [Fact]

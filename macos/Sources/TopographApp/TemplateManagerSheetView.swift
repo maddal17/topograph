@@ -46,7 +46,7 @@ struct TemplateManagerSheetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Templates")
                     .font(.headline)
-                Text("Edit built-in samples or create custom PlantUML and BPMN 2.0 templates.")
+                Text("Edit built-in samples or create custom PlantUML, BPMN 2.0, Whiteboard, and Markdown templates.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

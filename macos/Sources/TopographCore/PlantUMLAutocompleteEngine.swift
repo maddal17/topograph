@@ -46,7 +46,6 @@ public enum PlantUMLAutocompleteEngine {
         ("ArrowColor", "Connector arrow stroke color"),
         ("ArrowThickness", "Connector stroke width"),
         ("monochrome", "Monochrome grayscale rendering (true | false)"),
-        ("handwritten", "Sketchy hand-drawn lines (true | false)"),
         ("PackageStyle", "Package shape (rectangle | folder | frame | cloud | database)"),
         ("dpi", "Rasterization DPI (e.g. 192, 288)"),
         ("maxMessageSize", "Wrap sequence labels after N pixels"),
@@ -79,6 +78,8 @@ public enum PlantUMLAutocompleteEngine {
 
     private static let preprocessorDirectives: [(String, String)] = [
         ("!theme ", "Apply a built-in PlantUML theme"),
+        ("!option handwritten true", "Enable sketchy hand-drawn rendering"),
+        ("!option handwritten false", "Disable sketchy hand-drawn rendering"),
         ("!pragma layout smetana", "Use built-in Java layout engine"),
         ("!include ", "Include external .puml / .iuml file"),
         ("!define ", "Define preprocessor constant or macro")
@@ -300,7 +301,7 @@ public enum PlantUMLAutocompleteEngine {
                 CompletionItem(label: "polyline", insertText: "polyline", category: .keyword, detail: "Straight polyline edges")
             ]
         }
-        if lower == "shadowing" || lower == "monochrome" || lower == "handwritten" {
+        if lower == "shadowing" || lower == "monochrome" {
             return [
                 CompletionItem(label: "true", insertText: "true", category: .keyword, detail: "Enable \(name)"),
                 CompletionItem(label: "false", insertText: "false", category: .keyword, detail: "Disable \(name)")

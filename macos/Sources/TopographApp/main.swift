@@ -144,6 +144,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuNewBlankDiagram(_ sender: Any?) { viewModel.createBlankDiagram() }
     @objc private func menuNewBlankBPMNDiagram(_ sender: Any?) { viewModel.createBlankBPMNDiagram() }
     @objc private func menuNewBlankWhiteboard(_ sender: Any?) { viewModel.createBlankWhiteboardDiagram() }
+    @objc private func menuNewBlankMarkdown(_ sender: Any?) { viewModel.createBlankMarkdownDocument() }
     @objc private func menuNewDiagramInFolder(_ sender: Any?) { viewModel.createNewDiagramInFolder() }
     @objc private func menuManageTemplates(_ sender: Any?) { viewModel.openTemplateManager() }
     @objc private func menuCreateFromTemplate(_ sender: NSMenuItem) {
@@ -309,7 +310,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(withTitle: "New Blank Diagram", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank BPMN 2.0 Diagram", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
-        let newInFolder = fileMenu.addItem(withTitle: "New Diagram in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "New Blank Markdown (.md)", action: #selector(menuNewBlankMarkdown(_:)), keyEquivalent: "")
+        let newInFolder = fileMenu.addItem(withTitle: "New File in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
         newInFolder.keyEquivalentModifierMask = [.command, .option]
         let manageTemplates = fileMenu.addItem(withTitle: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "t")
         manageTemplates.keyEquivalentModifierMask = [.command, .shift]

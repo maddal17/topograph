@@ -74,7 +74,7 @@ public partial class WelcomeStartControl : UserControl
                 () => _vm.OpenQuickOpen()));
             ActionsGrid.Children.Add(MakeActionCard(
                 "New File in Folder\u2026",
-                "Create a diagram inside the workspace",
+                "Create a diagram or Markdown file in the workspace",
                 "Ctrl+Alt+N",
                 isPrimary: false,
                 () => _vm.CreateNewDiagramInFolder()));
@@ -242,5 +242,6 @@ public partial class WelcomeStartControl : UserControl
 
     private void OnBlankPlantUmlClick(object sender, RoutedEventArgs e) => _vm?.CreateBlankDiagram();
     private void OnBlankBpmnClick(object sender, RoutedEventArgs e) => _vm?.CreateBlankBpmnDiagram();
+    private void OnBlankMarkdownClick(object sender, RoutedEventArgs e) => _vm?.CreateBlankMarkdownDocument();
     private void OnManageTemplatesClick(object sender, RoutedEventArgs e) => _vm?.OpenTemplateManager();
 }

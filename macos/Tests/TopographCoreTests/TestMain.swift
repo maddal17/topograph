@@ -77,6 +77,14 @@ struct TestRunner {
         print("Running testTemplateStore...")
         let builtIns = TemplateStore.factoryBuiltIns
         try assertTrue(builtIns.contains(where: { $0.id == "er" && $0.name == "ER Diagram" }), "Factory templates must include ER Diagram")
+        let mdTpl = builtIns.first(where: { $0.id == "markdown-doc" })
+        try assertTrue(mdTpl != nil, "Factory templates must include markdown-doc")
+        if let mdTpl {
+            try assertEqual(mdTpl.kind, .markdown, "Markdown built-in must use markdown kind")
+            try assertEqual(mdTpl.kind.fileExtension, "md", "Markdown template must save as .md")
+            try assertEqual(mdTpl.kind.documentMode, .markdown, "Markdown template must open in markdown mode")
+        }
+        try assertTrue(!TemplateStore.blankMarkdownTemplateCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Blank Markdown starter must not be empty")
         for tpl in builtIns {
             try assertTrue(!tpl.name.contains("—"), "Built-in template name should be concise diagram type only, got: \(tpl.name)")
             try assertTrue(!tpl.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Built-in template \(tpl.name) must include sample code")
@@ -173,6 +181,10 @@ struct TestRunner {
         try assertTrue(applied.contains("scale 1200 width"), "Width directive missing")
         try assertTrue(applied.contains("left to right direction"), "Direction directive missing")
         try assertTrue(applied.contains("!theme cerulean"), "Theme directive missing")
+        try assertTrue(applied.contains("!option handwritten true"), "handwritten !option directive missing")
+        try assertTrue(!applied.lowercased().contains("skinparam handwritten"), "Deprecated skinparam handwritten must not be emitted")
+        try assertTrue(applied.contains("participant {"), "Style participant block missing")
+        try assertTrue(!applied.lowercased().contains("participantpadding"), "Ignored skinparam ParticipantPadding must not be emitted")
         try assertTrue(applied.contains("autonumber"), "autonumber directive missing")
         try assertTrue(applied.contains("hide circle"), "hide circle directive missing")
         try assertTrue(applied.contains("skinparam packageStyle folder"), "packageStyle skinparam missing")
@@ -180,6 +192,35 @@ struct TestRunner {
 
         let reparsed = DiagramParamsSyncEngine.parse(from: applied)
         try assertEqual(reparsed, params, "Reparsed parameters must match applied parameters exactly")
+
+        // Legacy skinparam migration -> modern !option / <style>
+        let legacyParamsCode = """
+        @startuml
+        skinparam ParticipantPadding 20
+        skinparam handwritten true
+        Alice -> Bob : Hi
+        @enduml
+        """
+        let legacyParsed = DiagramParamsSyncEngine.parse(from: legacyParamsCode)
+        try assertEqual(legacyParsed.participantPadding, 20, "Legacy skinparam ParticipantPadding should still parse")
+        try assertEqual(legacyParsed.handwritten, true, "Legacy skinparam handwritten should still parse")
+        let migratedLegacy = DiagramParamsSyncEngine.apply(legacyParsed, to: legacyParamsCode)
+        try assertTrue(migratedLegacy.contains("participant {"), "Migrated code must use <style> participant")
+        try assertTrue(migratedLegacy.contains("!option handwritten true"), "Migrated code must use !option handwritten")
+        try assertTrue(!migratedLegacy.lowercased().contains("skinparam participantpadding"), "Migrated code must strip skinparam ParticipantPadding")
+        try assertTrue(!migratedLegacy.lowercased().contains("skinparam handwritten"), "Migrated code must strip skinparam handwritten")
+
+        // WBS diagram node padding/margin must emit wbsDiagram { node { ... } }
+        let wbsBase = "@startwbs\n* Root\n** Child\n@endwbs\n"
+        var wbsParams = DiagramParameters()
+        wbsParams.mindmapNodePadding = 14
+        wbsParams.mindmapNodeMargin = 10
+        let appliedWbs = DiagramParamsSyncEngine.apply(wbsParams, to: wbsBase)
+        try assertTrue(appliedWbs.contains("wbsDiagram {"), "WBS diagram must emit wbsDiagram style block")
+        try assertTrue(!appliedWbs.contains("mindmapDiagram {"), "WBS diagram must not emit mindmapDiagram style block")
+        let reparsedWbs = DiagramParamsSyncEngine.parse(from: appliedWbs)
+        try assertEqual(reparsedWbs.mindmapNodePadding, 14, "WBS node padding must round-trip")
+        try assertEqual(reparsedWbs.mindmapNodeMargin, 10, "WBS node margin must round-trip")
 
         // ER Diagram built-in standalone parsing + unsetting
         let erCode = TemplateStore.factoryBuiltIns.first(where: { $0.id == "er" })!.code
@@ -605,15 +646,20 @@ struct TestRunner {
             }
         }
 
-        // Verify diagram-specific parameters render cleanly on Sequence and MindMap diagrams
+        // Verify diagram-specific parameters render cleanly without PlantUML deprecation/ignored warnings
         var seqParams = DiagramParameters()
         seqParams.autonumber = true
         seqParams.hideFootbox = true
         seqParams.sequenceMessageAlign = .center
         seqParams.lifelineStrategy = .nosolid
+        seqParams.boxPadding = 12
+        seqParams.participantPadding = 24
+        seqParams.handwritten = true
         let styledSeq = DiagramParamsSyncEngine.apply(seqParams, to: seq)
         let styledSeqRes = try await service.renderSVG(source: styledSeq)
         try assertTrue(styledSeqRes.syntaxError == nil, "Sequence with diagram-specific params had syntax error: \(String(describing: styledSeqRes.syntaxError))")
+        try assertTrue(!styledSeqRes.svgString.lowercased().contains("is ignored"), "Sequence SVG must not emit 'is ignored' warning banner")
+        try assertTrue(!styledSeqRes.svgString.lowercased().contains("is deprecated"), "Sequence SVG must not emit 'is deprecated' warning banner")
 
         let mmCode = TemplateStore.factoryBuiltIns.first(where: { $0.id == "mindmap" })!.code
         var mmParams = DiagramParameters()
@@ -623,6 +669,15 @@ struct TestRunner {
         let styledMM = DiagramParamsSyncEngine.apply(mmParams, to: mmCode)
         let styledMMRes = try await service.renderSVG(source: styledMM)
         try assertTrue(styledMMRes.syntaxError == nil, "MindMap with params had syntax error: \(String(describing: styledMMRes.syntaxError))")
+
+        let wbsCode = TemplateStore.factoryBuiltIns.first(where: { $0.id == "wbs" })!.code
+        var wbsRenderParams = DiagramParameters()
+        wbsRenderParams.mindmapNodePadding = 14
+        wbsRenderParams.mindmapNodeMargin = 10
+        let styledWbs = DiagramParamsSyncEngine.apply(wbsRenderParams, to: wbsCode)
+        let styledWbsRes = try await service.renderSVG(source: styledWbs)
+        try assertTrue(styledWbsRes.syntaxError == nil, "WBS with params had syntax error: \(String(describing: styledWbsRes.syntaxError))")
+        try assertTrue(!styledWbsRes.svgString.lowercased().contains("is ignored"), "WBS SVG must not emit warning banner")
 
         // Syntax error detection with leading comment offset check
         let broken = """
