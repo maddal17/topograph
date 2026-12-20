@@ -559,6 +559,28 @@ public enum TopographCLI {
                     print("Valid Whiteboard mxGraph XML document")
                 }
                 return 0
+            case .sqlDDL:
+                await service.shutdown()
+                if let err = SQLDDLValidator.validate(loaded.source) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                let summary = SQLDDLValidator.quickSummary(loaded.source, url: loaded.documentURL)
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "valid": true,
+                        "mode": "sqlddl",
+                        "syntax": summary.syntax.rawValue,
+                        "tableCount": summary.tableCount,
+                        "relationCount": summary.relationCount,
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ])
+                } else {
+                    print("Valid \(summary.syntax.displayName) schema (\(summary.tableCount) tables, \(summary.relationCount) relations)")
+                }
+                return 0
             case .swagger:
                 await service.shutdown()
                 if let err = SwaggerValidator.validate(loaded.source) {
@@ -842,7 +864,7 @@ public enum TopographCLI {
 
     USAGE:
       topograph render [<file.puml> | -i <path|-> | --code <text>] [options]
-      topograph validate [<file.puml|file.bpmn> | -i <path|-> | --code <text>] [--base-dir <dir>] [--json]
+      topograph validate [<file.puml|file.bpmn|file.sql|file.dbml> | -i <path|-> | --code <text>] [--base-dir <dir>] [--json]
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]
       topograph --version | --help

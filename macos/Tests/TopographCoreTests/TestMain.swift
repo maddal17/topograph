@@ -44,6 +44,7 @@ struct TestRunner {
             try testGitService()
             try testMarkdownAndSwaggerSupport()
             try testFileTypeFiltersWhiteboardAndFileCommits()
+            try await testSQLDDLAndDBMLSupport()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1434,5 +1435,86 @@ struct TestRunner {
         try assertEqual(commitsByFile[boardKey]?.subject, "Add whiteboard sketch", "sketch.drawio must map to its last commit subject")
 
         print("  PASS testFileTypeFiltersWhiteboardAndFileCommits")
+    }
+
+    static func testSQLDDLAndDBMLSupport() async throws {
+        print("Running testSQLDDLAndDBMLSupport...")
+
+        // 1. Classification & mode detection
+        let sqlURL = URL(fileURLWithPath: "/tmp/schema.sql")
+        let ddlURL = URL(fileURLWithPath: "/tmp/schema.ddl")
+        let dbmlURL = URL(fileURLWithPath: "/tmp/schema.dbml")
+        try assertEqual(WorkspaceScanner.classifyFile(url: sqlURL, isDirectory: false), .sqlDDL, ".sql must classify as .sqlDDL")
+        try assertEqual(WorkspaceScanner.classifyFile(url: ddlURL, isDirectory: false), .sqlDDL, ".ddl must classify as .sqlDDL")
+        try assertEqual(WorkspaceScanner.classifyFile(url: dbmlURL, isDirectory: false), .sqlDDL, ".dbml must classify as .sqlDDL")
+        try assertEqual(BPMNSupport.detectMode(for: sqlURL, content: ""), .sqlDDL, ".sql must open in .sqlDDL mode")
+        try assertEqual(BPMNSupport.detectMode(for: dbmlURL, content: ""), .sqlDDL, ".dbml must open in .sqlDDL mode")
+        try assertEqual(BPMNSupport.detectMode(for: nil, content: SQLDDLSupport.starterEcommerceSQLDDL), .sqlDDL, "CREATE TABLE content must detect .sqlDDL mode")
+        try assertEqual(BPMNSupport.detectMode(for: nil, content: SQLDDLSupport.starterEcommerceDBML), .sqlDDL, "DBML Table content must detect .sqlDDL mode")
+
+        // 2. Syntax & dialect detection
+        try assertEqual(SQLDDLSupport.detectSyntax(for: sqlURL, content: SQLDDLSupport.starterEcommerceSQLDDL), .sql, "SQL content must detect .sql syntax")
+        try assertEqual(SQLDDLSupport.detectSyntax(for: dbmlURL, content: SQLDDLSupport.starterEcommerceDBML), .dbml, "DBML content must detect .dbml syntax")
+        try assertEqual(SQLDDLSupport.detectDialect(from: SQLDDLSupport.starterEcommerceSQLDDL), .postgresql, "Starter SQL must detect PostgreSQL")
+        try assertEqual(SQLDDLSupport.detectDialect(from: "CREATE TABLE [dbo].[users] (id UNIQUEIDENTIFIER PRIMARY KEY, name NVARCHAR(100));"), .sqlServer, "TSQL must detect SQL Server")
+        try assertEqual(SQLDDLSupport.detectDialect(from: "CREATE TABLE users (id NUMBER(19) PRIMARY KEY, name VARCHAR2(100));"), .oracle, "Oracle DDL must detect Oracle")
+        try assertEqual(SQLDDLSupport.detectDialect(from: "CREATE TABLE `users` (id BIGINT AUTO_INCREMENT PRIMARY KEY);"), .mysql, "MySQL DDL must detect MySQL")
+
+        // 3. Validator & summary
+        try assertTrue(SQLDDLValidator.validate(SQLDDLSupport.starterEcommerceSQLDDL) == nil, "Starter SQL DDL must validate cleanly")
+        try assertTrue(SQLDDLValidator.validate(SQLDDLSupport.starterEcommerceDBML) == nil, "Starter DBML must validate cleanly")
+        let unclosedParen = SQLDDLValidator.validate("CREATE TABLE broken (\n  id uuid PRIMARY KEY\n")
+        try assertEqual(unclosedParen?.line, 1, "Unclosed paren must report opening line 1")
+        let unclosedStr = SQLDDLValidator.validate("CREATE TABLE t (\n  s varchar(10) DEFAULT 'oops\n);")
+        try assertEqual(unclosedStr?.line, 2, "Unclosed string literal must report line 2")
+
+        let sqlSummary = SQLDDLValidator.quickSummary(SQLDDLSupport.starterEcommerceSQLDDL, url: sqlURL)
+        try assertEqual(sqlSummary.syntax, .sql, "Quick summary syntax should be .sql")
+        try assertEqual(sqlSummary.tableCount, 4, "Starter SQL DDL should report 4 tables")
+        try assertEqual(sqlSummary.relationCount, 3, "Starter SQL DDL should report 3 foreign keys")
+
+        let dbmlSummary = SQLDDLValidator.quickSummary(SQLDDLSupport.starterEcommerceDBML, url: dbmlURL)
+        try assertEqual(dbmlSummary.syntax, .dbml, "Quick summary syntax should be .dbml")
+        try assertEqual(dbmlSummary.tableCount, 4, "Starter DBML should report 4 tables")
+
+        // 4. Syntax highlighting & context-aware autocomplete
+        let tokens = SQLDDLSyntaxHighlighter.tokenize(SQLDDLSupport.starterEcommerceSQLDDL + "\n-- @topograph-layout {\"dialect\":\"postgresql\"}\n")
+        try assertTrue(tokens.contains(where: { $0.kind == .directive }), "SQL highlighter must emit directives")
+        try assertTrue(tokens.contains(where: { $0.kind == .typeKeyword }), "SQL highlighter must emit SQL types")
+        try assertTrue(tokens.contains(where: { $0.kind == .preprocessor }), "SQL highlighter must emit @topograph-layout pragma")
+
+        let refText = "CREATE TABLE users (id uuid PRIMARY KEY);\nCREATE TABLE orders (user_id uuid REFERENCES us"
+        let ac = SQLDDLAutocompleteEngine.complete(in: refText, cursorUTF16Offset: (refText as NSString).length, forceTrigger: true)
+        try assertTrue(ac.items.contains(where: { $0.insertText.contains("users (id)") }), "SQL autocomplete after REFERENCES must suggest declared users (id)")
+
+        // 5. Built-in templates & CLI validation
+        let builtIns = TemplateStore.factoryBuiltIns
+        try assertTrue(builtIns.contains(where: { $0.id == "sql-ddl-ecommerce" && $0.kind == .sqlDDL }), "Built-in templates must include SQL DDL Schema")
+        try assertTrue(builtIns.contains(where: { $0.id == "dbml-schema" && $0.kind == .dbml }), "Built-in templates must include DBML Schema")
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TopographSQLTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let tempSQL = tempRoot.appendingPathComponent("commerce.sql")
+        let tempDBML = tempRoot.appendingPathComponent("commerce.dbml")
+        try SQLDDLSupport.starterEcommerceSQLDDL.write(to: tempSQL, atomically: true, encoding: .utf8)
+        try SQLDDLSupport.starterEcommerceDBML.write(to: tempDBML, atomically: true, encoding: .utf8)
+
+        let cliSQLCode = await TopographCLI.run(arguments: ["topograph", "validate", tempSQL.path, "--json"])
+        try assertEqual(cliSQLCode, 0, "CLI validate must succeed on valid .sql schema")
+        let cliDBMLCode = await TopographCLI.run(arguments: ["topograph", "validate", tempDBML.path, "--json"])
+        try assertEqual(cliDBMLCode, 0, "CLI validate must succeed on valid .dbml schema")
+
+        let scan = WorkspaceScanner.scan(rootURL: tempRoot)
+        let onlySQL = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: WorkspaceScanner.allDirectoryPaths(in: scan.rootNode),
+            searchQuery: "",
+            fileTypeFilter: .sqlDDL
+        )
+        try assertEqual(onlySQL.count, 2, "Workspace .sqlDDL filter must show both .sql and .dbml files")
+
+        print("  PASS testSQLDDLAndDBMLSupport")
     }
 }

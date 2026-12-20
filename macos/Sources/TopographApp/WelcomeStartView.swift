@@ -67,7 +67,7 @@ struct WelcomeStartView: View {
                     .foregroundStyle(theme.secondaryText)
                     .padding(.top, 2)
             } else {
-                Text("Open a workspace folder to browse PlantUML, BPMN, Whiteboard, Markdown, and Swagger files, or start with a template.")
+                Text("Open a workspace folder to browse PlantUML, BPMN, Whiteboard, SQL DDL / DBML, Markdown, and Swagger files, or start with a template.")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryText)
             }
@@ -150,7 +150,7 @@ struct WelcomeStartView: View {
 
                     WelcomeActionCard(
                         title: "Open File…",
-                        subtitle: "Open a .puml, .bpmn, .md, or swagger.json",
+                        subtitle: "Open a .puml, .bpmn, .sql, .dbml, .md, or swagger.json",
                         shortcut: "⌘O",
                         systemImage: "doc",
                         isPrimary: false,
@@ -179,6 +179,17 @@ struct WelcomeStartView: View {
                         theme: theme
                     ) {
                         viewModel.createBlankWhiteboardDiagram()
+                    }
+
+                    WelcomeActionCard(
+                        title: "New SQL DDL / DBML Schema",
+                        subtitle: "Visual ER builder with Quick Compose & dialects",
+                        shortcut: nil,
+                        systemImage: "cylinder.split.1x2",
+                        isPrimary: false,
+                        theme: theme
+                    ) {
+                        viewModel.createBlankSQLDDLDiagram()
                     }
                 }
             }
@@ -222,6 +233,17 @@ struct WelcomeStartView: View {
                         viewModel.createBlankWhiteboardDiagram()
                     } label: {
                         Label("Whiteboard", systemImage: "square.on.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .padding(.trailing, 10)
+
+                    Button {
+                        viewModel.createBlankSQLDDLDiagram()
+                    } label: {
+                        Label("SQL DDL", systemImage: "cylinder.split.1x2")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(theme.secondaryText)
                     }

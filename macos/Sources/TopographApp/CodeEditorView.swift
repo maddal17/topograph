@@ -238,7 +238,7 @@ struct CodeEditorView: NSViewRepresentable {
         }
 
         private func refreshAutocomplete(forceTrigger: Bool) {
-            guard parent.documentMode == .plantUML else {
+            guard parent.documentMode == .plantUML || parent.documentMode == .sqlDDL else {
                 autocompletePanel.hide()
                 return
             }
@@ -252,11 +252,20 @@ struct CodeEditorView: NSViewRepresentable {
                 return
             }
 
-            let result = PlantUMLAutocompleteEngine.complete(
-                in: textView.string,
-                cursorUTF16Offset: caret.location,
-                forceTrigger: forceTrigger
-            )
+            let result: (replacementRange: NSRange, items: [CompletionItem])
+            if parent.documentMode == .sqlDDL {
+                result = SQLDDLAutocompleteEngine.complete(
+                    in: textView.string,
+                    cursorUTF16Offset: caret.location,
+                    forceTrigger: forceTrigger
+                )
+            } else {
+                result = PlantUMLAutocompleteEngine.complete(
+                    in: textView.string,
+                    cursorUTF16Offset: caret.location,
+                    forceTrigger: forceTrigger
+                )
+            }
             guard !result.items.isEmpty else {
                 autocompletePanel.hide()
                 return
@@ -355,6 +364,8 @@ struct CodeEditorView: NSViewRepresentable {
                 switch parent.documentMode {
                 case .bpmn, .whiteboard:
                     tokens = XMLSyntaxHighlighter.tokenize(text)
+                case .sqlDDL:
+                    tokens = SQLDDLSyntaxHighlighter.tokenize(text)
                 case .plantUML:
                     tokens = PlantUMLSyntaxHighlighter.tokenize(text)
                 case .markdown:

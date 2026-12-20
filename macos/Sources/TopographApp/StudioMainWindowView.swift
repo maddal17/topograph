@@ -396,6 +396,18 @@ struct StudioMainWindowView: View {
                     }
 
                     Button {
+                        viewModel.createBlankSQLDDLDiagram()
+                    } label: {
+                        Label("Blank SQL DDL (.sql)", systemImage: "cylinder.split.1x2")
+                    }
+
+                    Button {
+                        viewModel.createBlankDBMLDiagram()
+                    } label: {
+                        Label("Blank DBML (.dbml)", systemImage: "tablecells.badge.ellipsis")
+                    }
+
+                    Button {
                         viewModel.createBlankMarkdownDocument()
                     } label: {
                         Label("Blank Markdown (.md)", systemImage: "doc.richtext")
@@ -889,6 +901,10 @@ struct StudioMainWindowView: View {
                         telemetryDivider
                     } else if viewModel.documentMode == .whiteboard && viewModel.whiteboardElementCount > 0 {
                         Text("ITEMS:\(viewModel.whiteboardElementCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
+                    } else if viewModel.documentMode == .sqlDDL {
+                        Text("TABLES:\(viewModel.sqlDDLTableCount) • RELS:\(viewModel.sqlDDLRelationCount)")
                             .foregroundStyle(theme.secondaryText)
                         telemetryDivider
                     } else if viewModel.documentMode == .swagger && viewModel.swaggerEndpointCount > 0 {
@@ -1737,6 +1753,63 @@ struct StudioMainWindowView: View {
                 onImportError: { err in
                     viewModel.handleWhiteboardImportError(err)
                 },
+                onSelectionChanged: { state in
+                    viewModel.handleWhiteboardSelectionChanged(state)
+                },
+                onZoomChangedFromViewport: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                }
+            )
+
+        case .sqlDDL:
+            SQLDDLPreviewWebView(
+                ddlSource: viewModel.sqlDDLCanvasSource,
+                importRevision: viewModel.sqlDDLImportRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                syntaxHint: viewModel.sqlDDLSyntax,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                zoomFitNonce: viewModel.zoomFitNonce,
+                reloadNonce: viewModel.previewReloadNonce,
+                onAttachBridge: { bridge in
+                    viewModel.attachSQLDDLBridge(bridge)
+                },
+                onCodeChangedFromCanvas: { code, syntax, dialect, size, tables, rels in
+                    viewModel.updateCodeFromSQLDDLCanvas(
+                        code,
+                        syntax: syntax,
+                        dialect: dialect,
+                        diagramSize: size,
+                        tableCount: tables,
+                        relationCount: rels
+                    )
+                },
+                onRendered: { size, durationMs, zoomPct, tables, rels, syntax, dialect in
+                    viewModel.handleSQLDDLRendered(
+                        size: size,
+                        durationMs: durationMs,
+                        zoomPercent: zoomPct,
+                        tableCount: tables,
+                        relationCount: rels,
+                        syntax: syntax,
+                        dialect: dialect
+                    )
+                },
+                onImportError: { err in
+                    viewModel.handleSQLDDLImportError(err)
+                },
+                onSelectionChanged: { state in
+                    viewModel.handleSQLDDLSelectionChanged(state)
+                },
+                onNavigateToLine: { line, label in
+                    viewModel.navigateToSourceLine(line, label: label)
+                },
+                onOpenPlantUMLER: { pumlCode in
+                    viewModel.openGeneratedPlantUMLER(pumlCode)
+                },
                 onZoomChangedFromViewport: { newZoom in
                     viewModel.zoomPercent = newZoom
                 },
@@ -1807,6 +1880,10 @@ struct StudioMainWindowView: View {
         case .plantUML: return "MODE:PLANTUML"
         case .bpmn: return "MODE:BPMN-2.0"
         case .whiteboard: return "MODE:DRAW.IO"
+        case .sqlDDL:
+            return viewModel.sqlDDLSyntax == .dbml
+                ? "MODE:DBML"
+                : "MODE:SQL(\(viewModel.sqlDDLDialect.shortLabel.uppercased()))"
         case .markdown: return "MODE:MARKDOWN"
         case .swagger: return "MODE:SWAGGER"
         }
@@ -1834,6 +1911,7 @@ struct StudioMainWindowView: View {
             let supported = WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
                 .union(WorkspaceScanner.whiteboardExtensions)
+                .union(WorkspaceScanner.sqlDDLExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
                 .union(["xml", "txt", "json", "yaml", "yml"])
             guard supported.contains(ext) else { return }
@@ -1851,6 +1929,7 @@ private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
     switch mode {
     case .bpmn: return "rectangle.connected.to.line.below"
     case .whiteboard: return "square.on.circle"
+    case .sqlDDL: return "cylinder.split.1x2"
     case .markdown: return "doc.richtext"
     case .swagger: return "curlybraces.square"
     case .plantUML: return "doc.plaintext"
@@ -1861,6 +1940,7 @@ private func documentModeIconColor(_ mode: DiagramDocumentMode, theme: StudioThe
     switch mode {
     case .bpmn: return theme.isDark ? theme.accentAmber : .teal
     case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+    case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
     case .markdown: return theme.isDark ? Color.indigo : Color.purple
     case .swagger: return theme.isDark ? Color.mint : Color.green
     case .plantUML: return theme.accent

@@ -123,6 +123,15 @@ public final class StudioViewModel: ObservableObject {
     @Published public private(set) var whiteboardCanvasXML: String = ""
     @Published public private(set) var whiteboardImportRevision: UInt64 = 0
     @Published public var whiteboardElementCount: Int = 0
+    @Published public var whiteboardInspectorState = WhiteboardInspectorState()
+
+    @Published public private(set) var sqlDDLCanvasSource: String = ""
+    @Published public private(set) var sqlDDLImportRevision: UInt64 = 0
+    @Published public var sqlDDLSyntax: SQLSchemaSyntax = .sql
+    @Published public var sqlDDLDialect: SQLDialect = .postgresql
+    @Published public var sqlDDLTableCount: Int = 0
+    @Published public var sqlDDLRelationCount: Int = 0
+    @Published public var sqlDDLInspectorState = SQLDDLInspectorState()
 
     @Published public var lastValidSVG: String = ""
     @Published public private(set) var lastValidSourceLineOffset: Int = 0
@@ -294,6 +303,8 @@ public final class StudioViewModel: ObservableObject {
         var whiteboardTextVisible: Bool?
         var whiteboardInspectorVisible: Bool?
         var whiteboardSnapToGrid: Bool?
+        var sqlDDLTextVisible: Bool?
+        var sqlDDLInspectorVisible: Bool?
     }
 
     private static let lastWorkspaceFolderDefaultsKey = "Topograph.lastOpenedWorkspaceFolderPath"
@@ -312,10 +323,13 @@ public final class StudioViewModel: ObservableObject {
     private var isSyncingFromInspector = false
     private var isSyncingFromBPMNCanvas = false
     private var isSyncingFromWhiteboardCanvas = false
+    private var isSyncingFromSQLDDLCanvas = false
     private var bpmnSessionTextVisible: Bool = false
     private var bpmnSessionInspectorVisible: Bool = false
     private var whiteboardSessionTextVisible: Bool = false
-    private var whiteboardSessionInspectorVisible: Bool = false
+    private var whiteboardSessionInspectorVisible: Bool = true
+    private var sqlDDLSessionTextVisible: Bool = true
+    private var sqlDDLSessionInspectorVisible: Bool = true
     private var plantUMLSessionTextVisible: Bool = true
     private var plantUMLSessionInspectorVisible: Bool = false
     private var markdownSessionTextVisible: Bool = true
@@ -329,10 +343,12 @@ public final class StudioViewModel: ObservableObject {
     private var renderTask: Task<Void, Never>?
     private var bpmnImportTask: Task<Void, Never>?
     private var whiteboardImportTask: Task<Void, Never>?
+    private var sqlDDLImportTask: Task<Void, Never>?
     private var webPreviewTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
     private weak var bpmnBridge: BPMNCanvasBridge?
     private weak var whiteboardBridge: WhiteboardCanvasBridge?
+    private weak var sqlDDLBridge: SQLDDLCanvasBridge?
     private var statusClearTask: Task<Void, Never>?
     private var workspaceScanTask: Task<Void, Never>?
     private var folderWatchSource: DispatchSourceFileSystemObject?
@@ -445,6 +461,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: return "Untitled.bpmn"
         case .whiteboard: return "Untitled.drawio"
+        case .sqlDDL: return sqlDDLSyntax == .dbml ? "Untitled.dbml" : "Untitled.sql"
         case .markdown: return "Untitled.md"
         case .swagger: return "swagger.json"
         case .plantUML: return "Untitled.puml"
@@ -579,7 +596,7 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func updateCodeFromEditor(_ newCode: String) {
-        guard !isSyncingFromInspector && !isSyncingFromBPMNCanvas && !isSyncingFromWhiteboardCanvas else { return }
+        guard !isSyncingFromInspector && !isSyncingFromBPMNCanvas && !isSyncingFromWhiteboardCanvas && !isSyncingFromSQLDDLCanvas else { return }
         guard newCode != sourceCode else { return }
 
         isSyncingFromEditor = true
@@ -596,6 +613,8 @@ public final class StudioViewModel: ObservableObject {
             scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
         case .whiteboard:
             scheduleWhiteboardImportFromEditor(debounceNs: 220_000_000)
+        case .sqlDDL:
+            scheduleSQLDDLImportFromEditor(debounceNs: 220_000_000)
         case .plantUML:
             scheduleRender(debounceNs: 120_000_000)
         case .markdown:
@@ -734,6 +753,29 @@ public final class StudioViewModel: ObservableObject {
         syntaxError = error
     }
 
+    public func handleWhiteboardSelectionChanged(_ state: WhiteboardInspectorState) {
+        guard documentMode == .whiteboard else { return }
+        whiteboardInspectorState = state
+        if whiteboardSnapToGrid != state.canvas.snapToGrid {
+            whiteboardSnapToGrid = state.canvas.snapToGrid
+        }
+    }
+
+    public func applyWhiteboardStyle(_ patch: [String: Any]) {
+        guard documentMode == .whiteboard else { return }
+        whiteboardBridge?.applyStylePatch(patch)
+    }
+
+    public func applyWhiteboardGeometry(_ patch: [String: Any]) {
+        guard documentMode == .whiteboard else { return }
+        whiteboardBridge?.applyGeometryPatch(patch)
+    }
+
+    public func runWhiteboardAction(_ action: String, value: Any? = nil) {
+        guard documentMode == .whiteboard else { return }
+        whiteboardBridge?.runAction(action, value: value)
+    }
+
     private func scheduleWhiteboardImportFromEditor(debounceNs: UInt64 = 220_000_000) {
         let codeSnapshot = sourceCode
         whiteboardImportTask?.cancel()
@@ -753,6 +795,151 @@ public final class StudioViewModel: ObservableObject {
                 self.isRendering = true
                 self.whiteboardCanvasXML = codeSnapshot
                 self.whiteboardImportRevision &+= 1
+            }
+        }
+    }
+
+    public func attachSQLDDLBridge(_ bridge: SQLDDLCanvasBridge?) {
+        self.sqlDDLBridge = bridge
+    }
+
+    public func updateCodeFromSQLDDLCanvas(
+        _ newCode: String,
+        syntax: SQLSchemaSyntax,
+        dialect: SQLDialect,
+        diagramSize: CGSize,
+        tableCount: Int,
+        relationCount: Int
+    ) {
+        guard documentMode == .sqlDDL else { return }
+        if diagramSize.width > 0 && diagramSize.height > 0 {
+            diagramPixelSize = diagramSize
+        }
+        sqlDDLSyntax = syntax
+        sqlDDLDialect = dialect
+        sqlDDLTableCount = tableCount
+        sqlDDLRelationCount = relationCount
+        guard newCode != sourceCode else { return }
+
+        isSyncingFromSQLDDLCanvas = true
+        sourceCode = newCode
+        refreshLineCount()
+        syntaxError = nil
+        syncActiveBufferDirtyState()
+        isSyncingFromSQLDDLCanvas = false
+    }
+
+    public func handleSQLDDLRendered(
+        size: CGSize,
+        durationMs: Int,
+        zoomPercent: Int,
+        tableCount: Int,
+        relationCount: Int,
+        syntax: SQLSchemaSyntax,
+        dialect: SQLDialect
+    ) {
+        guard documentMode == .sqlDDL else { return }
+        isRendering = false
+        syntaxError = nil
+        engineErrorMessage = nil
+        renderDurationMs = durationMs
+        if size.width > 0 && size.height > 0 {
+            diagramPixelSize = size
+        }
+        if zoomPercent > 0 {
+            self.zoomPercent = zoomPercent
+        }
+        sqlDDLTableCount = tableCount
+        sqlDDLRelationCount = relationCount
+        sqlDDLSyntax = syntax
+        sqlDDLDialect = dialect
+    }
+
+    public func handleSQLDDLImportError(_ error: DiagramSyntaxError) {
+        guard documentMode == .sqlDDL else { return }
+        isRendering = false
+        syntaxError = error
+    }
+
+    public func handleSQLDDLSelectionChanged(_ state: SQLDDLInspectorState) {
+        guard documentMode == .sqlDDL else { return }
+        sqlDDLInspectorState = state
+        sqlDDLSyntax = state.syntax
+        sqlDDLDialect = state.dialect
+        sqlDDLTableCount = state.tableCount
+        sqlDDLRelationCount = state.relationCount
+    }
+
+    public func runSQLDDLAction(_ action: String, payload: Any? = nil) {
+        guard documentMode == .sqlDDL else { return }
+        sqlDDLBridge?.runAction(action, payload: payload)
+    }
+
+    public func openGeneratedPlantUMLER(_ pumlCode: String) {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        clearNavigationHistory()
+        suggestedUntitledStem = "\(documentBaseName)-er"
+        loadFreshContent(pumlCode, url: nil, savedBaseline: nil, dirty: true, preferredMode: .plantUML)
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        showTransientStatus("Opened generated PlantUML ER diagram")
+    }
+
+    public func copyFormattedSQLToClipboard(dialect: SQLDialect? = nil) {
+        guard documentMode == .sqlDDL, let bridge = sqlDDLBridge else { return }
+        let targetDialect = dialect ?? sqlDDLDialect
+        Task {
+            do {
+                let sql = try await bridge.exportFormattedSQL(dialect: targetDialect.rawValue)
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(sql, forType: .string)
+                showTransientStatus("Copied formatted \(targetDialect.displayName) DDL to clipboard")
+            } catch {
+                showTransientStatus(error.localizedDescription, isWarning: true)
+            }
+        }
+    }
+
+    public func copyFormattedDBMLToClipboard() {
+        guard documentMode == .sqlDDL, let bridge = sqlDDLBridge else { return }
+        Task {
+            do {
+                let dbml = try await bridge.exportFormattedDBML()
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(dbml, forType: .string)
+                showTransientStatus("Copied DBML schema to clipboard")
+            } catch {
+                showTransientStatus(error.localizedDescription, isWarning: true)
+            }
+        }
+    }
+
+    private func scheduleSQLDDLImportFromEditor(debounceNs: UInt64 = 220_000_000) {
+        let codeSnapshot = sourceCode
+        let urlSnapshot = currentFileURL
+        sqlDDLImportTask?.cancel()
+        sqlDDLImportTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounceNs)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.documentMode == .sqlDDL else { return }
+            if let err = SQLDDLValidator.validate(codeSnapshot) {
+                self.isRendering = false
+                self.syntaxError = err
+            } else {
+                self.syntaxError = nil
+                self.engineErrorMessage = nil
+                self.sqlDDLSyntax = SQLDDLSupport.detectSyntax(for: urlSnapshot, content: codeSnapshot)
+                self.sqlDDLDialect = SQLDDLSupport.detectDialect(from: codeSnapshot)
+                self.isRendering = true
+                self.sqlDDLCanvasSource = codeSnapshot
+                self.sqlDDLImportRevision &+= 1
             }
         }
     }
@@ -988,6 +1175,36 @@ public final class StudioViewModel: ObservableObject {
         showTransientStatus("New blank whiteboard (.drawio)")
     }
 
+    public func createBlankSQLDDLDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        clearNavigationHistory()
+        let code = SQLDDLSupport.blankSQLDDL
+        suggestedUntitledStem = "schema"
+        sqlDDLSyntax = .sql
+        sqlDDLDialect = .postgresql
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false, preferredMode: .sqlDDL)
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        showTransientStatus("New SQL DDL schema (.sql)")
+    }
+
+    public func createBlankDBMLDiagram() {
+        guard confirmDiscardUntitledIfDirty() else { return }
+        syncActiveBufferDirtyState()
+        clearNavigationHistory()
+        let code = SQLDDLSupport.blankDBML
+        suggestedUntitledStem = "schema"
+        sqlDDLSyntax = .dbml
+        sqlDDLDialect = .postgresql
+        loadFreshContent(code, url: nil, savedBaseline: code, dirty: false, preferredMode: .sqlDDL)
+        if !isTextVisible && !isDiagramVisible {
+            isDiagramVisible = true
+        }
+        showTransientStatus("New DBML schema (.dbml)")
+    }
+
     public func createBlankMarkdownDocument() {
         guard confirmDiscardUntitledIfDirty() else { return }
         syncActiveBufferDirtyState()
@@ -1026,6 +1243,7 @@ public final class StudioViewModel: ObservableObject {
             switch documentMode {
             case .bpmn: return .bpmn
             case .whiteboard: return .whiteboard
+            case .sqlDDL: return sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown
             default: return .custom
             }
@@ -1115,6 +1333,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: panel.title = "Save BPMN 2.0 File"
         case .whiteboard: panel.title = "Save Whiteboard File"
+        case .sqlDDL: panel.title = sqlDDLSyntax == .dbml ? "Save DBML Schema File" : "Save SQL DDL File"
         case .markdown: panel.title = "Save Markdown File"
         case .swagger: panel.title = "Save Swagger / OpenAPI File"
         case .plantUML: panel.title = "Save PlantUML File"
@@ -1126,6 +1345,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: defaultExt = "bpmn"
         case .whiteboard: defaultExt = "drawio"
+        case .sqlDDL: defaultExt = sqlDDLSyntax.fileExtension
         case .markdown: defaultExt = "md"
         case .swagger: defaultExt = "json"
         case .plantUML: defaultExt = "puml"
@@ -1911,6 +2131,10 @@ public final class StudioViewModel: ObservableObject {
                 initialContent = TemplateStore.blankBPMNTemplateCode
             } else if WorkspaceScanner.whiteboardExtensions.contains(ext) {
                 initialContent = WhiteboardSupport.blankWhiteboardXML
+            } else if ext == "dbml" {
+                initialContent = SQLDDLSupport.blankDBML
+            } else if WorkspaceScanner.sqlDDLExtensions.contains(ext) {
+                initialContent = SQLDDLSupport.blankSQLDDL
             } else {
                 initialContent = chosenTemplate.code
             }
@@ -2114,6 +2338,9 @@ public final class StudioViewModel: ObservableObject {
         case .whiteboard:
             whiteboardSessionTextVisible = isTextVisible
             whiteboardSessionInspectorVisible = isInspectorVisible
+        case .sqlDDL:
+            sqlDDLSessionTextVisible = isTextVisible
+            sqlDDLSessionInspectorVisible = isInspectorVisible
         case .markdown:
             markdownSessionTextVisible = isTextVisible
             markdownSessionInspectorVisible = isInspectorVisible
@@ -2147,6 +2374,9 @@ public final class StudioViewModel: ObservableObject {
         case .whiteboard:
             isTextVisible = whiteboardSessionTextVisible
             isInspectorVisible = whiteboardSessionInspectorVisible
+        case .sqlDDL:
+            isTextVisible = sqlDDLSessionTextVisible
+            isInspectorVisible = sqlDDLSessionInspectorVisible
         case .markdown:
             isTextVisible = markdownSessionTextVisible
             isInspectorVisible = markdownSessionInspectorVisible
@@ -2170,9 +2400,11 @@ public final class StudioViewModel: ObservableObject {
         isSyncingFromInspector = true
         isSyncingFromBPMNCanvas = true
         isSyncingFromWhiteboardCanvas = true
+        isSyncingFromSQLDDLCanvas = true
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         whiteboardImportTask?.cancel()
+        sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
 
         if url == nil {
@@ -2205,17 +2437,23 @@ public final class StudioViewModel: ObservableObject {
         case .plantUML:
             bpmnElementCount = 0
             whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
             params = DiagramParamsSyncEngine.parse(from: code)
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
             scheduleRender(debounceNs: 10_000_000)
         case .bpmn:
             whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
             if let err = BPMNXMLValidator.validate(code) {
                 isRendering = false
                 syntaxError = err
@@ -2226,10 +2464,13 @@ public final class StudioViewModel: ObservableObject {
             }
         case .whiteboard:
             bpmnElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
             if let err = WhiteboardXMLValidator.validate(code) {
                 isRendering = false
                 syntaxError = err
@@ -2238,24 +2479,48 @@ public final class StudioViewModel: ObservableObject {
                 whiteboardCanvasXML = code
                 whiteboardImportRevision &+= 1
             }
+        case .sqlDDL:
+            bpmnElementCount = 0
+            whiteboardElementCount = 0
+            params = DiagramParameters()
+            sqlDDLSyntax = SQLDDLSupport.detectSyntax(for: url, content: code)
+            sqlDDLDialect = SQLDDLSupport.detectDialect(from: code)
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
+            if let err = SQLDDLValidator.validate(code) {
+                isRendering = false
+                syntaxError = err
+            } else {
+                isRendering = true
+                sqlDDLCanvasSource = code
+                sqlDDLImportRevision &+= 1
+            }
         case .markdown:
             bpmnElementCount = 0
             whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
             diagramPixelSize = .zero
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
             isRendering = false
             webPreviewRevision &+= 1
         case .swagger:
             bpmnElementCount = 0
             whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
             diagramPixelSize = .zero
             params = DiagramParameters()
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
             if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 isRendering = false
                 syntaxError = DiagramSyntaxError(line: 1, message: "Swagger/OpenAPI document is empty.")
@@ -2271,18 +2536,44 @@ public final class StudioViewModel: ObservableObject {
 
     public func openExportJPEGSheet() {
         guard documentMode.isDiagramFormat else {
-            showTransientStatus("Image export is available for PlantUML, BPMN, and Whiteboard diagrams")
+            showTransientStatus("Image export is available for PlantUML, BPMN, Whiteboard, and SQL ER diagrams")
             return
         }
         if documentMode == .plantUML, let bg = params.canvasBackgroundColor {
             exportOptions.backgroundColorHex = bg
-        } else if documentMode == .bpmn || documentMode == .whiteboard {
+        } else if documentMode == .bpmn || documentMode == .whiteboard || documentMode == .sqlDDL {
             exportOptions.backgroundColorHex = "#FFFFFF"
         }
         isExportSheetPresented = true
     }
 
     public func exportCurrentDiagramJPEG(options: JPEGExportOptions) async throws -> JPEGExportResult {
+        if documentMode == .sqlDDL {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = sqlDDLBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this SQL ER diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: options.sizingMode
+            )
+            let pngData = try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: options.backgroundColorHex
+            )
+            return try PlantUMLRenderService.compositePNGToJPEG(
+                pngData: pngData,
+                quality: options.quality,
+                backgroundColorHex: options.backgroundColorHex,
+                dpi: metrics.effectiveDPI
+            )
+        }
+
         if documentMode == .whiteboard {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
@@ -2345,6 +2636,26 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramPNG(scaleMultiplier: Double = 2.0) async throws -> Data {
+        if documentMode == .sqlDDL {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = sqlDDLBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this SQL ER diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: svgInfo.width,
+                baseHeight: svgInfo.height,
+                sizingMode: .scaleMultiplier(scaleMultiplier)
+            )
+            return try await bridge.rasterizePNG(
+                targetWidth: metrics.pixelWidth,
+                targetHeight: metrics.pixelHeight,
+                backgroundHex: nil
+            )
+        }
+
         if documentMode == .whiteboard {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
@@ -2395,6 +2706,17 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramSVG() async throws -> Data {
+        if documentMode == .sqlDDL {
+            if let err = syntaxError {
+                throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
+            }
+            guard let bridge = sqlDDLBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this SQL ER diagram.")
+            }
+            let svgInfo = try await bridge.exportSVG()
+            return Data(svgInfo.svg.utf8)
+        }
+
         if documentMode == .whiteboard {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix Whiteboard XML error at line \(err.line): \(err.message)")
@@ -2630,9 +2952,11 @@ public final class StudioViewModel: ObservableObject {
         isSyncingFromInspector = true
         isSyncingFromBPMNCanvas = true
         isSyncingFromWhiteboardCanvas = true
+        isSyncingFromSQLDDLCanvas = true
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         whiteboardImportTask?.cancel()
+        sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
 
         hasActiveDocument = false
@@ -2651,6 +2975,8 @@ public final class StudioViewModel: ObservableObject {
         engineErrorMessage = nil
         bpmnElementCount = 0
         whiteboardElementCount = 0
+        sqlDDLTableCount = 0
+        sqlDDLRelationCount = 0
         swaggerEndpointCount = 0
         swaggerSpecTitle = nil
         markdownWordCount = 0
@@ -2658,6 +2984,7 @@ public final class StudioViewModel: ObservableObject {
         isSyncingFromInspector = false
         isSyncingFromBPMNCanvas = false
         isSyncingFromWhiteboardCanvas = false
+        isSyncingFromSQLDDLCanvas = false
     }
 
     private func openEditorSubtitlePath(for url: URL) -> String? {
@@ -3253,6 +3580,15 @@ public final class StudioViewModel: ObservableObject {
                 whiteboardCanvasXML = sourceCode
                 whiteboardImportRevision &+= 1
             }
+        case .sqlDDL:
+            if let err = SQLDDLValidator.validate(sourceCode) {
+                syntaxError = err
+            } else {
+                syntaxError = nil
+                isRendering = true
+                sqlDDLCanvasSource = sourceCode
+                sqlDDLImportRevision &+= 1
+            }
         case .plantUML:
             scheduleRender(debounceNs: 0)
         case .markdown:
@@ -3278,6 +3614,7 @@ public final class StudioViewModel: ObservableObject {
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         whiteboardImportTask?.cancel()
+        sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
@@ -3298,6 +3635,7 @@ public final class StudioViewModel: ObservableObject {
         renderTask?.cancel()
         bpmnImportTask?.cancel()
         whiteboardImportTask?.cancel()
+        sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
         workspaceScanTask?.cancel()
         stopWatchingFolder()
@@ -3335,7 +3673,9 @@ public final class StudioViewModel: ObservableObject {
             explorerFileTypeFilter: explorerFileTypeFilter.rawValue,
             whiteboardTextVisible: whiteboardSessionTextVisible,
             whiteboardInspectorVisible: whiteboardSessionInspectorVisible,
-            whiteboardSnapToGrid: whiteboardSnapToGrid
+            whiteboardSnapToGrid: whiteboardSnapToGrid,
+            sqlDDLTextVisible: sqlDDLSessionTextVisible,
+            sqlDDLInspectorVisible: sqlDDLSessionInspectorVisible
         )
         if let data = try? JSONEncoder().encode(prefs) {
             userDefaults.set(data, forKey: Self.windowLayoutDefaultsKey)
@@ -3402,6 +3742,12 @@ public final class StudioViewModel: ObservableObject {
         if let wbInsp = prefs.whiteboardInspectorVisible {
             whiteboardSessionInspectorVisible = wbInsp
         }
+        if let sqlText = prefs.sqlDDLTextVisible {
+            sqlDDLSessionTextVisible = sqlText
+        }
+        if let sqlInsp = prefs.sqlDDLInspectorVisible {
+            sqlDDLSessionInspectorVisible = sqlInsp
+        }
     }
 
     // MARK: - Helpers
@@ -3448,6 +3794,7 @@ public final class StudioViewModel: ObservableObject {
             WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
                 .union(WorkspaceScanner.whiteboardExtensions)
+                .union(WorkspaceScanner.sqlDDLExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
         ) + ["xml", "json", "yaml", "yml"]
         var types = exts.compactMap { UTType(filenameExtension: $0) }
@@ -3460,6 +3807,7 @@ public final class StudioViewModel: ObservableObject {
             WorkspaceScanner.plantUMLExtensions
                 .union(WorkspaceScanner.bpmnExtensions)
                 .union(WorkspaceScanner.whiteboardExtensions)
+                .union(WorkspaceScanner.sqlDDLExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
         )
         var types = exts.compactMap { UTType(filenameExtension: $0) }
@@ -3476,6 +3824,10 @@ public final class StudioViewModel: ObservableObject {
         case .whiteboard:
             var types = Array(WorkspaceScanner.whiteboardExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .sqlDDL:
+            var types = Array(WorkspaceScanner.sqlDDLExtensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
             return types
         case .markdown:
             var types = Array(WorkspaceScanner.markdownExtensions).compactMap { UTType(filenameExtension: $0) }

@@ -6,6 +6,7 @@ public enum WorkspaceFileKind: String, Sendable, Equatable {
     case plantUML
     case bpmn
     case whiteboard
+    case sqlDDL
     case markdown
     case swagger
     case textDocument
@@ -18,6 +19,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
     case plantUML = "PlantUML"
     case bpmn = "BPMN"
     case whiteboard = "Whiteboard"
+    case sqlDDL = "SQL / DBML"
     case markdown = "Markdown"
     case swagger = "Swagger"
 
@@ -30,6 +32,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .plantUML: return "PUML"
         case .bpmn: return "BPMN"
         case .whiteboard: return "Draw"
+        case .sqlDDL: return "SQL"
         case .markdown: return "MD"
         case .swagger: return "API"
         }
@@ -42,6 +45,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .plantUML: return "PlantUML (.puml)"
         case .bpmn: return "BPMN 2.0 (.bpmn)"
         case .whiteboard: return "Whiteboard (.drawio / .topograph)"
+        case .sqlDDL: return "SQL DDL / DBML (.sql / .ddl / .dbml)"
         case .markdown: return "Markdown (.md)"
         case .swagger: return "Swagger / OpenAPI"
         }
@@ -60,6 +64,8 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
             return node.kind == .bpmn
         case .whiteboard:
             return node.kind == .whiteboard
+        case .sqlDDL:
+            return node.kind == .sqlDDL
         case .markdown:
             return node.kind == .markdown
         case .swagger:
@@ -107,11 +113,12 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
     public var isPlantUMLFile: Bool { kind == .plantUML }
     public var isBPMNFile: Bool { kind == .bpmn }
     public var isWhiteboardFile: Bool { kind == .whiteboard }
+    public var isSQLDDLFile: Bool { kind == .sqlDDL }
     public var isMarkdownFile: Bool { kind == .markdown }
     public var isSwaggerFile: Bool { kind == .swagger }
-    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .whiteboard }
+    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL }
     public var isEditableText: Bool {
-        kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .markdown || kind == .swagger || kind == .textDocument
+        kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL || kind == .markdown || kind == .swagger || kind == .textDocument
     }
 }
 
@@ -188,6 +195,7 @@ public enum WorkspaceScanner {
     public static let plantUMLExtensions: Set<String> = ["puml", "plantuml", "iuml", "wsd", "pu"]
     public static let bpmnExtensions: Set<String> = BPMNSupport.bpmnExtensions
     public static let whiteboardExtensions: Set<String> = ["drawio", "topograph"]
+    public static let sqlDDLExtensions: Set<String> = SQLDDLSupport.extensions
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
     public static let textDocumentExtensions: Set<String> = ["md", "markdown", "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"]
     private static let ignoredDirectories: Set<String> = [
@@ -225,6 +233,9 @@ public enum WorkspaceScanner {
         }
         if whiteboardExtensions.contains(ext) {
             return .whiteboard
+        }
+        if sqlDDLExtensions.contains(ext) {
+            return .sqlDDL
         }
         if markdownExtensions.contains(ext) {
             return .markdown
@@ -525,7 +536,7 @@ public enum WorkspaceScanner {
             } else {
                 state.totalFiles += 1
                 let kind = classifyFile(url: childURL, isDirectory: false)
-                let leafCount = (kind == .plantUML || kind == .bpmn || kind == .whiteboard) ? 1 : 0
+                let leafCount = (kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL) ? 1 : 0
                 pumlCount += leafCount
                 let standardizedFileURL = childURL.standardizedFileURL
                 let canonicalFilePath = canonicalPath(for: childURL)

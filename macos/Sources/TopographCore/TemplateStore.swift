@@ -13,6 +13,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case wbs = "WBS"
     case bpmn = "BPMN 2.0"
     case whiteboard = "Whiteboard"
+    case sqlDDL = "SQL DDL"
+    case dbml = "DBML"
     case markdown = "Markdown"
     case custom = "Custom"
 
@@ -22,6 +24,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return .bpmn
         case .whiteboard: return .whiteboard
+        case .sqlDDL, .dbml: return .sqlDDL
         case .markdown: return .markdown
         default: return .plantUML
         }
@@ -31,6 +34,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return "bpmn"
         case .whiteboard: return "drawio"
+        case .sqlDDL: return "sql"
+        case .dbml: return "dbml"
         case .markdown: return "md"
         default: return "puml"
         }
@@ -50,6 +55,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "rectangle.3.group"
         case .bpmn: return "rectangle.connected.to.line.below"
         case .whiteboard: return "square.on.circle"
+        case .sqlDDL: return "cylinder.split.1x2"
+        case .dbml: return "tablecells.badge.ellipsis"
         case .markdown: return "doc.richtext"
         case .custom: return "doc.text"
         }
@@ -69,6 +76,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "wbs"
         case .bpmn: return "bpmn-process"
         case .whiteboard: return "whiteboard"
+        case .sqlDDL: return "schema"
+        case .dbml: return "schema"
         case .markdown: return "document"
         case .custom: return "diagram"
         }
@@ -783,6 +792,20 @@ public final class TemplateStore: Sendable {
             name: "System Architecture Whiteboard",
             kind: .whiteboard,
             code: WhiteboardSupport.starterArchitectureXML,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "sql-ddl-ecommerce",
+            name: "SQL DDL Schema",
+            kind: .sqlDDL,
+            code: SQLDDLSupport.starterEcommerceSQLDDL,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "dbml-schema",
+            name: "DBML Schema",
+            kind: .dbml,
+            code: SQLDDLSupport.starterEcommerceDBML,
             isBuiltIn: true
         ),
         DiagramTemplate(

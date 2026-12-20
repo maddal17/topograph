@@ -101,11 +101,148 @@ final class WhiteboardAssetSchemeHandler: NSObject, WKURLSchemeHandler, @uncheck
 }
 
 @MainActor
+public struct WhiteboardInspectorState: Equatable, Sendable {
+    public struct CanvasOptions: Equatable, Sendable {
+        public var gridEnabled: Bool = true
+        public var gridSize: Double = 20
+        public var snapToGrid: Bool = true
+        public var guidesEnabled: Bool = true
+        public var pageView: Bool = false
+
+        public init() {}
+    }
+
+    public var selectionCount: Int = 0
+    public var selectedId: String = ""
+    public var hasVertex: Bool = false
+    public var hasEdge: Bool = false
+    public var label: String = ""
+    public var fillColor: String = "#ffffff"
+    public var hasFill: Bool = true
+    public var gradientColor: String = ""
+    public var hasGradient: Bool = false
+    public var strokeColor: String = "#475569"
+    public var hasStroke: Bool = true
+    public var strokeWidth: Double = 1.5
+    public var dashStyle: String = "solid"
+    public var opacity: Double = 100
+    public var rounded: Bool = true
+    public var arcSize: Double = 14
+    public var shadow: Bool = false
+    public var fontFamily: String = "System"
+    public var fontSize: Double = 13
+    public var fontColor: String = "#0f172a"
+    public var bold: Bool = false
+    public var italic: Bool = false
+    public var underline: Bool = false
+    public var align: String = "center"
+    public var verticalAlign: String = "middle"
+    public var verticalLabelPosition: String = "middle"
+    public var edgeRoute: String = "orthogonal"
+    public var edgeRounded: Bool = true
+    public var startArrow: String = "none"
+    public var endArrow: String = "classic"
+    public var x: Int = 0
+    public var y: Int = 0
+    public var width: Int = 140
+    public var height: Int = 64
+    public var rotation: Int = 0
+    public var canvas: CanvasOptions = CanvasOptions()
+
+    public init() {}
+
+    static func parse(from dict: [String: Any]) -> WhiteboardInspectorState {
+        var s = WhiteboardInspectorState()
+        s.selectionCount = (dict["selectionCount"] as? NSNumber)?.intValue ?? 0
+        s.selectedId = dict["selectedId"] as? String ?? ""
+        s.hasVertex = (dict["hasVertex"] as? NSNumber)?.boolValue ?? false
+        s.hasEdge = (dict["hasEdge"] as? NSNumber)?.boolValue ?? false
+        s.label = dict["label"] as? String ?? ""
+        s.fillColor = dict["fillColor"] as? String ?? "#ffffff"
+        s.hasFill = (dict["hasFill"] as? NSNumber)?.boolValue ?? true
+        s.gradientColor = dict["gradientColor"] as? String ?? ""
+        s.hasGradient = (dict["hasGradient"] as? NSNumber)?.boolValue ?? false
+        s.strokeColor = dict["strokeColor"] as? String ?? "#475569"
+        s.hasStroke = (dict["hasStroke"] as? NSNumber)?.boolValue ?? true
+        s.strokeWidth = (dict["strokeWidth"] as? NSNumber)?.doubleValue ?? 1.5
+        s.dashStyle = dict["dashStyle"] as? String ?? "solid"
+        s.opacity = (dict["opacity"] as? NSNumber)?.doubleValue ?? 100
+        s.rounded = (dict["rounded"] as? NSNumber)?.boolValue ?? true
+        s.arcSize = (dict["arcSize"] as? NSNumber)?.doubleValue ?? 14
+        s.shadow = (dict["shadow"] as? NSNumber)?.boolValue ?? false
+        s.fontFamily = dict["fontFamily"] as? String ?? "System"
+        s.fontSize = (dict["fontSize"] as? NSNumber)?.doubleValue ?? 13
+        s.fontColor = dict["fontColor"] as? String ?? "#0f172a"
+        s.bold = (dict["bold"] as? NSNumber)?.boolValue ?? false
+        s.italic = (dict["italic"] as? NSNumber)?.boolValue ?? false
+        s.underline = (dict["underline"] as? NSNumber)?.boolValue ?? false
+        s.align = dict["align"] as? String ?? "center"
+        s.verticalAlign = dict["verticalAlign"] as? String ?? "middle"
+        s.verticalLabelPosition = dict["verticalLabelPosition"] as? String ?? "middle"
+        s.edgeRoute = dict["edgeRoute"] as? String ?? "orthogonal"
+        s.edgeRounded = (dict["edgeRounded"] as? NSNumber)?.boolValue ?? true
+        s.startArrow = dict["startArrow"] as? String ?? "none"
+        s.endArrow = dict["endArrow"] as? String ?? "classic"
+        s.x = (dict["x"] as? NSNumber)?.intValue ?? 0
+        s.y = (dict["y"] as? NSNumber)?.intValue ?? 0
+        s.width = (dict["width"] as? NSNumber)?.intValue ?? 140
+        s.height = (dict["height"] as? NSNumber)?.intValue ?? 64
+        s.rotation = (dict["rotation"] as? NSNumber)?.intValue ?? 0
+
+        if let canvasDict = dict["canvas"] as? [String: Any] {
+            s.canvas.gridEnabled = (canvasDict["gridEnabled"] as? NSNumber)?.boolValue ?? true
+            s.canvas.gridSize = (canvasDict["gridSize"] as? NSNumber)?.doubleValue ?? 20
+            s.canvas.snapToGrid = (canvasDict["snapToGrid"] as? NSNumber)?.boolValue ?? true
+            s.canvas.guidesEnabled = (canvasDict["guidesEnabled"] as? NSNumber)?.boolValue ?? true
+            s.canvas.pageView = (canvasDict["pageView"] as? NSNumber)?.boolValue ?? false
+        }
+        return s
+    }
+}
+
+@MainActor
 public final class WhiteboardCanvasBridge {
     weak var webView: DiagramCanvasWebView?
 
     init(webView: DiagramCanvasWebView? = nil) {
         self.webView = webView
+    }
+
+    public func applyStylePatch(_ patch: [String: Any]) {
+        guard let webView else { return }
+        webView.callAsyncJavaScript(
+            "window.applyWhiteboardStylePatch(patch);",
+            arguments: ["patch": patch],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    public func applyGeometryPatch(_ patch: [String: Any]) {
+        guard let webView else { return }
+        webView.callAsyncJavaScript(
+            "window.applyWhiteboardGeometryPatch(patch);",
+            arguments: ["patch": patch],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    public func runAction(_ action: String, value: Any? = nil) {
+        guard let webView else { return }
+        var args: [String: Any] = ["action": action]
+        if let value {
+            args["val"] = value
+        }
+        webView.callAsyncJavaScript(
+            value != nil ? "window.runWhiteboardAction(action, val);" : "window.runWhiteboardAction(action);",
+            arguments: args,
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
     }
 
     public func exportSVG() async throws -> (svg: String, width: Int, height: Int) {
@@ -166,6 +303,7 @@ struct WhiteboardPreviewWebView: NSViewRepresentable {
     var onXMLChangedFromCanvas: (String, CGSize, Int) -> Void
     var onRendered: (CGSize, Int, Int, Int) -> Void
     var onImportError: (DiagramSyntaxError) -> Void
+    var onSelectionChanged: (WhiteboardInspectorState) -> Void
     var onZoomChangedFromViewport: (Int) -> Void
     var onReloadRequested: () -> Void
 
@@ -173,6 +311,7 @@ struct WhiteboardPreviewWebView: NSViewRepresentable {
         "whiteboardXMLChanged",
         "whiteboardRendered",
         "whiteboardImportError",
+        "whiteboardSelectionChanged",
         "zoomChanged"
     ]
 
@@ -388,6 +527,10 @@ struct WhiteboardPreviewWebView: NSViewRepresentable {
                 let line = max(1, (body["line"] as? NSNumber)?.intValue ?? 1)
                 let msg = (body["message"] as? String) ?? "Failed to parse Whiteboard XML."
                 parent.onImportError(DiagramSyntaxError(line: line, message: msg))
+
+            case "whiteboardSelectionChanged":
+                guard let body = message.body as? [String: Any] else { return }
+                parent.onSelectionChanged(WhiteboardInspectorState.parse(from: body))
 
             case "zoomChanged":
                 if let body = message.body as? [String: Any],

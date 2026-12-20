@@ -2,6 +2,14 @@ import AppKit
 import TopographCore
 import SwiftUI
 
+private enum WhiteboardFormatTab: String, CaseIterable, Identifiable {
+    case style = "Style"
+    case text = "Text"
+    case arrange = "Arrange"
+
+    var id: String { rawValue }
+}
+
 private enum DiagramParamGroup: String, CaseIterable, Identifiable {
     case sequence = "Sequence"
     case erClass = "ER & Class"
@@ -26,6 +34,7 @@ struct InspectorPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedDiagramGroups: Set<DiagramParamGroup> = []
+    @State private var whiteboardFormatTab: WhiteboardFormatTab = .style
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -55,6 +64,8 @@ struct InspectorPanelView: View {
                     bpmnInspectorView
                 case .whiteboard:
                     whiteboardInspectorView
+                case .sqlDDL:
+                    SQLDDLInspectorView(viewModel: viewModel)
                 case .plantUML:
                     plantUMLInspectorView
                 case .markdown, .swagger:
@@ -131,13 +142,15 @@ struct InspectorPanelView: View {
     }
 
     private var whiteboardInspectorView: some View {
-        VStack(spacing: 0) {
+        let wb = viewModel.whiteboardInspectorState
+        let hasSelection = wb.selectionCount > 0
+        return VStack(spacing: 0) {
             HStack {
-                Label("Whiteboard", systemImage: "square.on.circle")
+                Label(hasSelection ? "Format (\(wb.selectionCount))" : "Diagram Format", systemImage: "square.on.circle")
                     .font(.headline)
                     .foregroundStyle(theme.primaryText)
                 Spacer()
-                Text("DRAW.IO XML")
+                Text("DRAW.IO")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -151,26 +164,670 @@ struct InspectorPanelView: View {
 
             Rectangle().fill(theme.hairline).frame(height: 1)
 
+            if hasSelection {
+                Picker("Format Tab", selection: $whiteboardFormatTab) {
+                    ForEach(WhiteboardFormatTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(theme.toolbarBackground.opacity(0.6))
+
+                Rectangle().fill(theme.hairline).frame(height: 1)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    GeneralSubgroupCard(title: "Whiteboard Status", theme: theme) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            summaryRow("Format", value: "draw.io / Topograph XML")
-                            summaryRow("Items", value: "\(viewModel.whiteboardElementCount)")
-                            if viewModel.diagramPixelSize != .zero {
-                                summaryRow("Bounds", value: "\(Int(viewModel.diagramPixelSize.width)) × \(Int(viewModel.diagramPixelSize.height)) px")
-                            }
-                            summaryRow("Zoom", value: "\(viewModel.zoomPercent)%")
+                    if !hasSelection {
+                        whiteboardDiagramOptionsContent(wb)
+                    } else {
+                        switch whiteboardFormatTab {
+                        case .style:
+                            whiteboardStyleTabContent(wb)
+                        case .text:
+                            whiteboardTextTabContent(wb)
+                        case .arrange:
+                            whiteboardArrangeTabContent(wb)
                         }
-                    }
-
-                    GeneralSubgroupCard(title: "Canvas Preferences", theme: theme) {
-                        Toggle("Snap items to 20px grid", isOn: $viewModel.whiteboardSnapToGrid)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
                     }
                 }
                 .padding(14)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func whiteboardDiagramOptionsContent(_ wb: WhiteboardInspectorState) -> some View {
+        GeneralSubgroupCard(title: "View & Grid", theme: theme) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Show Grid", isOn: Binding(
+                    get: { wb.canvas.gridEnabled },
+                    set: { viewModel.runWhiteboardAction("setCanvasOption", value: ["gridEnabled": $0]) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                HStack {
+                    Text("Grid Size")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Grid Size", selection: Binding(
+                        get: { Int(wb.canvas.gridSize) },
+                        set: { viewModel.runWhiteboardAction("setCanvasOption", value: ["gridSize": $0]) }
+                    )) {
+                        Text("10px").tag(10)
+                        Text("15px").tag(15)
+                        Text("20px").tag(20)
+                        Text("25px").tag(25)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 175)
+                }
+
+                Toggle("Snap to Grid", isOn: Binding(
+                    get: { wb.canvas.snapToGrid },
+                    set: { viewModel.runWhiteboardAction("setCanvasOption", value: ["snapToGrid": $0]) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                Toggle("Smart Alignment Guides", isOn: Binding(
+                    get: { wb.canvas.guidesEnabled },
+                    set: { viewModel.runWhiteboardAction("setCanvasOption", value: ["guidesEnabled": $0]) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                Toggle("Page View Frame", isOn: Binding(
+                    get: { wb.canvas.pageView },
+                    set: { viewModel.runWhiteboardAction("setCanvasOption", value: ["pageView": $0]) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+        }
+
+        GeneralSubgroupCard(title: "Apply Diagram Theme", theme: theme) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                whiteboardThemeButton("Clean Minimal", fill: "#FFFFFF", stroke: "#475569", key: "minimal")
+                whiteboardThemeButton("Sky Blueprint", fill: "#EFF6FF", stroke: "#2563EB", key: "sky")
+                whiteboardThemeButton("Warm Arch", fill: "#FFFBEB", stroke: "#D97706", key: "warm")
+                whiteboardThemeButton("Monochrome", fill: "#F8FAFC", stroke: "#0F172A", key: "monochrome")
+            }
+        }
+
+        GeneralSubgroupCard(title: "Canvas Actions", theme: theme) {
+            HStack(spacing: 8) {
+                Button("Fit to View") {
+                    viewModel.runWhiteboardAction("fitToView")
+                }
+                .controlSize(.small)
+                Button("Select All") {
+                    viewModel.runWhiteboardAction("selectAll")
+                }
+                .controlSize(.small)
+                Spacer()
+            }
+        }
+
+        GeneralSubgroupCard(title: "Whiteboard Status", theme: theme) {
+            VStack(alignment: .leading, spacing: 6) {
+                summaryRow("Format", value: "draw.io / Topograph XML")
+                summaryRow("Items", value: "\(viewModel.whiteboardElementCount)")
+                if viewModel.diagramPixelSize != .zero {
+                    summaryRow("Bounds", value: "\(Int(viewModel.diagramPixelSize.width)) × \(Int(viewModel.diagramPixelSize.height)) px")
+                }
+                summaryRow("Zoom", value: "\(viewModel.zoomPercent)%")
+            }
+        }
+    }
+
+    private func whiteboardThemeButton(_ title: String, fill: String, stroke: String, key: String) -> some View {
+        Button {
+            viewModel.runWhiteboardAction("applyThemePreset", value: key)
+        } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(ColorHelpers.color(fromHex: fill))
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(ColorHelpers.color(fromHex: stroke), lineWidth: 1.5))
+                    .frame(width: 14, height: 14)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: theme.cornerRadius).stroke(theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+    }
+
+    @ViewBuilder
+    private func whiteboardStyleTabContent(_ wb: WhiteboardInspectorState) -> some View {
+        GeneralSubgroupCard(title: "Quick Styles", theme: theme) {
+            WhiteboardQuickStyleStrip(theme: theme) { fill, stroke, font in
+                viewModel.applyWhiteboardStyle([
+                    "fillColor": fill,
+                    "strokeColor": stroke,
+                    "fontColor": font
+                ])
+            }
+        }
+
+        if wb.hasVertex {
+            GeneralSubgroupCard(title: "Fill & Gradient", theme: theme) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Toggle("Fill", isOn: Binding(
+                            get: { wb.hasFill },
+                            set: { viewModel.applyWhiteboardStyle(["fillColor": $0 ? (wb.fillColor == "none" ? "#ffffff" : wb.fillColor) : "none"]) }
+                        ))
+                        .toggleStyle(.checkbox)
+
+                        Spacer()
+
+                        if wb.hasFill {
+                            ColorPicker("", selection: Binding(
+                                get: { ColorHelpers.color(fromHex: wb.fillColor) },
+                                set: { viewModel.applyWhiteboardStyle(["fillColor": ColorHelpers.hexString(from: $0)]) }
+                            ), supportsOpacity: false)
+                            .labelsHidden()
+                        }
+                    }
+
+                    if wb.hasFill {
+                        WhiteboardColorSwatchGrid(
+                            colors: ["#ffffff", "#f8fafc", "#eff6ff", "#ecfdf5", "#fffbeb", "#fef9c3", "#fef2f2", "#f5f3ff", "#e2e8f0", "#1e293b"],
+                            selectedHex: wb.fillColor
+                        ) { hex in
+                            viewModel.applyWhiteboardStyle(["fillColor": hex])
+                        }
+
+                        HStack {
+                            Toggle("Gradient", isOn: Binding(
+                                get: { wb.hasGradient },
+                                set: { viewModel.applyWhiteboardStyle(["gradientColor": $0 ? "#dbeafe" : ""]) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            Spacer()
+                            if wb.hasGradient {
+                                ColorPicker("", selection: Binding(
+                                    get: { ColorHelpers.color(fromHex: wb.gradientColor.isEmpty ? "#dbeafe" : wb.gradientColor) },
+                                    set: { viewModel.applyWhiteboardStyle(["gradientColor": ColorHelpers.hexString(from: $0)]) }
+                                ), supportsOpacity: false)
+                                .labelsHidden()
+                            }
+                        }
+                    }
+
+                    HStack {
+                        Text("Opacity")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: Binding(
+                            get: { wb.opacity },
+                            set: { viewModel.applyWhiteboardStyle(["opacity": Int($0.rounded())]) }
+                        ), in: 10...100, step: 5)
+                        .controlSize(.small)
+                        Text("\(Int(wb.opacity))%")
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                }
+            }
+        }
+
+        GeneralSubgroupCard(title: "Line & Border", theme: theme) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Toggle("Line", isOn: Binding(
+                        get: { wb.hasStroke },
+                        set: { viewModel.applyWhiteboardStyle(["strokeColor": $0 ? (wb.strokeColor == "none" ? "#475569" : wb.strokeColor) : "none"]) }
+                    ))
+                    .toggleStyle(.checkbox)
+
+                    Spacer()
+
+                    if wb.hasStroke {
+                        ColorPicker("", selection: Binding(
+                            get: { ColorHelpers.color(fromHex: wb.strokeColor) },
+                            set: { viewModel.applyWhiteboardStyle(["strokeColor": ColorHelpers.hexString(from: $0)]) }
+                        ), supportsOpacity: false)
+                        .labelsHidden()
+                    }
+                }
+
+                if wb.hasStroke {
+                    WhiteboardColorSwatchGrid(
+                        colors: ["#0f172a", "#475569", "#94a3b8", "#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#db2777", "#ffffff"],
+                        selectedHex: wb.strokeColor
+                    ) { hex in
+                        viewModel.applyWhiteboardStyle(["strokeColor": hex])
+                    }
+
+                    HStack {
+                        Text("Width")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Width", selection: Binding(
+                            get: { wb.strokeWidth },
+                            set: { viewModel.applyWhiteboardStyle(["strokeWidth": $0]) }
+                        )) {
+                            Text("1").tag(1.0)
+                            Text("1.5").tag(1.5)
+                            Text("2").tag(2.0)
+                            Text("3").tag(3.0)
+                            Text("4").tag(4.0)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 175)
+                    }
+
+                    HStack {
+                        Text("Pattern")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Pattern", selection: Binding(
+                            get: { wb.dashStyle },
+                            set: { viewModel.applyWhiteboardStyle(["dashStyle": $0]) }
+                        )) {
+                            Text("Solid").tag("solid")
+                            Text("Dashed").tag("dashed")
+                            Text("Dotted").tag("dotted")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 175)
+                    }
+                }
+            }
+        }
+
+        if wb.hasVertex {
+            GeneralSubgroupCard(title: "Shape Effects", theme: theme) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Rounded Corners", isOn: Binding(
+                        get: { wb.rounded },
+                        set: { viewModel.applyWhiteboardStyle(["rounded": $0]) }
+                    ))
+                    .toggleStyle(.checkbox)
+
+                    if wb.rounded {
+                        HStack {
+                            Text("Radius")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(value: Binding(
+                                get: { wb.arcSize },
+                                set: { viewModel.applyWhiteboardStyle(["arcSize": Int($0.rounded())]) }
+                            ), in: 2...50, step: 2)
+                            .controlSize(.small)
+                            Text("\(Int(wb.arcSize))%")
+                                .font(.caption.monospacedDigit())
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+
+                    Toggle("Drop Shadow", isOn: Binding(
+                        get: { wb.shadow },
+                        set: { viewModel.applyWhiteboardStyle(["shadow": $0]) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+            }
+        }
+
+        if wb.hasEdge {
+            GeneralSubgroupCard(title: "Connector Style", theme: theme) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Waypoints")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Route", selection: Binding(
+                            get: { wb.edgeRoute },
+                            set: { viewModel.applyWhiteboardStyle(["edgeRoute": $0]) }
+                        )) {
+                            Text("Elbow").tag("orthogonal")
+                            Text("Straight").tag("straight")
+                            Text("Curved").tag("curved")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 175)
+                    }
+
+                    Toggle("Rounded Elbows", isOn: Binding(
+                        get: { wb.edgeRounded },
+                        set: { viewModel.applyWhiteboardStyle(["edgeRounded": $0]) }
+                    ))
+                    .toggleStyle(.checkbox)
+
+                    HStack {
+                        Text("Line Start")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Start Arrow", selection: Binding(
+                            get: { wb.startArrow },
+                            set: { viewModel.applyWhiteboardStyle(["startArrow": $0]) }
+                        )) {
+                            Text("None").tag("none")
+                            Text("Classic").tag("classic")
+                            Text("Block").tag("block")
+                            Text("Open").tag("open")
+                            Text("Diamond").tag("diamond")
+                            Text("Circle").tag("oval")
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+
+                    HStack {
+                        Text("Line End")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("End Arrow", selection: Binding(
+                            get: { wb.endArrow },
+                            set: { viewModel.applyWhiteboardStyle(["endArrow": $0]) }
+                        )) {
+                            Text("Classic").tag("classic")
+                            Text("Block").tag("block")
+                            Text("Open").tag("open")
+                            Text("Diamond").tag("diamond")
+                            Text("Circle").tag("oval")
+                            Text("None").tag("none")
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            viewModel.runWhiteboardAction("reverseEdge")
+                        } label: {
+                            Label("Reverse", systemImage: "arrow.left.arrow.right")
+                                .font(.caption)
+                        }
+                        .controlSize(.small)
+
+                        Button {
+                            viewModel.runWhiteboardAction("resetEdgeRoute")
+                        } label: {
+                            Label("Reset Route", systemImage: "arrow.uturn.backward")
+                                .font(.caption)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func whiteboardTextTabContent(_ wb: WhiteboardInspectorState) -> some View {
+        GeneralSubgroupCard(title: "Edit Content", theme: theme) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    viewModel.runWhiteboardAction("editText")
+                } label: {
+                    Label("Edit Text on Canvas", systemImage: "character.cursor.ibeam")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Text("Tip: Double-click any item or press Enter to edit directly.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        GeneralSubgroupCard(title: "Font & Formatting", theme: theme) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Font")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Font", selection: Binding(
+                        get: { wb.fontFamily },
+                        set: { viewModel.applyWhiteboardStyle(["fontFamily": $0]) }
+                    )) {
+                        Text("System Sans").tag("System")
+                        Text("Helvetica").tag("Helvetica")
+                        Text("Monospace").tag("Monospace")
+                        Text("Georgia Serif").tag("Georgia")
+                    }
+                    .labelsHidden()
+                    .frame(width: 140)
+                }
+
+                HStack {
+                    Text("Size")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Stepper(value: Binding(
+                        get: { Int(wb.fontSize) },
+                        set: { viewModel.applyWhiteboardStyle(["fontSize": $0]) }
+                    ), in: 8...48) {
+                        Text("\(Int(wb.fontSize)) pt")
+                            .font(.caption.monospacedDigit())
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Style")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle(isOn: Binding(
+                        get: { wb.bold },
+                        set: { viewModel.applyWhiteboardStyle(["bold": $0]) }
+                    )) {
+                        Text("B").font(.caption.bold())
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+
+                    Toggle(isOn: Binding(
+                        get: { wb.italic },
+                        set: { viewModel.applyWhiteboardStyle(["italic": $0]) }
+                    )) {
+                        Text("I").font(.caption.italic())
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+
+                    Toggle(isOn: Binding(
+                        get: { wb.underline },
+                        set: { viewModel.applyWhiteboardStyle(["underline": $0]) }
+                    )) {
+                        Text("U").font(.caption).underline()
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    Text("Font Color")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ColorPicker("", selection: Binding(
+                        get: { ColorHelpers.color(fromHex: wb.fontColor) },
+                        set: { viewModel.applyWhiteboardStyle(["fontColor": ColorHelpers.hexString(from: $0)]) }
+                    ), supportsOpacity: false)
+                    .labelsHidden()
+                }
+
+                WhiteboardColorSwatchGrid(
+                    colors: ["#0f172a", "#334155", "#64748b", "#1e40af", "#166534", "#92400e", "#991b1b", "#5b21b6", "#9d174d", "#ffffff"],
+                    selectedHex: wb.fontColor
+                ) { hex in
+                    viewModel.applyWhiteboardStyle(["fontColor": hex])
+                }
+            }
+        }
+
+        GeneralSubgroupCard(title: "Alignment & Position", theme: theme) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Horizontal")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Horizontal", selection: Binding(
+                        get: { wb.align },
+                        set: { viewModel.applyWhiteboardStyle(["align": $0]) }
+                    )) {
+                        Text("Left").tag("left")
+                        Text("Center").tag("center")
+                        Text("Right").tag("right")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 160)
+                }
+
+                if wb.hasVertex {
+                    HStack {
+                        Text("Vertical")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Vertical", selection: Binding(
+                            get: { wb.verticalAlign },
+                            set: { viewModel.applyWhiteboardStyle(["verticalAlign": $0]) }
+                        )) {
+                            Text("Top").tag("top")
+                            Text("Middle").tag("middle")
+                            Text("Bottom").tag("bottom")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 160)
+                    }
+
+                    HStack {
+                        Text("Placement")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Placement", selection: Binding(
+                            get: { wb.verticalLabelPosition },
+                            set: { viewModel.applyWhiteboardStyle(["verticalLabelPosition": $0]) }
+                        )) {
+                            Text("Above").tag("top")
+                            Text("Inside").tag("middle")
+                            Text("Below").tag("bottom")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 160)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func whiteboardArrangeTabContent(_ wb: WhiteboardInspectorState) -> some View {
+        GeneralSubgroupCard(title: "Layer Order", theme: theme) {
+            HStack(spacing: 6) {
+                Button("To Front") { viewModel.runWhiteboardAction("bringToFront") }.controlSize(.small)
+                Button("Forward") { viewModel.runWhiteboardAction("bringForward") }.controlSize(.small)
+                Button("Backward") { viewModel.runWhiteboardAction("sendBackward") }.controlSize(.small)
+                Button("To Back") { viewModel.runWhiteboardAction("sendToBack") }.controlSize(.small)
+            }
+        }
+
+        if wb.selectionCount == 1 && wb.hasVertex {
+            GeneralSubgroupCard(title: "Position & Size", theme: theme) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        WhiteboardGeometryField(title: "X", value: wb.x) { val in
+                            viewModel.applyWhiteboardGeometry(["x": val])
+                        }
+                        WhiteboardGeometryField(title: "Y", value: wb.y) { val in
+                            viewModel.applyWhiteboardGeometry(["y": val])
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        WhiteboardGeometryField(title: "W", value: wb.width, minValue: 20) { val in
+                            viewModel.applyWhiteboardGeometry(["width": val])
+                        }
+                        WhiteboardGeometryField(title: "H", value: wb.height, minValue: 16) { val in
+                            viewModel.applyWhiteboardGeometry(["height": val])
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        WhiteboardGeometryField(title: "Angle", value: wb.rotation) { val in
+                            viewModel.applyWhiteboardGeometry(["rotation": val])
+                        }
+                        Button("+90°") {
+                            viewModel.applyWhiteboardGeometry(["rotation": (wb.rotation + 90) % 360])
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+
+        if wb.selectionCount >= 2 && wb.hasVertex {
+            GeneralSubgroupCard(title: "Align & Distribute", theme: theme) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Button("Left") { viewModel.runWhiteboardAction("alignLeft") }.controlSize(.small)
+                        Button("Center") { viewModel.runWhiteboardAction("alignCenter") }.controlSize(.small)
+                        Button("Right") { viewModel.runWhiteboardAction("alignRight") }.controlSize(.small)
+                    }
+                    HStack(spacing: 6) {
+                        Button("Top") { viewModel.runWhiteboardAction("alignTop") }.controlSize(.small)
+                        Button("Middle") { viewModel.runWhiteboardAction("alignMiddle") }.controlSize(.small)
+                        Button("Bottom") { viewModel.runWhiteboardAction("alignBottom") }.controlSize(.small)
+                    }
+                    if wb.selectionCount >= 3 {
+                        HStack(spacing: 6) {
+                            Button("Distribute Horizontally") { viewModel.runWhiteboardAction("distributeH") }.controlSize(.small)
+                            Button("Vertically") { viewModel.runWhiteboardAction("distributeV") }.controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }
+
+        GeneralSubgroupCard(title: "Selection Actions", theme: theme) {
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.runWhiteboardAction("duplicate")
+                } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
+                .controlSize(.small)
+
+                Button(role: .destructive) {
+                    viewModel.runWhiteboardAction("delete")
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .controlSize(.small)
             }
         }
     }
@@ -1216,5 +1873,126 @@ enum ColorHelpers {
         let g = Int((nsColor.greenComponent * 255.0).rounded())
         let b = Int((nsColor.blueComponent * 255.0).rounded())
         return String(format: "#%02X%02X%02X", max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+    }
+}
+
+private struct WhiteboardQuickStyleStrip: View {
+    let theme: StudioThemeColors
+    let onApply: (String, String, String) -> Void
+
+    private let presets: [(fill: String, stroke: String, font: String)] = [
+        ("#ffffff", "#475569", "#0f172a"),
+        ("#eff6ff", "#2563eb", "#1e3a8a"),
+        ("#ecfdf5", "#16a34a", "#065f46"),
+        ("#fffbeb", "#d97706", "#78350f"),
+        ("#fef2f2", "#dc2626", "#7f1d1d"),
+        ("#f5f3ff", "#7c3aed", "#4c1d95")
+    ]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<presets.count, id: \.self) { idx in
+                let p = presets[idx]
+                Button {
+                    onApply(p.fill, p.stroke, p.font)
+                } label: {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(ColorHelpers.color(fromHex: p.fill))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(ColorHelpers.color(fromHex: p.stroke), lineWidth: 1.5)
+                        )
+                        .overlay(
+                            Text("Aa")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(ColorHelpers.color(fromHex: p.font))
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 24)
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+            }
+        }
+    }
+}
+
+private struct WhiteboardColorSwatchGrid: View {
+    let colors: [String]
+    let selectedHex: String
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 5), spacing: 5) {
+            ForEach(colors, id: \.self) { hex in
+                let isSelected = selectedHex.caseInsensitiveCompare(hex) == .orderedSame
+                Button {
+                    onSelect(hex)
+                } label: {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(ColorHelpers.color(fromHex: hex))
+                        .frame(height: 18)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(Color.primary.opacity(0.20), lineWidth: 1)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+                        )
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+            }
+        }
+    }
+}
+
+private struct WhiteboardGeometryField: View {
+    let title: String
+    let value: Int
+    var minValue: Int? = nil
+    let onCommit: (Int) -> Void
+
+    @State private var draft: String = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
+            TextField(title, text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption.monospacedDigit())
+                .focused($isFocused)
+                .onSubmit { commit() }
+                .onChange(of: isFocused) { _, focused in
+                    if !focused { commit() }
+                }
+        }
+        .onAppear {
+            draft = "\(value)"
+        }
+        .onChange(of: value) { _, next in
+            if !isFocused {
+                draft = "\(next)"
+            }
+        }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed) else {
+            draft = "\(value)"
+            return
+        }
+        let clamped = minValue.map { max($0, parsed) } ?? parsed
+        if clamped != value {
+            onCommit(clamped)
+        } else {
+            draft = "\(value)"
+        }
     }
 }

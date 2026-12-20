@@ -73,6 +73,20 @@
         <dict>
             <key>CFBundleTypeExtensions</key>
             <array>
+                <string>sql</string>
+                <string>ddl</string>
+                <string>dbml</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>SQL DDL / DBML Schema</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
                 <string>md</string>
                 <string>markdown</string>
             </array>

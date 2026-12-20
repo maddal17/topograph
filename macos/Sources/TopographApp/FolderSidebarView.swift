@@ -899,6 +899,8 @@ private struct FileTreeRowView: View {
             return "rectangle.connected.to.line.below"
         case .whiteboard:
             return "square.on.circle"
+        case .sqlDDL:
+            return "cylinder.split.1x2"
         case .markdown:
             return "doc.richtext"
         case .swagger:
@@ -920,6 +922,8 @@ private struct FileTreeRowView: View {
             return theme.isDark ? theme.accentAmber : .teal
         case .whiteboard:
             return theme.isDark ? Color.orange : Color.indigo
+        case .sqlDDL:
+            return theme.isDark ? Color.cyan : Color.blue
         case .markdown:
             return theme.isBlueprint ? Color.indigo : Color.purple
         case .swagger:
@@ -1071,6 +1075,7 @@ private struct OpenEditorSidebarRow: View {
         switch mode {
         case .bpmn: return "rectangle.connected.to.line.below"
         case .whiteboard: return "square.on.circle"
+        case .sqlDDL: return "cylinder.split.1x2"
         case .markdown: return "doc.richtext"
         case .swagger: return "curlybraces.square"
         case .plantUML: return "doc.plaintext"
@@ -1081,6 +1086,7 @@ private struct OpenEditorSidebarRow: View {
         switch mode {
         case .bpmn: return theme.isDark ? theme.accentAmber : .teal
         case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+        case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
         case .markdown: return theme.isDark ? Color.indigo : Color.purple
         case .swagger: return theme.isDark ? Color.mint : Color.green
         case .plantUML: return theme.accent

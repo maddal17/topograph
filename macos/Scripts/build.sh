@@ -120,6 +120,12 @@ if [ -d "$REPO_ROOT/shared/drawio" ]; then
     echo "  Bundled shared draw.io whiteboard resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/sqlddl" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/sqlddl"
+    cp -R "$REPO_ROOT/shared/sqlddl" "$DIST_APP/Contents/Resources/sqlddl"
+    echo "  Bundled shared SQL DDL / DBML schema designer resources."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

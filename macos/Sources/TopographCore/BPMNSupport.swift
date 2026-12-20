@@ -4,7 +4,7 @@ import Foundation
 public enum BPMNSupport {
     public static let bpmnExtensions: Set<String> = ["bpmn", "bpmn2"]
 
-    /// Detects whether a document should open in PlantUML, BPMN 2.0, Markdown, or Swagger/OpenAPI mode.
+    /// Detects whether a document should open in PlantUML, BPMN 2.0, Whiteboard, SQL DDL/DBML, Markdown, or Swagger/OpenAPI mode.
     public static func detectMode(for url: URL?, content: String) -> DiagramDocumentMode {
         let ext = url?.pathExtension.lowercased() ?? ""
         if !ext.isEmpty {
@@ -13,6 +13,9 @@ public enum BPMNSupport {
             }
             if WhiteboardSupport.extensions.contains(ext) {
                 return .whiteboard
+            }
+            if SQLDDLSupport.extensions.contains(ext) {
+                return .sqlDDL
             }
             if WorkspaceScanner.plantUMLExtensions.contains(ext) {
                 return .plantUML
@@ -45,6 +48,10 @@ public enum BPMNSupport {
             || sample.contains("<bpmn2:definitions")
             || (sample.contains("<definitions") && sample.contains("bpmndi")) {
             return .bpmn
+        }
+
+        if SQLDDLSupport.isSQLDDLContent(content) {
+            return .sqlDDL
         }
 
         return .plantUML

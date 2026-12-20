@@ -542,7 +542,7 @@ extension StudioViewModel {
             var types = exts.compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
-        case .markdown, .swagger, .whiteboard:
+        case .markdown, .swagger, .whiteboard, .sqlDDL:
             return [.plainText]
         }
     }

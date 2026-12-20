@@ -144,6 +144,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuNewBlankDiagram(_ sender: Any?) { viewModel.createBlankDiagram() }
     @objc private func menuNewBlankBPMNDiagram(_ sender: Any?) { viewModel.createBlankBPMNDiagram() }
     @objc private func menuNewBlankWhiteboard(_ sender: Any?) { viewModel.createBlankWhiteboardDiagram() }
+    @objc private func menuNewBlankSQLDDL(_ sender: Any?) { viewModel.createBlankSQLDDLDiagram() }
+    @objc private func menuNewBlankDBML(_ sender: Any?) { viewModel.createBlankDBMLDiagram() }
     @objc private func menuNewBlankMarkdown(_ sender: Any?) { viewModel.createBlankMarkdownDocument() }
     @objc private func menuNewDiagramInFolder(_ sender: Any?) { viewModel.createNewDiagramInFolder() }
     @objc private func menuManageTemplates(_ sender: Any?) { viewModel.openTemplateManager() }
@@ -310,6 +312,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(withTitle: "New Blank Diagram", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank BPMN 2.0 Diagram", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New Blank SQL DDL (.sql)", action: #selector(menuNewBlankSQLDDL(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New Blank DBML (.dbml)", action: #selector(menuNewBlankDBML(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank Markdown (.md)", action: #selector(menuNewBlankMarkdown(_:)), keyEquivalent: "")
         let newInFolder = fileMenu.addItem(withTitle: "New File in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
         newInFolder.keyEquivalentModifierMask = [.command, .option]
@@ -1750,7 +1754,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
                   let wbData = wbStr.data(using: .utf8),
                   let wbObj = try JSONSerialization.jsonObject(with: wbData) as? [String: Any],
                   wbObj["hasSVG"] as? Bool == true,
-                  (wbObj["elementCount"] as? Int ?? 0) >= 5 else {
+                  wbObj["hasSquishedText"] as? Bool == false,
+                  (wbObj["elementCount"] as? Int ?? 0) >= 8 else {
                 await failSelfTest("Whiteboard WebView did not mount items cleanly: \(String(describing: wbStateRaw))")
             }
 
@@ -1758,18 +1763,165 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             guard let addedID, !addedID.isEmpty else {
                 await failSelfTest("whiteboardAddItemForTest failed to add shape")
             }
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            guard viewModel.isDirty, viewModel.sourceCode.contains(addedID) else {
-                await failSelfTest("Adding item on Whiteboard did not sync back to XML sourceCode & dirty state")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+
+            let editedOk = try await wbWebView.evaluateJavaScript("window.whiteboardTestDoubleClickEdit('\(addedID)', 'Edited Node Label')") as? Bool
+            guard editedOk == true else {
+                await failSelfTest("Whiteboard inline double-click text edit failed")
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard viewModel.isDirty,
+                  viewModel.sourceCode.contains(addedID),
+                  viewModel.sourceCode.contains("Edited Node Label") else {
+                await failSelfTest("Inline text edit on Whiteboard did not sync back to XML sourceCode & dirty state")
+            }
+
+            _ = try await wbWebView.evaluateJavaScript("window.applyWhiteboardStylePatch({ fillColor: '#eff6ff', strokeColor: '#2563eb', shadow: true, fontSize: 16 })")
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard viewModel.sourceCode.contains("fillColor=#eff6ff"),
+                  viewModel.whiteboardInspectorState.selectionCount == 1,
+                  viewModel.whiteboardInspectorState.fontSize == 16 else {
+                await failSelfTest("Whiteboard Format Inspector style patch did not sync cleanly: selection=\(viewModel.whiteboardInspectorState.selectionCount)")
+            }
+
+            let multiDragRaw = try await wbWebView.evaluateJavaScript("JSON.stringify(window.whiteboardTestMultiDrag(['wb-client', 'wb-gw'], 40, 20))")
+            guard let multiDragStr = multiDragRaw as? String,
+                  let multiDragData = multiDragStr.data(using: .utf8),
+                  let multiDragObj = try JSONSerialization.jsonObject(with: multiDragData) as? [String: Any],
+                  multiDragObj["selectionCount"] as? Int == 2,
+                  let deltas = multiDragObj["deltas"] as? [[String: Any]],
+                  deltas.count == 2,
+                  (deltas[0]["dx"] as? Int ?? 0) == 40,
+                  (deltas[1]["dx"] as? Int ?? 0) == 40,
+                  let dy0 = deltas[0]["dy"] as? Int,
+                  let dy1 = deltas[1]["dy"] as? Int,
+                  dy0 == dy1,
+                  dy0 >= 20 else {
+                await failSelfTest("Whiteboard multi-selection mouse drag failed: \(String(describing: multiDragRaw))")
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+
+            let edgeDragRaw = try await wbWebView.evaluateJavaScript("JSON.stringify(window.whiteboardTestEdgeSegmentDrag('wb-e1', 0, -40))")
+            guard let edgeDragStr = edgeDragRaw as? String,
+                  let edgeDragData = edgeDragStr.data(using: .utf8),
+                  let edgeDragObj = try JSONSerialization.jsonObject(with: edgeDragData) as? [String: Any],
+                  (edgeDragObj["waypointCount"] as? Int ?? 0) >= 2 else {
+                await failSelfTest("Whiteboard arrow segment drag failed: \(String(describing: edgeDragRaw))")
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard viewModel.sourceCode.contains("<Array as=\"points\">") else {
+                await failSelfTest("Whiteboard arrow segment waypoints did not sync back to XML sourceCode")
             }
 
             let wbSVGBytes = try await viewModel.exportCurrentDiagramSVG()
             let wbSVGStr = String(data: wbSVGBytes, encoding: .utf8) ?? ""
-            guard wbSVGStr.contains("<svg"), wbSVGStr.contains("API Gateway") else {
+            guard wbSVGStr.contains("<svg"), wbSVGStr.contains("API Gateway"), wbSVGStr.contains("Core Platform Boundary") else {
                 await failSelfTest("Whiteboard SVG export missing expected diagram content")
             }
         } catch {
             await failSelfTest("Whiteboard self-test threw: \(error.localizedDescription)")
+        }
+        viewModel.isDirty = false
+
+        // 19. Verify SQL DDL & DBML ER Designer mount, Quick Compose, FK wizard, Dialect & Syntax conversion, PlantUML ER & SVG export
+        let sqlFileURL = tempWorkspace.appendingPathComponent("commerce.sql")
+        do {
+            try SQLDDLSupport.starterEcommerceSQLDDL.write(to: sqlFileURL, atomically: true, encoding: .utf8)
+        } catch {
+            await failSelfTest("Failed writing .sql self-test file: \(error.localizedDescription)")
+        }
+        viewModel.openFile(at: sqlFileURL)
+        guard viewModel.documentMode == .sqlDDL else {
+            await failSelfTest("Opening .sql file did not switch documentMode to .sqlDDL")
+        }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+
+        guard let sqlWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+            await failSelfTest("SQL DDL DiagramCanvasWebView not found in view hierarchy")
+        }
+        do {
+            let sqlStateRaw = try await sqlWebView.evaluateJavaScript("window.sqlDDLInspectState()")
+            guard let sqlStr = sqlStateRaw as? String,
+                  let sqlData = sqlStr.data(using: .utf8),
+                  let sqlObj = try JSONSerialization.jsonObject(with: sqlData) as? [String: Any],
+                  sqlObj["hasSVG"] as? Bool == true,
+                  (sqlObj["tableCount"] as? Int ?? 0) == 4,
+                  (sqlObj["relationCount"] as? Int ?? 0) == 3,
+                  (sqlObj["enumCount"] as? Int ?? 0) == 1 else {
+                await failSelfTest("SQL DDL WebView did not parse & render expected schema: \(String(describing: sqlStateRaw))")
+            }
+
+            // Quick-Entry Shorthand Composer test (auto-infers FK type, adds index, adds FK relation, syncs to SQL sourceCode)
+            let shorthandJS = """
+            window.runSQLDDLAction('applyQuickShorthand', {
+              text: "invoices #0891B2\\n  id uuid pk\\n  order_id -> orders.id nn idx\\n  invoice_no varchar(40) uq nn\\n"
+            })
+            """
+            _ = try await sqlWebView.evaluateJavaScript(shorthandJS)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.isDirty,
+                  viewModel.sqlDDLTableCount == 5,
+                  viewModel.sqlDDLRelationCount == 4,
+                  viewModel.sourceCode.contains("CREATE TABLE invoices"),
+                  viewModel.sourceCode.contains("fk_invoices_orders"),
+                  viewModel.sourceCode.contains("idx_invoices_order_id") else {
+                await failSelfTest("Quick-Entry Shorthand Composer did not sync clean SQL DDL back to editor: tables=\(viewModel.sqlDDLTableCount) rels=\(viewModel.sqlDDLRelationCount)")
+            }
+
+            // Visual M:N Relationship creation test (auto-generates join table + composite PK + 2 FKs)
+            _ = try await sqlWebView.evaluateJavaScript("window.runSQLDDLAction('addTable', { name: 'tags' })")
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            _ = try await sqlWebView.evaluateJavaScript("""
+            window.runSQLDDLAction('createRelation', {
+              cardinality: 'N:M',
+              fromTable: 'orders',
+              toTable: 'tags',
+              joinTableName: 'order_tags',
+              onDelete: 'CASCADE'
+            })
+            """)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.sourceCode.contains("CREATE TABLE order_tags"),
+                  viewModel.sourceCode.contains("PRIMARY KEY (order_id, tag_id)") else {
+                await failSelfTest("M:N visual relation did not generate join table with composite PK")
+            }
+
+            // Dialect switch PostgreSQL -> SQL Server test
+            _ = try await sqlWebView.evaluateJavaScript("window.runSQLDDLAction('setDialect', { dialect: 'sqlserver' })")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.sqlDDLDialect == .sqlServer,
+                  viewModel.sourceCode.contains("UNIQUEIDENTIFIER"),
+                  viewModel.sourceCode.contains("NVARCHAR(") else {
+                await failSelfTest("Dialect switch to SQL Server did not convert types")
+            }
+
+            // Syntax switch SQL -> DBML test
+            _ = try await sqlWebView.evaluateJavaScript("window.runSQLDDLAction('setSyntax', { syntax: 'dbml' })")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.sqlDDLSyntax == .dbml,
+                  viewModel.sourceCode.contains("Table invoices"),
+                  viewModel.sourceCode.contains("Ref fk_invoices_orders:") else {
+                await failSelfTest("Syntax switch to DBML did not emit valid DBML")
+            }
+
+            // PlantUML ER export check (must conform to Design Code)
+            let pumlER = try await sqlWebView.evaluateJavaScript("window.exportPlantUMLER()") as? String ?? ""
+            guard pumlER.contains("!theme carbon-gray"),
+                  pumlER.contains("entity \"invoices\""),
+                  pumlER.contains("||--o{") else {
+                await failSelfTest("PlantUML ER export missing expected Design Code / entity / cardinality content")
+            }
+
+            // SVG export check
+            let sqlSVGBytes = try await viewModel.exportCurrentDiagramSVG()
+            let sqlSVGStr = String(data: sqlSVGBytes, encoding: .utf8) ?? ""
+            guard sqlSVGStr.contains("<svg"),
+                  sqlSVGStr.contains("invoices"),
+                  sqlSVGStr.contains("order_tags") else {
+                await failSelfTest("SQL DDL SVG export missing expected table cards")
+            }
+        } catch {
+            await failSelfTest("SQL DDL self-test threw: \(error.localizedDescription)")
         }
         viewModel.isDirty = false
 
