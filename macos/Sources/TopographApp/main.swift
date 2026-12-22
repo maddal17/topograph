@@ -456,6 +456,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
               let action = MarkdownFormatAction(rawValue: raw) else { return }
         viewModel.applyMarkdownFormat(action)
     }
+    @objc private func menuToggleLineComment(_ sender: Any?) { viewModel.applyEditorUtility(.toggleComment) }
+    @objc private func menuDuplicateLine(_ sender: Any?) { viewModel.applyEditorUtility(.duplicateLine) }
+    @objc private func menuMoveLineUp(_ sender: Any?) { viewModel.applyEditorUtility(.moveLineUp) }
+    @objc private func menuMoveLineDown(_ sender: Any?) { viewModel.applyEditorUtility(.moveLineDown) }
+    @objc private func menuExportMarkdownPDF(_ sender: Any?) { viewModel.exportMarkdownPDFPanel() }
+    @objc private func menuExportMarkdownHTML(_ sender: Any?) { viewModel.exportMarkdownHTMLPanel() }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -547,6 +553,14 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.workspaceFolderURL != nil
         case #selector(menuApplyMarkdownFormat(_:)):
             return viewModel.hasActiveDocument && viewModel.documentMode == .markdown
+        case #selector(menuToggleLineComment(_:)),
+             #selector(menuDuplicateLine(_:)),
+             #selector(menuMoveLineUp(_:)),
+             #selector(menuMoveLineDown(_:)):
+            return viewModel.hasActiveDocument
+        case #selector(menuExportMarkdownPDF(_:)),
+             #selector(menuExportMarkdownHTML(_:)):
+            return viewModel.hasActiveDocument && viewModel.documentMode == .markdown
         default:
             break
         }
@@ -636,6 +650,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         exportJPEG.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Export PNG (2×)…", action: #selector(menuExportPNG(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Export Vector SVG…", action: #selector(menuExportSVG(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Export Markdown as PDF…", action: #selector(menuExportMarkdownPDF(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "Export Markdown as HTML…", action: #selector(menuExportMarkdownHTML(_:)), keyEquivalent: "")
         fileMenuItem.submenu = fileMenu
 
         // Edit Menu (essential for responder-chain Cmd+C/V/X/A/Z in NSTextView)
@@ -669,6 +685,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         editMenu.addItem(.separator())
         let workspaceFindItem = editMenu.addItem(withTitle: "Find in Workspace…", action: #selector(menuOpenWorkspaceSearch(_:)), keyEquivalent: "f")
         workspaceFindItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        let commentItem = editMenu.addItem(withTitle: "Toggle Line Comment", action: #selector(menuToggleLineComment(_:)), keyEquivalent: "/")
+        commentItem.keyEquivalentModifierMask = [.command, .option]
+        let dupItem = editMenu.addItem(withTitle: "Duplicate Line / Selection", action: #selector(menuDuplicateLine(_:)), keyEquivalent: "d")
+        dupItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(withTitle: "Move Line Up  (⌥↑)", action: #selector(menuMoveLineUp(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "Move Line Down  (⌥↓)", action: #selector(menuMoveLineDown(_:)), keyEquivalent: "")
         editMenu.addItem(.separator())
         let mdFormatMenu = NSMenu(title: "Markdown Format")
         for action in MarkdownFormatAction.allCases {

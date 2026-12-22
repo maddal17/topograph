@@ -218,6 +218,8 @@ public final class StudioViewModel: ObservableObject {
     public var editorSelectedRange: NSRange = NSRange(location: 0, length: 0)
     @Published public var insertTextTrigger: (text: String, nonce: UUID)?
     @Published public var markdownFormatTrigger: (action: MarkdownFormatAction, nonce: UUID)? = nil
+    @Published public var editorUtilityTrigger: (action: EditorTextUtilityAction, nonce: UUID)? = nil
+    public var markdownExportBridge: MarkdownExportBridge? = nil
 
     @Published public var lastValidSVG: String = ""
     @Published public private(set) var lastValidSourceLineOffset: Int = 0
@@ -4241,6 +4243,64 @@ public final class StudioViewModel: ObservableObject {
             isTextVisible = true
         }
         markdownFormatTrigger = (action, UUID())
+    }
+
+    public func applyEditorUtility(_ action: EditorTextUtilityAction) {
+        guard hasActiveDocument else { return }
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
+        if !isTextVisible {
+            isTextVisible = true
+        }
+        editorUtilityTrigger = (action, UUID())
+    }
+
+    public func exportMarkdownPDFPanel() {
+        guard documentMode == .markdown else { return }
+        guard let bridge = markdownExportBridge else {
+            showTransientStatus("Open the Markdown preview pane first to export PDF", isWarning: true)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Export Markdown as PDF"
+        panel.nameFieldStringValue = "\(documentBaseName).pdf"
+        panel.allowedContentTypes = [.pdf]
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        guard panel.runModal() == .OK, let outURL = panel.url else { return }
+        Task { [weak self] in
+            do {
+                let data = try await bridge.createPDFData()
+                try data.write(to: outURL, options: .atomic)
+                self?.showTransientStatus("Exported PDF: \(outURL.lastPathComponent)")
+            } catch {
+                self?.presentErrorAlert(title: "PDF Export Failed", message: error.localizedDescription)
+            }
+        }
+    }
+
+    public func exportMarkdownHTMLPanel() {
+        guard documentMode == .markdown else { return }
+        guard let bridge = markdownExportBridge else {
+            showTransientStatus("Open the Markdown preview pane first to export HTML", isWarning: true)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Export Markdown as Standalone HTML"
+        panel.nameFieldStringValue = "\(documentBaseName).html"
+        panel.allowedContentTypes = [.html]
+        panel.directoryURL = currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL
+        guard panel.runModal() == .OK, let outURL = panel.url else { return }
+        let title = documentBaseName
+        Task { [weak self] in
+            do {
+                let html = try await bridge.createStandaloneHTML(title: title)
+                try html.write(to: outURL, atomically: true, encoding: .utf8)
+                self?.showTransientStatus("Exported HTML: \(outURL.lastPathComponent)")
+            } catch {
+                self?.presentErrorAlert(title: "HTML Export Failed", message: error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - Command Palette & Workspace Design-Code Linting

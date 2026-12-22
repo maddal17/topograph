@@ -1016,6 +1016,7 @@ struct StudioMainWindowView: View {
                 livePGCatalog: viewModel.documentMode == .sqlDDL ? viewModel.activePGCatalog : nil,
                 insertTextTrigger: viewModel.insertTextTrigger,
                 markdownFormatTrigger: viewModel.markdownFormatTrigger,
+                editorUtilityTrigger: viewModel.editorUtilityTrigger,
                 onSelectionChanged: { range in
                     viewModel.editorSelectedRange = range
                 },
@@ -1828,6 +1829,28 @@ struct StudioMainWindowView: View {
                     .help("Compare \(viewModel.documentMode.displayName) documents (⌥⇧⌘D)")
                 }
 
+                if viewModel.documentMode == .markdown && !viewModel.isCompareModeActive {
+                    Divider()
+                        .frame(height: 14)
+
+                    Menu {
+                        Button("Export PDF…") {
+                            viewModel.exportMarkdownPDFPanel()
+                        }
+                        Button("Export Standalone HTML…") {
+                            viewModel.exportMarkdownHTMLPanel()
+                        }
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.medium))
+                    }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .pointingHandCursor()
+                    .help("Export rendered Markdown (with embedded PlantUML diagrams) as PDF or HTML")
+                }
+
                 if viewModel.documentMode.isDiagramFormat {
                     Divider()
                         .frame(height: 14)
@@ -2448,6 +2471,9 @@ struct StudioMainWindowView: View {
                 },
                 onCopyText: { text, label in
                     viewModel.copyTextWithStatus(text, label: label)
+                },
+                onAttachExportBridge: { bridge in
+                    viewModel.markdownExportBridge = bridge
                 }
             )
 

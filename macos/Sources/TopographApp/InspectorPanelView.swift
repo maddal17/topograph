@@ -70,7 +70,9 @@ struct InspectorPanelView: View {
                     jsonDataInspectorView
                 case .plantUML:
                     plantUMLInspectorView
-                case .markdown, .swagger:
+                case .markdown:
+                    MarkdownOutlineInspectorView(viewModel: viewModel)
+                case .swagger:
                     documentSummaryInspectorView
                 }
             }

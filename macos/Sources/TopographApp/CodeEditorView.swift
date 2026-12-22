@@ -13,6 +13,7 @@ struct CodeEditorView: NSViewRepresentable {
     var livePGCatalog: PGDatabaseCatalog? = nil
     var insertTextTrigger: (text: String, nonce: UUID)? = nil
     var markdownFormatTrigger: (action: MarkdownFormatAction, nonce: UUID)? = nil
+    var editorUtilityTrigger: (action: EditorTextUtilityAction, nonce: UUID)? = nil
     var onSelectionChanged: ((NSRange) -> Void)? = nil
     var onRunStatementShortcut: (() -> Void)? = nil
     var onRunScriptShortcut: (() -> Void)? = nil
@@ -136,6 +137,11 @@ struct CodeEditorView: NSViewRepresentable {
             context.coordinator.lastMarkdownFormatNonce = fmt.nonce
             context.coordinator.applyMarkdownFormat(fmt.action)
         }
+
+        if let util = editorUtilityTrigger, util.nonce != context.coordinator.lastEditorUtilityNonce {
+            context.coordinator.lastEditorUtilityNonce = util.nonce
+            context.coordinator.applyEditorUtility(util.action)
+        }
     }
 
     @MainActor
@@ -152,6 +158,7 @@ struct CodeEditorView: NSViewRepresentable {
         var lastJumpNonce: UUID?
         var lastInsertNonce: UUID?
         var lastMarkdownFormatNonce: UUID?
+        var lastEditorUtilityNonce: UUID?
         private var lastReportedCursor: (line: Int, col: Int) = (1, 1)
 
         private lazy var autocompletePanel = AutocompletePopupController { [weak self] item in
@@ -182,6 +189,42 @@ struct CodeEditorView: NSViewRepresentable {
             guard parent.documentMode == .sqlDDL, let handler = parent.onRunScriptShortcut else { return false }
             handler()
             return true
+        }
+
+        func activeDocumentMode() -> DiagramDocumentMode {
+            parent.documentMode
+        }
+
+        func applyEditorUtility(_ action: EditorTextUtilityAction) {
+            guard let textView else { return }
+            let result: EditorTextEditResult?
+            switch action {
+            case .indent:
+                result = EditorTextUtilities.indentSelection(in: textView.string, selectedRange: textView.selectedRange())
+            case .dedent:
+                result = EditorTextUtilities.dedentSelection(in: textView.string, selectedRange: textView.selectedRange())
+            case .toggleComment:
+                result = EditorTextUtilities.toggleLineComment(
+                    in: textView.string,
+                    selectedRange: textView.selectedRange(),
+                    mode: parent.documentMode,
+                    jsonFlavor: parent.jsonDataFlavor
+                )
+            case .duplicateLine:
+                result = EditorTextUtilities.duplicateLineOrSelection(in: textView.string, selectedRange: textView.selectedRange())
+            case .moveLineUp:
+                result = EditorTextUtilities.moveLines(in: textView.string, selectedRange: textView.selectedRange(), direction: .up)
+            case .moveLineDown:
+                result = EditorTextUtilities.moveLines(in: textView.string, selectedRange: textView.selectedRange(), direction: .down)
+            }
+            guard let result else { return }
+            if textView.shouldChangeText(in: result.replacementRange, replacementString: result.replacementText) {
+                textView.textStorage?.replaceCharacters(in: result.replacementRange, with: result.replacementText)
+                textView.didChangeText()
+                textView.setSelectedRange(result.newSelectedRange)
+                textView.scrollRangeToVisible(result.newSelectedRange)
+            }
+            textView.window?.makeFirstResponder(textView)
         }
 
         func insertTextAtCursor(_ text: String) {
@@ -721,6 +764,8 @@ protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
     func dismissAutocompletePopup()
     func handleRunStatementShortcut() -> Bool
     func handleRunScriptShortcut() -> Bool
+    func activeDocumentMode() -> DiagramDocumentMode
+    func applyEditorUtility(_ action: EditorTextUtilityAction)
 }
 
 final class PlantUMLTextView: NSTextView {
@@ -764,6 +809,17 @@ final class PlantUMLTextView: NSTextView {
                 if autocompleteDelegate?.handleRunStatementShortcut() == true { return }
             }
         }
+        // Option+Up / Option+Down move active line(s) up or down
+        if event.modifierFlags.contains(.option) && !event.modifierFlags.contains(.command) {
+            if event.keyCode == 126 { // Up arrow
+                autocompleteDelegate?.applyEditorUtility(.moveLineUp)
+                return
+            }
+            if event.keyCode == 125 { // Down arrow
+                autocompleteDelegate?.applyEditorUtility(.moveLineDown)
+                return
+            }
+        }
         super.keyDown(with: event)
     }
 
@@ -779,11 +835,31 @@ final class PlantUMLTextView: NSTextView {
 
     override func insertTab(_ sender: Any?) {
         if autocompleteDelegate?.handleAutocompleteNavigation(.accept) == true { return }
-        insertText("  ", replacementRange: selectedRange())
+        let sel = selectedRange()
+        if sel.length > 0 && (string as NSString).substring(with: sel).contains("\n") {
+            autocompleteDelegate?.applyEditorUtility(.indent)
+            return
+        }
+        insertText("  ", replacementRange: sel)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        autocompleteDelegate?.applyEditorUtility(.dedent)
     }
 
     override func insertNewline(_ sender: Any?) {
         if autocompleteDelegate?.handleAutocompleteNavigation(.accept) == true { return }
+
+        if autocompleteDelegate?.activeDocumentMode() == .markdown,
+           let smart = EditorTextUtilities.markdownSmartNewline(in: string, selectedRange: selectedRange()) {
+            if shouldChangeText(in: smart.replacementRange, replacementString: smart.replacementText) {
+                textStorage?.replaceCharacters(in: smart.replacementRange, with: smart.replacementText)
+                didChangeText()
+                setSelectedRange(smart.newSelectedRange)
+                scrollRangeToVisible(smart.newSelectedRange)
+            }
+            return
+        }
 
         // Preserve leading indentation of the current line
         let nsText = string as NSString

@@ -57,6 +57,7 @@ struct TestRunner {
             try testMarkdownFormatter()
             try await testWorkspaceLintEngineAndCLI()
             try testIteration1EdgeCases()
+            try testEditorUtilitiesAndMarkdownOutline()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2309,5 +2310,67 @@ struct TestRunner {
         try assertEqual(clamped.replacementText, "**bold text**", "Out-of-bounds selection must clamp safely")
 
         print("  PASS testIteration1EdgeCases")
+    }
+
+    static func testEditorUtilitiesAndMarkdownOutline() throws {
+        print("Running testEditorUtilitiesAndMarkdownOutline...")
+        // Indent & dedent multi-line
+        let lines = "line1\nline2"
+        let ind = EditorTextUtilities.indentSelection(in: lines, selectedRange: NSRange(location: 0, length: (lines as NSString).length))
+        try assertEqual(ind.replacementText, "  line1\n  line2", "Multi-line indent must add 2 spaces per line")
+        let ded = EditorTextUtilities.dedentSelection(in: ind.replacementText, selectedRange: NSRange(location: 0, length: (ind.replacementText as NSString).length))
+        try assertEqual(ded.replacementText, "line1\nline2", "Multi-line dedent must remove 2 spaces per line")
+
+        // Mode-aware line comments
+        let pumlComment = EditorTextUtilities.toggleLineComment(in: "A -> B", selectedRange: NSRange(location: 0, length: 0), mode: .plantUML)
+        try assertEqual(pumlComment.replacementText, "' A -> B", "PlantUML comment uses '")
+        let pumlUncomment = EditorTextUtilities.toggleLineComment(in: pumlComment.replacementText, selectedRange: NSRange(location: 0, length: 0), mode: .plantUML)
+        try assertEqual(pumlUncomment.replacementText, "A -> B", "Uncomment restores PlantUML line")
+
+        let sqlComment = EditorTextUtilities.toggleLineComment(in: "SELECT 1;", selectedRange: NSRange(location: 0, length: 0), mode: .sqlDDL)
+        try assertEqual(sqlComment.replacementText, "-- SELECT 1;", "SQL comment uses --")
+
+        let mdComment = EditorTextUtilities.toggleLineComment(in: "Draft note", selectedRange: NSRange(location: 0, length: 0), mode: .markdown)
+        try assertEqual(mdComment.replacementText, "<!-- Draft note -->", "Markdown comment uses HTML comment")
+
+        // Duplicate line
+        let dup = EditorTextUtilities.duplicateLineOrSelection(in: "one\ntwo", selectedRange: NSRange(location: 2, length: 0))
+        try assertEqual(dup.replacementText, "one\none\n", "Duplicate line should repeat current line")
+
+        // Move line up / down
+        let movedDown = EditorTextUtilities.moveLines(in: "first\nsecond\nthird", selectedRange: NSRange(location: 1, length: 0), direction: .down)
+        try assertEqual(movedDown?.replacementText, "second\nfirst\n", "Move down should swap first two lines")
+        let movedUp = EditorTextUtilities.moveLines(in: "first\nsecond\nthird", selectedRange: NSRange(location: 7, length: 0), direction: .up)
+        try assertEqual(movedUp?.replacementText, "second\nfirst\n", "Move up should swap second line with first")
+
+        // Smart Markdown newline
+        let smartNum = EditorTextUtilities.markdownSmartNewline(in: "1. First step", selectedRange: NSRange(location: 13, length: 0))
+        try assertEqual(smartNum?.replacementText, "\n2. ", "Numbered list Return should auto-increment")
+        let smartTask = EditorTextUtilities.markdownSmartNewline(in: "- [x] Done task", selectedRange: NSRange(location: 15, length: 0))
+        try assertEqual(smartTask?.replacementText, "\n- [ ] ", "Task list Return should insert unchecked box")
+        let smartExit = EditorTextUtilities.markdownSmartNewline(in: "- ", selectedRange: NSRange(location: 2, length: 0))
+        try assertEqual(smartExit?.replacementText, "", "Return on empty list marker should clear marker")
+
+        // Markdown Outline parser (must ignore # comments inside fenced code blocks!)
+        let mdDoc = """
+        # Architecture Overview
+        Intro words here.
+
+        ```bash
+        # Not a heading inside code fence
+        echo hello
+        ```
+
+        ## Data Flow
+        ### Retry Policy
+        """
+        let outline = MarkdownOutlineParser.parse(mdDoc)
+        try assertEqual(outline.headings.count, 3, "Outline must ignore # comment inside fenced code block")
+        try assertEqual(outline.headings[0].level, 1, "First heading H1")
+        try assertEqual(outline.headings[1].title, "Data Flow", "Second heading title")
+        try assertEqual(outline.headings[2].level, 3, "Third heading H3")
+        try assertTrue(outline.wordCount > 0 && outline.readingMinutes >= 1, "Word count & reading time must be computed")
+
+        print("  PASS testEditorUtilitiesAndMarkdownOutline")
     }
 }

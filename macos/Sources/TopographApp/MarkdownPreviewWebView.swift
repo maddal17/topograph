@@ -231,6 +231,61 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
     }
 }
 
+@MainActor
+public final class MarkdownExportBridge {
+    weak var webView: WKWebView?
+
+    public func createPDFData() async throws -> Data {
+        guard let webView else {
+            throw NSError(domain: "MarkdownExportError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Markdown preview is not currently loaded."])
+        }
+        let config = WKPDFConfiguration()
+        return try await webView.pdf(configuration: config)
+    }
+
+    public func createStandaloneHTML(title: String) async throws -> String {
+        guard let webView else {
+            throw NSError(domain: "MarkdownExportError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Markdown preview is not currently loaded."])
+        }
+        let js = """
+        (function() {
+            var styles = Array.from(document.querySelectorAll('style')).map(function(s) { return s.outerHTML; }).join('\\n');
+            var bodyNode = document.querySelector('#content, .markdown-body, main, body');
+            var bodyHTML = bodyNode ? bodyNode.innerHTML : document.body.innerHTML;
+            return styles + '<!--TOPOGRAPH_SPLIT-->' + bodyHTML;
+        })();
+        """
+        let raw = try await webView.evaluateJavaScript(js) as? String ?? ""
+        let parts = raw.components(separatedBy: "<!--TOPOGRAPH_SPLIT-->")
+        let styles = parts.first ?? ""
+        let body = parts.count > 1 ? parts[1] : raw
+        let safeTitle = title
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        return """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="UTF-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+          <title>\(safeTitle)</title>
+          \(styles)
+          <style>
+            body { max-width: 920px; margin: 32px auto; padding: 0 24px; background: #ffffff; color: #1f2328; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; line-height: 1.6; }
+            .puml-block-toolbar { display: none !important; }
+          </style>
+        </head>
+        <body>
+          <article class="markdown-body">
+            \(body)
+          </article>
+        </body>
+        </html>
+        """
+    }
+}
+
 struct MarkdownPreviewWebView: NSViewRepresentable {
     var markdownSource: String
     var contentRevision: UInt64
@@ -248,6 +303,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var onReloadRequested: () -> Void
     var onResetZoomRequested: () -> Void
     var onCopyText: ((String, String) -> Void)? = nil
+    var onAttachExportBridge: ((MarkdownExportBridge?) -> Void)? = nil
 
     private static let messageNames = ["markdownRendered", "zoomChanged", "copyText"]
 
@@ -277,6 +333,10 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         webView.pageZoom = max(0.25, min(2.5, CGFloat(zoomPercent) / 100.0))
 
         context.coordinator.webView = webView
+        let exportBridge = MarkdownExportBridge()
+        exportBridge.webView = webView
+        context.coordinator.exportBridge = exportBridge
+        onAttachExportBridge?(exportBridge)
         context.coordinator.pendingSource = markdownSource
         context.coordinator.pendingRevision = contentRevision
         context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
@@ -338,6 +398,8 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.exportBridge?.webView = nil
+        coordinator.parent.onAttachExportBridge?(nil)
         for name in messageNames {
             nsView.configuration.userContentController.removeScriptMessageHandler(forName: name)
         }
@@ -347,6 +409,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: MarkdownPreviewWebView
         weak var webView: WKWebView?
+        var exportBridge: MarkdownExportBridge?
         var contentStore: MarkdownContentStore?
         var isLoaded = false
 

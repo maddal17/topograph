@@ -50,6 +50,8 @@ struct CommandPaletteSheetView: View {
 
         // Markdown Formatting (prioritized when actively editing Markdown)
         if viewModel.hasActiveDocument && viewModel.documentMode == .markdown {
+            cmds.append(StudioPaletteCommand(id: "md.exportPDF", title: "Markdown: Export as PDF…", category: "Markdown", systemImage: "doc.richtext") { viewModel.exportMarkdownPDFPanel() })
+            cmds.append(StudioPaletteCommand(id: "md.exportHTML", title: "Markdown: Export as Standalone HTML…", category: "Markdown", systemImage: "globe") { viewModel.exportMarkdownHTMLPanel() })
             for action in MarkdownFormatAction.allCases {
                 cmds.append(StudioPaletteCommand(
                     id: "md.\(action.rawValue)",
@@ -87,8 +89,12 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "file.templates", title: "Manage Templates…", category: "File", shortcut: "⇧⌘T", systemImage: "square.grid.2x2") { viewModel.openTemplateManager() }
         ])
 
-        // Search
+        // Search & Editing Utilities
         cmds.append(contentsOf: [
+            StudioPaletteCommand(id: "edit.comment", title: "Toggle Line Comment", category: "Edit", shortcut: "⌥⌘/", systemImage: "text.line.first.and.arrowtriangle.forward", isEnabled: viewModel.hasActiveDocument) { viewModel.applyEditorUtility(.toggleComment) },
+            StudioPaletteCommand(id: "edit.duplicate", title: "Duplicate Line / Selection", category: "Edit", shortcut: "⌘D", systemImage: "plus.square.on.square", isEnabled: viewModel.hasActiveDocument) { viewModel.applyEditorUtility(.duplicateLine) },
+            StudioPaletteCommand(id: "edit.moveUp", title: "Move Line Up", category: "Edit", shortcut: "⌥↑", systemImage: "arrow.up", isEnabled: viewModel.hasActiveDocument) { viewModel.applyEditorUtility(.moveLineUp) },
+            StudioPaletteCommand(id: "edit.moveDown", title: "Move Line Down", category: "Edit", shortcut: "⌥↓", systemImage: "arrow.down", isEnabled: viewModel.hasActiveDocument) { viewModel.applyEditorUtility(.moveLineDown) },
             StudioPaletteCommand(id: "search.workspace", title: "Search in Workspace", category: "Search", shortcut: "⇧⌘F", systemImage: "text.magnifyingglass", isEnabled: viewModel.workspaceFolderURL != nil) { viewModel.openWorkspaceSearch() },
             StudioPaletteCommand(id: "search.locate", title: "Locate Active File in Sidebar", category: "Search", shortcut: "⇧⌘L", systemImage: "scope", isEnabled: viewModel.workspaceFolderURL != nil && viewModel.currentFileURL != nil) { viewModel.locateActiveFileInSidebar() }
         ])
