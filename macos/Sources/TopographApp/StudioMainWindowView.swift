@@ -1825,7 +1825,7 @@ struct StudioMainWindowView: View {
                         )
                     }
                     .pointingHandCursor()
-                    .help("Compare \(viewModel.documentMode.displayName) documents (⇧⌘D)")
+                    .help("Compare \(viewModel.documentMode.displayName) documents (⌥⇧⌘D)")
                 }
 
                 if viewModel.documentMode.isDiagramFormat {
@@ -1993,7 +1993,7 @@ struct StudioMainWindowView: View {
 
     private var compareToolbarMenuActions: [NativeMenuAction] {
         var items: [NativeMenuAction] = [
-            .item(title: "Compare with File… (⇧⌘D)") {
+            .item(title: "Compare with File… (⌥⇧⌘D)") {
                 viewModel.openCompareFilePanel()
             },
             .item(title: "Compare with Git HEAD (⌥⌘D)", isEnabled: viewModel.canCompareActiveWithGitHead) {

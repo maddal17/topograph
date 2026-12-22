@@ -13,6 +13,7 @@
 | `⌥⇧⌘O` | Open Folder in New Window… |
 | `⌘P` | Quick Open File… |
 | `⌘S` / `⇧⌘S` / `⌥⌘S` | Save / Save As / Save All |
+| `⌘W` / `⇧⌘W` | Close Active Tab / Close Window |
 | `⇧⌘T` | Manage Templates… |
 | `⇧⌘C` | Copy Diagram as JPEG |
 | `⇧⌘E` | Export High-Res JPEG… |
@@ -48,7 +49,7 @@
 ### Compare, SQL, Git & Help
 | Shortcut | Action |
 | --- | --- |
-| `⇧⌘D` | Compare with File… *(View menu)* |
+| `⌥⇧⌘D` | Compare with File… |
 | `⌥⌘D` | Compare with Git HEAD |
 | `⌘↩` | Run SQL Statement at Cursor |
 | `⇧⌘↩` | Run Full SQL Script |

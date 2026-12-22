@@ -356,6 +356,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuNavigateBack(_ sender: Any?) { viewModel.navigateBack() }
     @objc private func menuNavigateForward(_ sender: Any?) { viewModel.navigateForward() }
     @objc private func menuCloseFolder(_ sender: Any?) { viewModel.closeWorkspaceFolder() }
+    @objc private func menuCloseTab(_ sender: Any?) { viewModel.closeActiveTab() }
     @objc private func menuSaveDocument(_ sender: Any?) { viewModel.saveDocument() }
     @objc private func menuSaveDocumentAs(_ sender: Any?) { viewModel.saveDocumentAs() }
     @objc private func menuSaveAllDocuments(_ sender: Any?) { viewModel.saveAllDocuments() }
@@ -488,6 +489,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.canNavigateForward
         case #selector(menuSaveDocument(_:)),
              #selector(menuSaveDocumentAs(_:)),
+             #selector(menuCloseTab(_:)),
              #selector(menuZoomIn(_:)),
              #selector(menuZoomOut(_:)),
              #selector(menuZoomReset(_:)),
@@ -618,6 +620,10 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(withTitle: "New Folder…", action: #selector(menuNewFolder(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Close Folder", action: #selector(menuCloseFolder(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Close Tab", action: #selector(menuCloseTab(_:)), keyEquivalent: "w")
+        let closeWinItem = fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        closeWinItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Save", action: #selector(menuSaveDocument(_:)), keyEquivalent: "s")
         let saveAs = fileMenu.addItem(withTitle: "Save As…", action: #selector(menuSaveDocumentAs(_:)), keyEquivalent: "s")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
@@ -727,7 +733,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         viewMenu.addItem(withTitle: "Navigate Forward", action: #selector(menuNavigateForward(_:)), keyEquivalent: "]")
         viewMenu.addItem(.separator())
         let compareFileItem = viewMenu.addItem(withTitle: "Compare with File…", action: #selector(menuCompareWithFile(_:)), keyEquivalent: "d")
-        compareFileItem.keyEquivalentModifierMask = [.command, .shift]
+        compareFileItem.keyEquivalentModifierMask = [.command, .shift, .option]
         let compareGitItem = viewMenu.addItem(withTitle: "Compare with Git HEAD", action: #selector(menuCompareWithGitHead(_:)), keyEquivalent: "d")
         compareGitItem.keyEquivalentModifierMask = [.command, .option]
         let showGitItem = viewMenu.addItem(withTitle: "Toggle Git Changes & Commits", action: #selector(menuShowGitSidebar(_:)), keyEquivalent: "g")

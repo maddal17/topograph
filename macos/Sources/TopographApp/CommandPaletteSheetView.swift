@@ -83,6 +83,7 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "file.save", title: "Save Active File", category: "File", shortcut: "⌘S", systemImage: "square.and.arrow.down", isEnabled: viewModel.hasActiveDocument) { viewModel.saveDocument() },
             StudioPaletteCommand(id: "file.saveAs", title: "Save As…", category: "File", shortcut: "⇧⌘S", systemImage: "square.and.arrow.down.on.square", isEnabled: viewModel.hasActiveDocument) { viewModel.saveDocumentAs() },
             StudioPaletteCommand(id: "file.saveAll", title: "Save All Open Files", category: "File", shortcut: "⌥⌘S", systemImage: "tray.full", isEnabled: viewModel.hasAnyUnsavedChanges) { viewModel.saveAllDocuments() },
+            StudioPaletteCommand(id: "file.closeTab", title: "Close Active Tab", category: "File", shortcut: "⌘W", systemImage: "xmark.square", isEnabled: viewModel.hasActiveDocument) { viewModel.closeActiveTab() },
             StudioPaletteCommand(id: "file.templates", title: "Manage Templates…", category: "File", shortcut: "⇧⌘T", systemImage: "square.grid.2x2") { viewModel.openTemplateManager() }
         ])
 
@@ -111,7 +112,7 @@ struct CommandPaletteSheetView: View {
 
         // Compare & Git
         cmds.append(contentsOf: [
-            StudioPaletteCommand(id: "compare.file", title: "Compare with File…", category: "Compare", shortcut: "⇧⌘D", systemImage: "square.on.square.dashed", isEnabled: viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode) { viewModel.openCompareFilePanel() },
+            StudioPaletteCommand(id: "compare.file", title: "Compare with File…", category: "Compare", shortcut: "⌥⇧⌘D", systemImage: "square.on.square.dashed", isEnabled: viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode) { viewModel.openCompareFilePanel() },
             StudioPaletteCommand(id: "compare.gitHead", title: "Compare with Git HEAD", category: "Compare", shortcut: "⌥⌘D", systemImage: "arrow.triangle.branch", isEnabled: viewModel.canCompareActiveWithGitHead) { viewModel.compareActiveWithGitHead() },
             StudioPaletteCommand(id: "compare.saved", title: "Compare Unsaved vs. Saved on Disk", category: "Compare", systemImage: "doc.badge.clock", isEnabled: viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode && viewModel.canCompareSavedOnDisk) { viewModel.startCompareWithSavedOnDisk() },
             StudioPaletteCommand(id: "compare.paste", title: "Compare with Pasted Code…", category: "Compare", systemImage: "doc.on.clipboard", isEnabled: viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode) { viewModel.openCompareSnapshotSheet() },

@@ -36,6 +36,7 @@ struct ShortcutsPopoverView: View {
                 ShortcutCheatItem(keys: "⌘S", label: "Save Active File"),
                 ShortcutCheatItem(keys: "⇧⌘S", label: "Save As…"),
                 ShortcutCheatItem(keys: "⌥⌘S", label: "Save All"),
+                ShortcutCheatItem(keys: "⌘W / ⇧⌘W", label: "Close Tab / Window"),
                 ShortcutCheatItem(keys: "⇧⌘C", label: "Copy Diagram as JPEG"),
                 ShortcutCheatItem(keys: "⇧⌘E", label: "Export High-Res JPEG…")
             ]
@@ -76,6 +77,7 @@ struct ShortcutsPopoverView: View {
             title: "Compare, SQL, Git & Help",
             items: [
                 ShortcutCheatItem(keys: "⌥⌘D", label: "Compare with Git HEAD"),
+                ShortcutCheatItem(keys: "⌥⇧⌘D", label: "Compare with File…"),
                 ShortcutCheatItem(keys: "⇧⌘D", label: "Database Navigator"),
                 ShortcutCheatItem(keys: "⌘↩", label: "Run SQL Statement at Cursor"),
                 ShortcutCheatItem(keys: "⇧⌘↩", label: "Run Full SQL Script"),

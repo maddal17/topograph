@@ -56,6 +56,7 @@ struct TestRunner {
             try testOpenAPIAndStructuredDataDiff()
             try testMarkdownFormatter()
             try await testWorkspaceLintEngineAndCLI()
+            try testIteration1EdgeCases()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2273,5 +2274,40 @@ struct TestRunner {
         try assertEqual(cliExitOK, 0, "CLI directory validate must return 0 on clean workspace")
 
         print("  PASS testWorkspaceLintEngineAndCLI")
+    }
+
+    static func testIteration1EdgeCases() throws {
+        print("Running testIteration1EdgeCases...")
+        // JSON Pointer unescaping (~1 -> /, ~0 -> ~)
+        let doc: [String: Any] = [
+            "components": [
+                "schemas": [
+                    "a/b~c": ["type": "string"]
+                ]
+            ]
+        ]
+        try assertTrue(WorkspaceLintEngine.resolveJSONPointer("#/components/schemas/a~1b~0c", in: doc), "JSON Pointer must unescape ~1 and ~0")
+        try assertTrue(!WorkspaceLintEngine.resolveJSONPointer("#/components/schemas/missing", in: doc), "Missing JSON Pointer must return false")
+
+        // Quoted !include with !section suffix
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("TopographIter1-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try "@startuml\n@enduml".write(to: dir.appendingPathComponent("shared.puml"), atomically: true, encoding: .utf8)
+        let pumlWithSection = "@startuml\n!include \"shared.puml\" ' comment\n!include shared.puml!MySub\n@enduml"
+        let issues = WorkspaceLintEngine.lintFile(url: dir.appendingPathComponent("main.puml"), content: pumlWithSection, workspaceRoot: dir)
+        try assertTrue(issues.isEmpty, "Valid quoted and sectioned !include directives must not trigger errors")
+
+        // CRLF Markdown heading & list formatting preservation
+        let crlfDoc = "# Title\r\nBody line\r\n"
+        let h2 = MarkdownFormatter.computeEdit(for: .heading2, in: crlfDoc, selectedRange: NSRange(location: 2, length: 0))
+        try assertEqual(h2.replacementText, "## Title\r\n", "CRLF line endings must be preserved when switching heading level")
+
+        // Out-of-bounds NSRange clamping
+        let clamped = MarkdownFormatter.computeEdit(for: .bold, in: "hi", selectedRange: NSRange(location: 99, length: 50))
+        try assertEqual(clamped.replacementText, "**bold text**", "Out-of-bounds selection must clamp safely")
+
+        print("  PASS testIteration1EdgeCases")
     }
 }

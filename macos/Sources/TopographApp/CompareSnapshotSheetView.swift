@@ -20,14 +20,34 @@ struct CompareSnapshotSheetView: View {
 
     private var validationError: String? {
         guard !trimmedSource.isEmpty else {
-            return "Paste or type a \(viewModel.documentMode == .bpmn ? "BPMN 2.0 XML" : "PlantUML") diagram to use as Base (A)."
+            return "Paste or type a \(viewModel.documentMode.displayName) snippet to use as Base (A)."
         }
-        let detected = BPMNSupport.detectMode(for: nil, content: trimmedSource)
-        if detected != viewModel.documentMode {
-            return "Format mismatch: active diagram is \(viewModel.documentMode == .bpmn ? "BPMN 2.0" : "PlantUML"), but pasted snippet looks like \(detected == .bpmn ? "BPMN 2.0" : "PlantUML")."
+        if !viewModel.documentMode.isStructuredCompareMode {
+            let detected = BPMNSupport.detectMode(for: nil, content: trimmedSource)
+            if detected != viewModel.documentMode {
+                return "Format mismatch: active diagram is \(viewModel.documentMode.displayName), but pasted snippet looks like \(detected.displayName)."
+            }
+            if viewModel.documentMode == .bpmn, let err = BPMNXMLValidator.validate(sourceText) {
+                return "BPMN XML error at line \(err.line): \(err.message)"
+            }
         }
-        if viewModel.documentMode == .bpmn, let err = BPMNXMLValidator.validate(sourceText) {
-            return "BPMN XML error at line \(err.line): \(err.message)"
+        return nil
+    }
+
+    private var validationWarning: String? {
+        guard !trimmedSource.isEmpty else { return nil }
+        switch viewModel.documentMode {
+        case .swagger:
+            if let err = SwaggerValidator.validate(sourceText) {
+                return "Note: Base spec reported warning (line \(err.line)): \(err.message)"
+            }
+        case .jsonData:
+            let flavor = JSONDataSupport.detectFlavor(for: nil, content: sourceText)
+            if flavor == .json, let err = JSONDataValidator.validate(sourceText, url: nil, flavor: flavor) {
+                return "Note: Base JSON syntax issue (line \(err.line)): \(err.message)"
+            }
+        default:
+            break
         }
         return nil
     }
@@ -36,10 +56,10 @@ struct CompareSnapshotSheetView: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(theme.isBlueprint ? "COMPARE // PASTED BASE SNAPSHOT" : "Compare with Pasted Diagram")
+                    Text(theme.isBlueprint ? "COMPARE // PASTED BASE SNAPSHOT" : "Compare with Pasted \(viewModel.documentMode.displayName)")
                         .font(theme.isBlueprint ? .system(size: 13, weight: .bold, design: .monospaced) : .headline)
                         .foregroundStyle(theme.primaryText)
-                    Text("Base (A) will be overlaid against your active \(viewModel.documentMode == .bpmn ? "BPMN 2.0" : "PlantUML") diagram as Target (B).")
+                    Text("Base (A) will be compared against your active \(viewModel.documentMode.displayName) document as Target (B).")
                         .font(.caption)
                         .foregroundStyle(theme.secondaryText)
                 }
@@ -86,6 +106,10 @@ struct CompareSnapshotSheetView: View {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(theme.accentAmber)
+                } else if let warn = validationWarning {
+                    Label(warn, systemImage: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
             .padding(14)
@@ -118,8 +142,11 @@ struct CompareSnapshotSheetView: View {
         .onAppear {
             if sourceText.isEmpty, let clip = NSPasteboard.general.string(forType: .string) {
                 let trimmed = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && BPMNSupport.detectMode(for: nil, content: trimmed) == viewModel.documentMode {
-                    sourceText = clip
+                if !trimmed.isEmpty {
+                    let detected = BPMNSupport.detectMode(for: nil, content: trimmed)
+                    if viewModel.documentMode.isStructuredCompareMode || detected == viewModel.documentMode {
+                        sourceText = clip
+                    }
                 }
             }
         }

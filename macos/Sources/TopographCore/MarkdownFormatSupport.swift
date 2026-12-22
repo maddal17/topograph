@@ -317,12 +317,13 @@ public enum MarkdownFormatter {
     }
 
     private static func splitPreservingTrailingNewline(_ block: String) -> (lines: [String], trailingNewline: String) {
+        // In Swift, "\r\n" is a single extended grapheme cluster, so use UTF-16 counts safely.
         if block.hasSuffix("\r\n") {
-            let body = String(block.dropLast(2))
+            let body = String(block.utf16.dropLast(2)) ?? block
             return (body.components(separatedBy: "\r\n"), "\r\n")
         }
         if block.hasSuffix("\n") {
-            let body = String(block.dropLast(1))
+            let body = String(block.utf16.dropLast(1)) ?? block
             return (body.components(separatedBy: "\n"), "\n")
         }
         return (block.components(separatedBy: "\n"), "")
@@ -364,7 +365,8 @@ public enum MarkdownFormatter {
             return targetPrefix + remainder
         }
 
-        let replacement = transformed.joined(separator: "\n") + trailing
+        let sep = trailing == "\r\n" ? "\r\n" : "\n"
+        let replacement = transformed.joined(separator: sep) + trailing
         let newLen = (replacement as NSString).length - (trailing as NSString).length
         let newSel = range.length == 0
             ? NSRange(location: blockRange.location + newLen, length: 0)
@@ -430,7 +432,8 @@ public enum MarkdownFormatter {
             }
         }
 
-        let replacement = transformed.joined(separator: "\n") + trailing
+        let sep = trailing == "\r\n" ? "\r\n" : "\n"
+        let replacement = transformed.joined(separator: sep) + trailing
         let contentLen = max(0, (replacement as NSString).length - (trailing as NSString).length)
         let newSel = range.length == 0
             ? NSRange(location: blockRange.location + contentLen, length: 0)

@@ -1562,7 +1562,11 @@ public final class StudioViewModel: ObservableObject {
     @discardableResult
     public func saveDocument() -> Bool {
         if let url = currentFileURL {
-            return writeContent(to: url)
+            let saved = writeContent(to: url)
+            if saved && workspaceFolderURL != nil {
+                runWorkspaceLint(silent: true)
+            }
+            return saved
         }
         return saveDocumentAs()
     }
@@ -1614,6 +1618,7 @@ public final class StudioViewModel: ObservableObject {
             NSDocumentController.shared.noteNewRecentDocumentURL(buffer.url)
             if workspaceFolderURL != nil {
                 refreshWorkspaceTree(silent: true)
+                runWorkspaceLint(silent: true)
             } else {
                 refreshGitStatus()
             }
@@ -3521,6 +3526,16 @@ public final class StudioViewModel: ObservableObject {
             }
         }
         return true
+    }
+
+    public func closeActiveTab() {
+        guard hasActiveDocument else { return }
+        if let active = openEditorsList.first(where: \.isActive) {
+            closeOpenEditor(active)
+        } else {
+            guard confirmDiscardUntitledIfDirty() else { return }
+            clearToWelcomePage()
+        }
     }
 
     public func closeOpenEditor(_ item: OpenEditorItem) {
