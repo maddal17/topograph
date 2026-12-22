@@ -3,8 +3,3 @@
 *.user
 macos/.build/
 macos/dist/
-windows/.vs/
-windows/dist/
-windows/**/bin/
-windows/**/obj/
-TestResults/

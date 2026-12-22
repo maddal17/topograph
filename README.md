@@ -1,36 +1,50 @@
-# Topograph
+# Topograph (macOS)
 
-Native **macOS** and **Windows** systems & process drafting studio for **PlantUML**, **BPMN 2.0**, **Whiteboard (draw.io)**, **SQL DDL / DBML**, **Markdown**, and **Swagger / OpenAPI**, featuring real-time vector preview, interactive BPMN token simulation, dbdiagram-style SQL ER visualization with visual schema authoring & Quick-Entry shorthand composer, offline Markdown and Swagger UI WebViews, a Blueprint CAD theme, bidirectional visual parameter editing, an IDE workspace explorer with Quick Open, high-resolution JPEG/PNG/SVG export, and a headless CLI (`topograph`).
+Native **macOS** systems & process drafting studio for **PlantUML**, **BPMN 2.0**, **Whiteboard (draw.io)**, **SQL DDL / DBML**, **Markdown**, **Swagger / OpenAPI**, and **JSON / YAML / HTTP / TOML** — featuring real-time vector preview, interactive BPMN token simulation, a local Docker PostgreSQL workbench, live embedded PlantUML diagrams in Markdown, 5-format Compare Mode, Git Source Control, Command Palette, Workspace Design-Code Linting, an in-app Manual, high-resolution JPEG/PNG/SVG export, and a headless CLI (`topograph`).
+
+> **Note:** The Windows version lives in its own separate repository: https://github.com/maddal17/topograph-win
 
 ## Repository Layout
 
-- `macos/` — Native macOS app (`Swift` + `AppKit` + `SwiftUI` + `WKWebView`), `TopographCore`, `topograph` CLI, and `TopographCoreTests`.
-- `windows/` — Native Windows app (`.NET 10 WPF` + `WebView2` + `AvalonEdit` + `SixLabors.ImageSharp`), portable `Topograph.Core`, `topograph.exe` CLI, `Topograph.Core.Tests` (xUnit), packaging script (`scripts/build.ps1`), and Inno Setup installer (`scripts/installer.iss`).
-- `shared/` — Cross-platform webview assets shared by macOS and Windows:
-  - `shared/bpmn/` — Offline `bpmn-js` modeler + `bpmn-js-token-simulation` bundle.
-  - `shared/compare/` — Visual diff overlay viewer (`compare.html`).
-  - `shared/drawio/` — Offline draw.io / Topograph SVG Whiteboard (`whiteboard.html`).
-  - `shared/markdown/` — Offline `marked` GitHub-Flavored Markdown reader (`markdown.html`).
-  - `shared/plantuml/` — Interactive SVG pan/zoom/hit-test viewport (`viewport.html`).
-  - `shared/sqlddl/` — Offline dbdiagram-style SQL DDL & DBML ER canvas, visual column/FK builder, Quick-Entry composer, and multi-dialect converter (`sqlddl.html`).
-  - `shared/swagger/` — Offline `swagger-ui-dist` OpenAPI 3.1 / 3.0 / 2.0 viewer (`swagger.html`) with fast native JSON parsing.
+- `macos/` — Native macOS application (`Swift` + `AppKit` + `SwiftUI` + `WKWebView`), core library, headless CLI (`topograph`), build/packaging scripts, and automated test suite.
+- `shared/` — Offline webview assets and documentation bundled into `Topograph.app/Contents/Resources/`:
+  - `shared/bpmn/` — Offline `bpmn-js` modeler + token simulation bundle.
+  - `shared/compare/` — Visual diff overlay viewer.
+  - `shared/drawio/` — Offline draw.io whiteboard viewer/editor.
+  - `shared/json/` — Offline JSON / YAML / HTTP / TOML structured data inspector.
+  - `shared/manual/` — Searchable in-app Topograph Manual chapters (with live embedded PlantUML diagrams).
+  - `shared/markdown/` — Offline GitHub-Flavored Markdown renderer with live embedded PlantUML support.
+  - `shared/plantuml/` — Interactive SVG pan/zoom/hit-test viewport.
+  - `shared/sqlddl/` — Offline dbdiagram-style SQL DDL & DBML ER canvas and dialect converter.
+  - `shared/swagger/` — Offline OpenAPI 3.1 / 3.0 / Swagger 2.0 viewer.
 
 ## Features
 
-- **Modeling & Document Modes**:
-  - **PlantUML** (`.puml`, `.plantuml`, `.iuml`, `.wsd`, `.pu`): Real-time local PicoWeb SVG rendering, local `!include` resolution, syntax highlighting, context-aware autocomplete (`⌃Space` on macOS / `Ctrl+Space` on Windows), right-click **Go to Code**, and bidirectional Visual Parameters Inspector.
-  - **BPMN 2.0** (`.bpmn`, `.bpmn2`): Two-way XML & visual canvas modeling, XML validation with line numbers, and interactive **Token Simulation** ("run marbles").
-  - **SQL DDL & DBML** (`.sql`, `.ddl`, `.dbml`): dbdiagram-style interactive ER canvas with crow's-foot connectors, drag-to-connect Foreign Keys (1:1, 1:N, auto M:N join tables), visual Table/Column/Index Inspector, **Quick-Entry Composer** (compact shorthand → clean SQL DDL/DBML with inferred FK types & auto-named constraints/indexes), instant **SQL ↔ DBML** & 5-dialect conversion (**PostgreSQL**, **MySQL**, **SQL Server**, **Oracle**, **SQLite**), context-aware SQL autocomplete, and **Export to PlantUML ER**.
-  - **Markdown** (`.md`, `.markdown`, `.mdown`, `.mkd`): Live GitHub-Flavored Markdown WebView preview with local image and relative file link support, Light / Grid / Dark backdrops, and native zoom.
-  - **Swagger / OpenAPI** (`*swagger*.json`, `*openapi*.json`, and OpenAPI JSON/YAML specs): Offline Swagger UI WebView supporting OpenAPI 3.1, 3.0, and Swagger 2.0, fast native JSON parsing for multi-MB specs, operation filtering, endpoint telemetry, and native `pageZoom`.
-- **Blueprint CAD & Native Themes**: Toggle between the dark engineering **Blueprint CAD** theme and OS-native styling (`⌥⌘T` on macOS / `Ctrl+Alt+T` on Windows).
-- **IDE Workspace Explorer & Quick Open**: Left **Activity Bar** (Files / Quick Open / Source Control), **Open Editors** & editor tab bar with VS Code-style **Preview vs. Pinned tabs** (`Close`, `Close All to the Right`, `Close All`), editor-header breadcrumbs, multi-file unsaved buffers, filesystem watcher, customizable **Beside / Below** viewer placement, **Whole Screen** preview mode (`⇧⌘F` / `Esc`), and fuzzy **Quick Open** (`⌘P` / `Ctrl+P`).
-- **High-DPI Export**: Opaque RGB JPEG (`1×`–`4×` or custom pixel width with embedded DPI metadata), `2×` PNG, vector SVG, and clipboard JPEG copy.
-- **Headless CLI (`topograph`)**: Render PNG/JPEG/SVG, validate PlantUML & BPMN 2.0 XML, encode payloads, and list templates with optional `--json` output.
+- **Streamlined File-Type Start Screen**: Quick-start cards organized by file type with per-card template dropdowns, recent workspaces, and direct links to the Manual and Keyboard Shortcuts.
+- **PlantUML** (`.puml`, `.plantuml`, `.iuml`, `.wsd`, `.pu`): Real-time local PicoWeb SVG rendering (with tracked lifecycle & orphan cleanup), `!include` resolution, syntax highlighting, autocomplete (`⌃Space`), right-click **Go to Code**, and bidirectional Visual Parameters Inspector.
+- **BPMN 2.0** (`.bpmn`, `.bpmn2`): Two-way visual/XML modeling, validation with line numbers, CallActivity drill-down, and interactive **Token Simulation**.
+- **Whiteboard** (`.drawio`, `.topograph`): Freeform architecture sketches with snap-to-grid, shapes, connectors, and Format Inspector.
+- **SQL DDL, DBML & Local PostgreSQL Workbench** (`.sql`, `.ddl`, `.dbml`):
+  - Visual ER canvas with drag-to-connect Foreign Keys, Quick-Entry composer, and **SQL ↔ DBML** conversion across PostgreSQL, MySQL, SQL Server, Oracle, and SQLite.
+  - Local Docker PostgreSQL Navigator (`⇧⌘D`), SQL Query Console (`⌘↩` statement / `⇧⌘↩` script / `EXPLAIN ANALYZE`), typed data grid with CSV/JSON/Markdown export, and query history.
+  - **Reverse-Engineer live PG schema → ER Diagram**, **Diff active SQL or EF Core snapshot vs. live local PG DB** with generated `ALTER TABLE` migration SQL, and **EF Core Migrations Extractor**.
+- **Markdown** (`.md`, `.markdown`, `.mdown`, `.mkd`):
+  - Offline GFM preview with **live embedded PlantUML SVG blocks** (cached by SHA-256 content hash).
+  - Dedicated **Markdown Formatting Toolbar** & **Edit → Markdown Format** menu (`⇧⌘B` Bold, `⌘I` Italic, `⇧⌘K` Inline Code, `⌘K` Link, Headings, Lists, Task Checklists, Blockquotes, Table, Code Block, and one-click PlantUML block insertion).
+  - **Smart List Continuation**, **Markdown Outline & Diagrams Inspector (`⌘3`)**, and **PDF / Standalone HTML export**.
+- **Swagger / OpenAPI** (JSON & YAML): Offline OpenAPI 3.1 / 3.0 / Swagger 2.0 viewer with fast native validation and **BREAKING vs. NON-BREAKING** contract Compare Mode.
+- **JSON, YAML, HTTP & TOML / INI**: Tree & Table views, quick formatting/conversion actions, and HTTP request review cards.
+- **5-Format Compare Mode**: Visual overlays for PlantUML & BPMN plus structural diffs for SQL/DBML (with migration SQL), OpenAPI (JSON & YAML), and JSON/YAML/TOML (`⌥⇧⌘D` file, `⌥⌘D` Git `HEAD`, saved on disk, pasted snippet, live snapshot, or live PG DB).
+- **Productivity & Workspace Tooling**:
+  - **Multi-window sessions** sharing a single PlantUML engine (`⇧⌘N`, `⌥⇧⌘O`), Recent Workspaces, native tab close (`⌘W` / `⇧⌘W`), preview vs. pinned tabs, and breadcrumbs.
+  - **In-Editor Find & Replace** (`⌘F` / `⌥⌘F`), **Workspace Full-Text Search** (`⇧⌘F`), **Quick Open** (`⌘P`), **Command Palette** (`⇧⌘P`), and smart editing (`Tab`/`⇧Tab` indent/dedent, `⌥⌘/` toggle comment, `⌘D` duplicate line, `⌥↑`/`⌥↓` move lines).
+  - **Git Source Control** (`⇧⌘G`): working tree changes (including unsaved edits), staging, commit & push, branch creation, history, and diff against `HEAD` or commits.
+  - **Workspace Design-Code Linting** (`⇧⌘I`): live cross-file checks with optional `.topograph.json` configuration (broken `!include`, PlantUML design-code rules, unresolved BPMN `callActivity`, SQL missing PK / unindexed FK, broken OpenAPI `$ref`).
+  - **In-App Manual (`⇧⌘/`)** and **Keyboard Shortcuts Cheat Sheet (`⌘/`)**.
+- **High-DPI Export**: Opaque RGB JPEG (`1×`–`4×` or custom pixel width with DPI metadata), `2×` PNG, vector SVG, and clipboard JPEG copy.
 
-## macOS Build & Install
+## Requirements
 
-### Requirements
 - macOS 14.0+ and Apple Command Line Tools (`swiftc`)
 - Runtime dependencies:
 
@@ -38,53 +52,42 @@ Native **macOS** and **Windows** systems & process drafting studio for **PlantUM
 brew install openjdk plantuml graphviz
 ```
 
-### Commands
+*(Optional: Docker Desktop for the local PostgreSQL Workbench.)*
+
+## Build, Test & Install
 
 ```bash
-# Build, test, and install /Applications/Topograph.app + /opt/homebrew/bin/topograph
-make macos-install
+# Build, run all automated tests, and install /Applications/Topograph.app + /opt/homebrew/bin/topograph
+make install   # (or: make macos-install)
 
-# Run macOS core & CLI tests only
-make macos-test
+# Build and run automated tests only
+make test      # (or: make macos-test)
 
-# Launch GUI self-test
+# Run live GUI self-test
 "/Applications/Topograph.app/Contents/MacOS/TopographApp" --self-test-ui
 ```
-
-## Windows Build & Package
-
-### Requirements
-- Windows 10/11 (x64) with [.NET 10 SDK](https://dotnet.microsoft.com/) (or cross-build on macOS/Linux via .NET SDK with `EnableWindowsTargeting=true`)
-- Runtime dependencies on Windows:
-  - Java 17+ (`Temurin` / `OpenJDK`)
-  - [Graphviz](https://graphviz.org/download/)
-  - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (preinstalled on Windows 11)
-
-### Commands
-
-```powershell
-# Run core & CLI xUnit tests
-dotnet test windows/Topograph.sln
-
-# Build Release solution
-dotnet build windows/Topograph.sln -c Release
-
-# On Windows: test, publish self-contained win-x64, bundle plantuml.jar, and zip
-./windows/scripts/build.ps1
-```
-
-From macOS/Linux, you can also run `make windows-test`, `make windows-build`, or `make windows-publish` (produces `windows/dist/Topograph-win-x64.zip`).
 
 ## Headless CLI (`topograph`)
 
 ```bash
+# Render PNG, High-DPI JPEG, or SVG
 topograph render diagram.puml -o diagram.png --scale 2 --json
 topograph render diagram.puml -o diagram.jpg --width 1600 --json
 topograph render diagram.puml -o diagram.svg
-topograph validate diagram.puml --json
+
+# Validate a single file (with optional lint rules)
+topograph validate diagram.puml --lint --json
 topograph validate process.bpmn --json
-topograph validate swagger.json --json
-topograph validate README.md --json
+topograph validate schema.sql --lint --json
+
+# Lint an entire workspace directory in CI
+topograph validate ./my-diagrams --json
+topograph validate ./my-diagrams --strict
+
+# Extract PostgreSQL DDL from EF Core migrations
+topograph extract-ddl ./Migrations -o schema.sql --json
+
+# Other utilities
 topograph encode diagram.puml
 topograph templates --json
 ```
