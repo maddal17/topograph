@@ -273,6 +273,7 @@ private struct QuickOpenRow: View {
         case .sqlDDL: return "cylinder.split.1x2"
         case .markdown: return "doc.richtext"
         case .swagger: return "curlybraces.square"
+        case .jsonData: return "curlybraces"
         default: return "doc.plaintext"
         }
     }
@@ -285,6 +286,7 @@ private struct QuickOpenRow: View {
         case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
         case .markdown: return theme.isDark ? Color.indigo : Color.purple
         case .swagger: return theme.isDark ? Color.mint : Color.green
+        case .jsonData: return theme.isDark ? Color.teal : Color.cyan
         default: return theme.secondaryText
         }
     }
@@ -298,6 +300,9 @@ private struct QuickOpenRow: View {
             return candidate.node.url.pathExtension.lowercased() == "dbml" ? "DBML" : "SQL"
         case .markdown: return "MD"
         case .swagger: return "API"
+        case .jsonData:
+            let ext = candidate.node.url.pathExtension.uppercased()
+            return ext.isEmpty ? "JSON" : ext
         default:
             let ext = candidate.node.url.pathExtension.uppercased()
             return ext.isEmpty ? "FILE" : ext
@@ -312,6 +317,7 @@ private struct QuickOpenRow: View {
         case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
         case .markdown: return theme.isDark ? Color.indigo : Color.purple
         case .swagger: return theme.isDark ? Color.mint : Color.green
+        case .jsonData: return theme.isDark ? Color.teal : Color.cyan
         default: return theme.secondaryText
         }
     }

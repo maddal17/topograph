@@ -29,6 +29,18 @@ public enum BPMNSupport {
             if (ext == "json" || ext == "yaml" || ext == "yml") && SwaggerValidator.isSwaggerContent(content) {
                 return .swagger
             }
+            if JSONDataSupport.allExtensions.contains(ext) {
+                return .jsonData
+            }
+            if ext == "log" && JSONDataSupport.isJSONLineLogContent(content) {
+                return .jsonData
+            }
+        }
+
+        if let name = url?.lastPathComponent.lowercased() {
+            if name == ".eslintrc" || name == ".babelrc" || name == ".prettierrc" || name == ".env" || name.hasPrefix(".env.") {
+                return .jsonData
+            }
         }
 
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,6 +64,10 @@ public enum BPMNSupport {
 
         if SQLDDLSupport.isSQLDDLContent(content) {
             return .sqlDDL
+        }
+
+        if url == nil && JSONDataSupport.isJSONOrAdjacentContent(content) {
+            return .jsonData
         }
 
         return .plantUML

@@ -176,11 +176,60 @@ struct SettingsSheetView: View {
                         .toggleStyle(.switch)
                         .controlSize(.small)
                     }
+
+                    settingsCard(title: "Local PostgreSQL Docker Sandbox") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Container").font(.caption2).foregroundStyle(.secondary)
+                                    TextField("pg-sandbox-db", text: $viewModel.pgDockerConfig.containerName)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Port").font(.caption2).foregroundStyle(.secondary)
+                                    TextField("5439", value: $viewModel.pgDockerConfig.port, format: .number)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .frame(width: 78)
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("User").font(.caption2).foregroundStyle(.secondary)
+                                    TextField("postgres", text: $viewModel.pgDockerConfig.user)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Default DB").font(.caption2).foregroundStyle(.secondary)
+                                    TextField("sandbox", text: $viewModel.pgDockerConfig.database)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sandbox Folder (docker-compose.yml)").font(.caption2).foregroundStyle(.secondary)
+                                TextField("~/iyb_projects/pg-sandbox", text: $viewModel.pgDockerConfig.sandboxDirectory)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                            }
+                            HStack {
+                                Spacer()
+                                Button("Save PG Settings") {
+                                    viewModel.pgSelectedDatabase = viewModel.pgDockerConfig.database
+                                    viewModel.persistWindowLayoutPreferences()
+                                    viewModel.refreshPGDockerStatus()
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
                 }
                 .padding(18)
             }
         }
-        .frame(width: 500, height: 500)
+        .frame(width: 520, height: 620)
         .background(theme.windowBackground)
         .preferredColorScheme(viewModel.appearanceTheme.preferredColorScheme)
         .tint(theme.accent)

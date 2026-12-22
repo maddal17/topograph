@@ -17,7 +17,9 @@ struct FolderSidebarView: View {
             navigatorHeader
             Rectangle().fill(theme.hairline).frame(height: 1)
 
-            if viewModel.sidebarTab == .git {
+            if viewModel.sidebarTab == .database {
+                DatabaseNavigatorSidebarView(viewModel: viewModel)
+            } else if viewModel.sidebarTab == .git {
                 if viewModel.workspaceFolderURL != nil {
                     GitSidebarView(viewModel: viewModel)
                 } else {
@@ -47,7 +49,11 @@ struct FolderSidebarView: View {
 
     private var navigatorHeader: some View {
         HStack(spacing: 6) {
-            Text(viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")
+            Text(
+                viewModel.sidebarTab == .database
+                    ? "DATABASE"
+                    : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")
+            )
                 .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
                 .tracking(0.8)
                 .foregroundStyle(theme.secondaryText)
@@ -905,6 +911,8 @@ private struct FileTreeRowView: View {
             return "doc.richtext"
         case .swagger:
             return "curlybraces.square"
+        case .jsonData:
+            return "curlybraces"
         case .textDocument:
             return "doc.plaintext"
         case .other:
@@ -928,6 +936,8 @@ private struct FileTreeRowView: View {
             return theme.isBlueprint ? Color.indigo : Color.purple
         case .swagger:
             return theme.isBlueprint ? Color.mint : Color.green
+        case .jsonData:
+            return theme.isDark ? Color.teal : Color.cyan
         case .textDocument:
             return theme.secondaryText
         case .other:
@@ -1078,6 +1088,7 @@ private struct OpenEditorSidebarRow: View {
         case .sqlDDL: return "cylinder.split.1x2"
         case .markdown: return "doc.richtext"
         case .swagger: return "curlybraces.square"
+        case .jsonData: return "curlybraces"
         case .plantUML: return "doc.plaintext"
         }
     }
@@ -1089,6 +1100,7 @@ private struct OpenEditorSidebarRow: View {
         case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
         case .markdown: return theme.isDark ? Color.indigo : Color.purple
         case .swagger: return theme.isDark ? Color.mint : Color.green
+        case .jsonData: return theme.isDark ? Color.teal : Color.cyan
         case .plantUML: return theme.accent
         }
     }

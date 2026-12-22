@@ -16,6 +16,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case sqlDDL = "SQL DDL"
     case dbml = "DBML"
     case markdown = "Markdown"
+    case jsonData = "JSON / Data"
+    case httpRequest = "HTTP / JSON"
     case custom = "Custom"
 
     public var id: String { rawValue }
@@ -26,6 +28,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .whiteboard: return .whiteboard
         case .sqlDDL, .dbml: return .sqlDDL
         case .markdown: return .markdown
+        case .jsonData, .httpRequest: return .jsonData
         default: return .plantUML
         }
     }
@@ -37,6 +40,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .sqlDDL: return "sql"
         case .dbml: return "dbml"
         case .markdown: return "md"
+        case .jsonData: return "json"
+        case .httpRequest: return "http"
         default: return "puml"
         }
     }
@@ -58,6 +63,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .sqlDDL: return "cylinder.split.1x2"
         case .dbml: return "tablecells.badge.ellipsis"
         case .markdown: return "doc.richtext"
+        case .jsonData: return "curlybraces"
+        case .httpRequest: return "network"
         case .custom: return "doc.text"
         }
     }
@@ -79,6 +86,8 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .sqlDDL: return "schema"
         case .dbml: return "schema"
         case .markdown: return "document"
+        case .jsonData: return "data"
+        case .httpRequest: return "requests"
         case .custom: return "diagram"
         }
     }
@@ -806,6 +815,20 @@ public final class TemplateStore: Sendable {
             name: "DBML Schema",
             kind: .dbml,
             code: SQLDDLSupport.starterEcommerceDBML,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "json-sample",
+            name: "JSON Document",
+            kind: .jsonData,
+            code: JSONDataSupport.starterJSON,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "http-requests",
+            name: "HTTP Requests (.http)",
+            kind: .httpRequest,
+            code: JSONDataSupport.starterHTTPRequests,
             isBuiltIn: true
         ),
         DiagramTemplate(

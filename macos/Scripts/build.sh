@@ -126,6 +126,12 @@ if [ -d "$REPO_ROOT/shared/sqlddl" ]; then
     echo "  Bundled shared SQL DDL / DBML schema designer resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/json" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/json"
+    cp -R "$REPO_ROOT/shared/json" "$DIST_APP/Contents/Resources/json"
+    echo "  Bundled shared JSON & structured data inspector resources."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

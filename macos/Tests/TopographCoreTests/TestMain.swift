@@ -45,6 +45,8 @@ struct TestRunner {
             try testMarkdownAndSwaggerSupport()
             try testFileTypeFiltersWhiteboardAndFileCommits()
             try await testSQLDDLAndDBMLSupport()
+            try await testJSONDataAndAdjacentFormats()
+            try await testEFMigrationExtractorAndPGDocker()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1312,7 +1314,7 @@ struct TestRunner {
         }
 
         let plainJSONURL = URL(fileURLWithPath: "/tmp/package.json")
-        try assertEqual(WorkspaceScanner.classifyFile(url: plainJSONURL, isDirectory: false), .textDocument, "package.json must remain .textDocument")
+        try assertEqual(WorkspaceScanner.classifyFile(url: plainJSONURL, isDirectory: false), .jsonData, "package.json must classify as .jsonData")
 
         // 2. Mode detection
         try assertEqual(BPMNSupport.detectMode(for: mdURL, content: "# Title"), .markdown, "Markdown file must detect .markdown mode")
@@ -1516,5 +1518,218 @@ struct TestRunner {
         try assertEqual(onlySQL.count, 2, "Workspace .sqlDDL filter must show both .sql and .dbml files")
 
         print("  PASS testSQLDDLAndDBMLSupport")
+    }
+
+    static func testJSONDataAndAdjacentFormats() async throws {
+        print("Running testJSONDataAndAdjacentFormats...")
+
+        // 1. Swagger/OpenAPI precedence must remain intact for .json / .yaml / .yml
+        let openAPIJSON = """
+        {"openapi":"3.0.3","info":{"title":"Demo","version":"1.0"},"paths":{}}
+        """
+        let openAPIURL = URL(fileURLWithPath: "/tmp/api.json")
+        try assertEqual(BPMNSupport.detectMode(for: openAPIURL, content: openAPIJSON), .swagger, "OpenAPI JSON must still route to .swagger")
+        let swaggerYAMLURL = URL(fileURLWithPath: "/tmp/swagger.yaml")
+        try assertEqual(BPMNSupport.detectMode(for: swaggerYAMLURL, content: "swagger: '2.0'\npaths: {}\n"), .swagger, "Swagger YAML must still route to .swagger")
+
+        // 2. Non-Swagger JSON, JSONC, JSONL, YAML, HTTP, TOML, INI, JSON-line log
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/data.json"), content: "{\"ok\":true}"), .jsonData, "Regular .json must route to .jsonData")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/app.yaml"), content: "service: billing\nport: 8080\n"), .jsonData, "Non-Swagger .yaml must route to .jsonData")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/req.http"), content: JSONDataSupport.starterHTTPRequests), .jsonData, ".http must route to .jsonData")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/app.log"), content: "{\"level\":\"info\",\"msg\":\"boot\"}\n"), .jsonData, "JSON-line .log must route to .jsonData")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/cfg.toml"), content: "[server]\nport = 8080\n"), .jsonData, ".toml must route to .jsonData")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/.eslintrc"), content: "{\"rules\":{}}"), .jsonData, ".eslintrc must route to .jsonData")
+
+        // 3. Validators report line-numbered errors
+        try assertTrue(JSONDataValidator.validate("{\n  \"a\": 1,\n}\n", flavor: .json) != nil, "Strict JSON must flag trailing comma")
+        try assertTrue(JSONDataValidator.validate("{\n  // ok\n  \"a\": 1,\n}\n", flavor: .jsonc) == nil, "JSONC must allow comments and trailing commas")
+        let badJSONL = JSONDataValidator.validate("{\"id\":1}\n{bad}\n", flavor: .jsonl)
+        try assertEqual(badJSONL?.line, 2, "JSONL validator must report line 2 error")
+        let badHTTP = """
+        POST https://example.com/api
+        Content-Type: application/json
+
+        {
+          "broken":
+        }
+        """
+        try assertTrue(JSONDataValidator.validate(badHTTP, flavor: .http) != nil, ".http validator must catch invalid embedded JSON body")
+
+        // 4. Formatter & highlighter
+        let pretty = try JSONDataFormatter.prettyPrintJSON("{\"b\":2,\"a\":1}", sortedKeys: true)
+        try assertTrue(pretty.contains("\"a\" : 1") || pretty.contains("\"a\": 1"), "Formatter must pretty-print and sort keys")
+        let minified = try JSONDataFormatter.minifyJSON("{\n  \"a\": 1\n}")
+        try assertEqual(minified, "{\"a\":1}", "Minify must compact JSON")
+        let tokens = StructuredDataSyntaxHighlighter.tokenize("{\"key\": 42, \"ok\": true}", flavor: .json)
+        try assertTrue(!tokens.isEmpty, "Syntax highlighter must emit tokens")
+
+        // 5. CLI validate
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TopographJSONTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let jsonFile = tempRoot.appendingPathComponent("sample.json")
+        try "{\"hello\":\"world\"}".write(to: jsonFile, atomically: true, encoding: .utf8)
+        let cliCode = await TopographCLI.run(arguments: ["topograph", "validate", jsonFile.path, "--json"])
+        try assertEqual(cliCode, 0, "CLI validate must succeed on valid .json")
+
+        let scan = WorkspaceScanner.scan(rootURL: tempRoot)
+        let filtered = WorkspaceScanner.flattenVisible(
+            root: scan.rootNode,
+            expandedPaths: WorkspaceScanner.allDirectoryPaths(in: scan.rootNode),
+            searchQuery: "",
+            fileTypeFilter: .jsonData
+        )
+        try assertEqual(filtered.count, 1, "Workspace .jsonData filter must include sample.json")
+
+        print("  PASS testJSONDataAndAdjacentFormats")
+    }
+
+    static func testEFMigrationExtractorAndPGDocker() async throws {
+        print("Running testEFMigrationExtractorAndPGDocker...")
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TopographEFTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let snapURL = tempRoot.appendingPathComponent("SampleDbContextModelSnapshot.cs")
+        let snapCS = #"""
+        using Microsoft.EntityFrameworkCore;
+        using Microsoft.EntityFrameworkCore.Infrastructure;
+        namespace Sample.Migrations {
+          partial class SampleDbContextModelSnapshot : ModelSnapshot {
+            protected override void BuildModel(ModelBuilder modelBuilder) {
+              modelBuilder.HasDefaultSchema("sample_db");
+              NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "sample_db", "item_status", new[] { "draft", "active" });
+              modelBuilder.Entity("Sample.Order", b => {
+                b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint").HasColumnName("id");
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+                b.Property<string>("Code").IsRequired().HasMaxLength(32).HasColumnType("character varying(32)").HasColumnName("code");
+                b.Property<string>("Status").IsRequired().HasColumnType("item_status").HasColumnName("status").HasDefaultValue("draft");
+                b.Property<uint>("RowVersion").IsConcurrencyToken().HasColumnType("xid").HasColumnName("xmin");
+                b.OwnsOne("Sample.OrderMeta", "Meta", b1 => {
+                  b1.ToJson("meta");
+                });
+                b.OwnsOne("Sample.OrderVersion", "Version", b1 => {
+                  b1.Property<long>("OrderId").HasColumnType("bigint").HasColumnName("id");
+                  b1.Property<int>("Major").HasColumnType("integer").HasColumnName("version_major");
+                  b1.HasKey("OrderId");
+                  b1.ToTable("orders", "sample_db");
+                  b1.WithOwner().HasForeignKey("OrderId");
+                });
+                b.HasKey("Id");
+                b.HasAlternateKey("Code");
+                b.HasIndex("Status", "Id").IsDescending(false, true).HasFilter("status <> 'draft'").HasDatabaseName("ix_orders_status_id");
+                b.ToTable("orders", "sample_db", t => {
+                  t.HasComment("Customer orders");
+                  t.HasCheckConstraint("ck_orders_code", "length(code) > 0");
+                });
+              });
+              modelBuilder.Entity("Sample.OrderDetail", b => {
+                b.Property<long>("OrderId").HasColumnType("bigint").HasColumnName("order_id");
+                b.Property<string>("Note").HasColumnType("text").HasColumnName("note");
+                b.HasKey("OrderId");
+                b.ToTable("order_details", "sample_db");
+              });
+              modelBuilder.Entity("Sample.OrderDetail", b => {
+                b.HasOne("Sample.Order", "Order").WithOne("Detail").HasForeignKey("Sample.OrderDetail", "OrderId").OnDelete(DeleteBehavior.Cascade).IsRequired();
+              });
+            }
+          }
+        }
+        """#
+        try snapCS.write(to: snapURL, atomically: true, encoding: .utf8)
+
+        let res = try EFMigrationExtractor.extract(from: snapURL, idempotent: true)
+        try assertEqual(res.tableCount, 2, "Should extract 2 tables")
+        try assertEqual(res.relationCount, 1, "Should resolve 1:1 2-arg HasForeignKey")
+        try assertEqual(res.enumCount, 1, "Should extract 1 PostgreSQL enum")
+        try assertTrue(res.sql.contains("CREATE SCHEMA IF NOT EXISTS sample_db;"), "Must emit schema")
+        try assertTrue(res.sql.contains("item_status"), "Must emit enum")
+        try assertTrue(res.sql.contains("meta jsonb"), "Must emit OwnsOne.ToJson column")
+        try assertTrue(res.sql.contains("version_major integer"), "Must emit inline OwnsOne column")
+        let ordersBlock = res.sql.components(separatedBy: "CREATE TABLE IF NOT EXISTS sample_db.orders (").dropFirst().first?.components(separatedBy: ");").first ?? ""
+        let idOccurrences = ordersBlock.components(separatedBy: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("id ") }.count
+        try assertEqual(idOccurrences, 1, "Inline OwnsOne owner PK must not duplicate id column in orders")
+        try assertTrue(!res.sql.contains("xmin"), "Must omit PostgreSQL system column xmin")
+        try assertTrue(res.sql.contains("CHECK (length(code) > 0)"), "Must emit check constraint")
+        try assertTrue(res.sql.contains("UNIQUE (code)"), "Must emit alternate key")
+        try assertTrue(res.sql.contains("DESC") && res.sql.contains("WHERE status <> 'draft'"), "Must emit descending + filtered index")
+        try assertTrue(res.sql.contains("COMMENT ON TABLE sample_db.orders"), "Must emit table comment")
+        try assertTrue(res.sql.contains("FOREIGN KEY (order_id) REFERENCES sample_db.orders (id)"), "Must emit deferred FK")
+
+        // Dollar-quoted DO $$ blocks must pass SQLDDLValidator
+        let err = SQLDDLValidator.validate(res.sql)
+        try assertTrue(err == nil, "Extracted idempotent SQL DDL must pass SQLDDLValidator: \(String(describing: err?.message))")
+
+        // CLI extract-ddl
+        let outSQL = tempRoot.appendingPathComponent("extracted.sql")
+        let cliCode = await TopographCLI.run(arguments: ["topograph", "extract-ddl", snapURL.path, "-o", outSQL.path, "--json"])
+        try assertEqual(cliCode, 0, "CLI extract-ddl must succeed")
+        try assertTrue(FileManager.default.fileExists(atPath: outSQL.path), "CLI extract-ddl must write output file")
+
+        // DBeaver workbench helpers: statement extraction (quotes, comments, dollar-quotes, selection, line offset)
+        let multiSQL = """
+        -- header
+        SELECT 'a;b' AS txt;
+
+        SELECT id
+        FROM sample_db.orders
+        WHERE code = 'X';
+
+        DO $$
+        BEGIN
+          PERFORM 1;
+        END $$;
+        """
+        let nsMulti = multiSQL as NSString
+        let secondOffset = nsMulti.range(of: "FROM sample_db.orders").location
+        let st2 = PGSQLStatementHelper.extractStatement(in: multiSQL, selectedRange: NSRange(location: secondOffset, length: 0))
+        try assertTrue(st2.sql.hasPrefix("SELECT id"), "Should extract second statement, got: \(st2.sql)")
+        try assertEqual(st2.startLine, 4, "Second statement should start on line 4")
+
+        let dollarOffset = nsMulti.range(of: "PERFORM 1").location
+        let stDollar = PGSQLStatementHelper.extractStatement(in: multiSQL, selectedRange: NSRange(location: dollarOffset, length: 0))
+        try assertTrue(stDollar.sql.hasPrefix("DO $$") && stDollar.sql.hasSuffix("$$;"), "Dollar-quoted block must stay intact")
+
+        let selRange = nsMulti.range(of: "SELECT 'a;b'")
+        let stSel = PGSQLStatementHelper.extractStatement(in: multiSQL, selectedRange: selRange)
+        try assertEqual(stSel.sql, "SELECT 'a;b'", "Explicit selection must be returned verbatim")
+
+        // Workbench mode auto-detection
+        try assertEqual(SQLDDLSupport.detectRecommendedWorkbenchMode(for: nil, content: "CREATE TABLE t (id int);", syntax: .sql), .erDiagram, "DDL must default to ER mode")
+        try assertEqual(SQLDDLSupport.detectRecommendedWorkbenchMode(for: nil, content: "-- CREATE TABLE fake\nSELECT * FROM t;", syntax: .sql), .console, "Query with comment must default to Console mode")
+        try assertEqual(SQLDDLSupport.detectRecommendedWorkbenchMode(for: nil, content: "Table t { id int }", syntax: .dbml), .erDiagram, "DBML must default to ER mode")
+
+        // NULL sentinel vs empty string in CSV output
+        let csvOut = "a,b,c\n\(PGDockerRunner.nullSentinel),,42\n"
+        let parsedCSV = PGDockerRunner.parseCSVOutput(csvOut)
+        try assertEqual(parsedCSV.columns, ["a", "b", "c"], "CSV columns mismatch")
+        try assertEqual(parsedCSV.rows.first?[0], PGDockerRunner.nullSentinel, "SQL NULL must remain sentinel")
+        try assertEqual(parsedCSV.rows.first?[1], "", "Empty string must remain empty string")
+        try assertEqual(parsedCSV.rows.first?[2], "42", "Numeric value mismatch")
+
+        // Live catalog autocomplete (schema.table & alias.column)
+        let mockCatalog = PGDatabaseCatalog(
+            database: "demo",
+            schemas: [
+                PGSchemaNode(id: "demo.sales", name: "sales", tables: [
+                    PGTableNode(id: "demo.sales.orders", schema: "sales", name: "orders", tableType: "TABLE", columns: [
+                        PGColumnNode(id: "c1", name: "order_id", dataType: "uuid", isNullable: false, isPrimaryKey: true),
+                        PGColumnNode(id: "c2", name: "total_cents", dataType: "bigint", isNullable: false, isPrimaryKey: false)
+                    ])
+                ])
+            ]
+        )
+        let schemaQuery = "SELECT * FROM sales."
+        let schemaComp = SQLDDLAutocompleteEngine.complete(in: schemaQuery, cursorUTF16Offset: (schemaQuery as NSString).length, forceTrigger: true, liveCatalog: mockCatalog)
+        try assertTrue(schemaComp.items.contains(where: { $0.label == "orders" }), "schema. must suggest live table orders")
+
+        let aliasQuery = "SELECT o. FROM sales.orders o"
+        let dotCursor = (aliasQuery as NSString).range(of: "o.").location + 2
+        let aliasComp = SQLDDLAutocompleteEngine.complete(in: aliasQuery, cursorUTF16Offset: dotCursor, forceTrigger: true, liveCatalog: mockCatalog)
+        try assertTrue(aliasComp.items.contains(where: { $0.label == "order_id" }) && aliasComp.items.contains(where: { $0.label == "total_cents" }), "alias. must suggest live columns")
+
+        print("  PASS testEFMigrationExtractorAndPGDocker")
     }
 }

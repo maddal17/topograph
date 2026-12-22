@@ -9,6 +9,7 @@ public enum WorkspaceFileKind: String, Sendable, Equatable {
     case sqlDDL
     case markdown
     case swagger
+    case jsonData
     case textDocument
     case other
 }
@@ -22,6 +23,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
     case sqlDDL = "SQL / DBML"
     case markdown = "Markdown"
     case swagger = "Swagger"
+    case jsonData = "JSON / Data"
 
     public var id: String { rawValue }
 
@@ -35,6 +37,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .sqlDDL: return "SQL"
         case .markdown: return "MD"
         case .swagger: return "API"
+        case .jsonData: return "JSON"
         }
     }
 
@@ -48,6 +51,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .sqlDDL: return "SQL DDL / DBML (.sql / .ddl / .dbml)"
         case .markdown: return "Markdown (.md)"
         case .swagger: return "Swagger / OpenAPI"
+        case .jsonData: return "JSON / Data (.json / .yaml / .http / .toml)"
         }
     }
 
@@ -70,6 +74,8 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
             return node.kind == .markdown
         case .swagger:
             return node.kind == .swagger
+        case .jsonData:
+            return node.kind == .jsonData
         }
     }
 }
@@ -116,9 +122,10 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
     public var isSQLDDLFile: Bool { kind == .sqlDDL }
     public var isMarkdownFile: Bool { kind == .markdown }
     public var isSwaggerFile: Bool { kind == .swagger }
+    public var isJSONDataFile: Bool { kind == .jsonData }
     public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL }
     public var isEditableText: Bool {
-        kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL || kind == .markdown || kind == .swagger || kind == .textDocument
+        kind == .plantUML || kind == .bpmn || kind == .whiteboard || kind == .sqlDDL || kind == .markdown || kind == .swagger || kind == .jsonData || kind == .textDocument
     }
 }
 
@@ -196,6 +203,7 @@ public enum WorkspaceScanner {
     public static let bpmnExtensions: Set<String> = BPMNSupport.bpmnExtensions
     public static let whiteboardExtensions: Set<String> = ["drawio", "topograph"]
     public static let sqlDDLExtensions: Set<String> = SQLDDLSupport.extensions
+    public static let jsonDataExtensions: Set<String> = JSONDataSupport.allExtensions
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
     public static let textDocumentExtensions: Set<String> = ["md", "markdown", "txt", "adoc", "rst", "json", "yaml", "yml", "xml", "csv"]
     private static let ignoredDirectories: Set<String> = [
@@ -242,6 +250,13 @@ public enum WorkspaceScanner {
         }
         if isSwaggerFilename(url) {
             return .swagger
+        }
+        if jsonDataExtensions.contains(ext) {
+            return .jsonData
+        }
+        let lowerName = url.lastPathComponent.lowercased()
+        if lowerName == ".eslintrc" || lowerName == ".babelrc" || lowerName == ".prettierrc" || lowerName == ".env" || lowerName.hasPrefix(".env.") {
+            return .jsonData
         }
         if textDocumentExtensions.contains(ext) {
             return .textDocument

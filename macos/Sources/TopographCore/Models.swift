@@ -7,6 +7,7 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case sqlDDL
     case markdown
     case swagger
+    case jsonData
 
     public var isDiagramFormat: Bool {
         self == .plantUML || self == .bpmn || self == .whiteboard || self == .sqlDDL

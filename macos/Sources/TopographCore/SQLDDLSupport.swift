@@ -156,6 +156,74 @@ public enum SQLDDLSupport {
     );
     """
 
+    public static let blankSQLConsole = """
+    -- SQL Query Console (Cmd+Return: Run Statement | Shift+Cmd+Return: Run Script)
+
+    SELECT table_schema, count(*) AS table_count
+    FROM information_schema.tables
+    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+    GROUP BY 1
+    ORDER BY 1;
+    """
+
+    private static let ddlObjectRegex = try! NSRegularExpression(
+        pattern: #"(?i)\bcreate\s+(?:or\s+replace\s+)?(?:unlogged\s+|temp(?:orary)?\s+)?(?:table|type)\b"#,
+        options: []
+    )
+
+    public static func detectRecommendedWorkbenchMode(
+        for url: URL?,
+        content: String,
+        syntax: SQLSchemaSyntax
+    ) -> SQLWorkbenchViewMode {
+        if syntax == .dbml { return .erDiagram }
+        let stripped = stripSQLComments(content)
+        let ns = stripped as NSString
+        if ddlObjectRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: ns.length)) != nil {
+            return .erDiagram
+        }
+        return .console
+    }
+
+    private static func stripSQLComments(_ text: String) -> String {
+        let chars = Array(text)
+        var out: [Character] = []
+        out.reserveCapacity(chars.count)
+        var i = 0
+        var inLine = false
+        var inBlock = false
+        var inSingle = false
+        while i < chars.count {
+            let ch = chars[i]
+            let next: Character = i + 1 < chars.count ? chars[i + 1] : "\0"
+            if inLine {
+                if ch == "\n" { inLine = false; out.append(ch) }
+                i += 1
+                continue
+            }
+            if inBlock {
+                if ch == "*" && next == "/" { inBlock = false; i += 2; continue }
+                i += 1
+                continue
+            }
+            if inSingle {
+                out.append(ch)
+                if ch == "'" {
+                    if next == "'" { out.append(next); i += 2; continue }
+                    inSingle = false
+                }
+                i += 1
+                continue
+            }
+            if ch == "-" && next == "-" { inLine = true; i += 2; continue }
+            if ch == "/" && next == "*" { inBlock = true; i += 2; continue }
+            if ch == "'" { inSingle = true; out.append(ch); i += 1; continue }
+            out.append(ch)
+            i += 1
+        }
+        return String(out)
+    }
+
     public static let blankDBML = """
     // Topograph DBML Schema
     Table entities {
@@ -439,6 +507,41 @@ public enum SQLDDLValidator {
                 continue
             }
 
+            // PostgreSQL dollar-quoted blocks: $$ ... $$ or $tag$ ... $tag$
+            if ch == "$" {
+                var tagEnd = i + 1
+                while tagEnd < count {
+                    let tc = chars[tagEnd]
+                    if tc == "$" {
+                        break
+                    }
+                    if !(tc.isLetter || tc.isNumber || tc == "_") {
+                        tagEnd = -1
+                        break
+                    }
+                    tagEnd += 1
+                }
+                if tagEnd >= i + 1 && tagEnd < count && chars[tagEnd] == "$" {
+                    let tag = Array(chars[i...tagEnd])
+                    let startLine = line
+                    i = tagEnd + 1
+                    var closed = false
+                    while i <= count - tag.count {
+                        if chars[i] == "\n" { line += 1 }
+                        if chars[i] == "$" && Array(chars[i..<(i + tag.count)]) == tag {
+                            i += tag.count
+                            closed = true
+                            break
+                        }
+                        i += 1
+                    }
+                    if !closed {
+                        return DiagramSyntaxError(line: startLine, message: "Unclosed dollar-quoted block \(String(tag)).")
+                    }
+                    continue
+                }
+            }
+
             // Brackets / Parens / Braces
             if ch == "(" || ch == "{" || ch == "[" {
                 stack.append((ch, line))
@@ -539,6 +642,14 @@ public enum SQLDDLSyntaxHighlighter {
 }
 
 /// Context-aware autocomplete engine for SQL DDL & DBML code editing.
+public enum SQLWorkbenchViewMode: String, CaseIterable, Identifiable, Sendable {
+    case console = "Console"
+    case erDiagram = "ER"
+    case split = "Split"
+
+    public var id: String { rawValue }
+}
+
 public enum SQLDDLAutocompleteEngine {
     private static let tableExtractRegex = try! NSRegularExpression(
         pattern: #"(?im)(?:create\s+(?:or\s+replace\s+)?(?:unlogged\s+|temp(?:orary)?\s+)?table\s+(?:if\s+not\s+exists\s+)?|^\s*table\s+)([A-Za-z0-9_."`\[\]-]+)"#,
@@ -585,6 +696,28 @@ public enum SQLDDLAutocompleteEngine {
         ("ON DELETE RESTRICT", "Block parent deletion while children exist"),
         ("ON DELETE SET NULL", "Nullify FK when parent is deleted"),
         ("ON UPDATE CASCADE", "Propagate parent key updates"),
+        ("SELECT ", "Query rows from tables"),
+        ("FROM ", "Source table or subquery"),
+        ("WHERE ", "Filter rows"),
+        ("JOIN ", "Join another table"),
+        ("LEFT JOIN ", "Left outer join"),
+        ("INNER JOIN ", "Inner join"),
+        ("GROUP BY ", "Aggregate rows by columns"),
+        ("ORDER BY ", "Sort result rows"),
+        ("HAVING ", "Filter aggregated groups"),
+        ("LIMIT ", "Limit returned rows"),
+        ("OFFSET ", "Skip leading rows"),
+        ("DISTINCT ", "Remove duplicate rows"),
+        ("WITH ", "Common table expression (CTE)"),
+        ("EXPLAIN ANALYZE ", "Show live query execution plan"),
+        ("COUNT(*)", "Count rows"),
+        ("ILIKE ", "Case-insensitive pattern match"),
+        ("IS NULL", "Match NULL values"),
+        ("IS NOT NULL", "Match non-NULL values"),
+        ("INSERT INTO ", "Insert rows into table"),
+        ("UPDATE ", "Update table rows"),
+        ("DELETE FROM ", "Delete table rows"),
+        ("RETURNING *", "Return affected rows"),
         ("CONSTRAINT fk_", "Named foreign key constraint"),
         ("CHECK ()", "Row check constraint"),
         ("GENERATED BY DEFAULT AS IDENTITY", "Auto-incrementing SQL identity column")
@@ -607,10 +740,20 @@ public enum SQLDDLAutocompleteEngine {
         ("indexes", "indexes {\n  (col_a, col_b) [name: 'idx_name']\n}", "DBML table indexes block")
     ]
 
+    private static let tableRefAliasRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:from|join|update|into)\s+([A-Za-z0-9_."]+)(?:\s+(?:as\s+)?([A-Za-z_][A-Za-z0-9_]*))?"#,
+        options: []
+    )
+    private static let nonAliasKeywords: Set<String> = [
+        "where", "join", "left", "right", "inner", "outer", "full", "cross",
+        "on", "group", "order", "having", "limit", "offset", "set", "values", "union", "select"
+    ]
+
     public static func complete(
         in text: String,
         cursorUTF16Offset: Int,
-        forceTrigger: Bool
+        forceTrigger: Bool,
+        liveCatalog: PGDatabaseCatalog? = nil
     ) -> (replacementRange: NSRange, items: [CompletionItem]) {
         let nsText = text as NSString
         let clampedOffset = min(max(0, cursorUTF16Offset), nsText.length)
@@ -622,9 +765,79 @@ public enum SQLDDLAutocompleteEngine {
         let prefix = nsText.substring(with: tokenRange)
         let trimmedBefore = lineUpToCursor.trimmingCharacters(in: .whitespaces).lowercased()
 
+        // Live catalog dot-completion: schema.table or table/alias.column
+        if let catalog = liveCatalog, let dotIdx = prefix.lastIndex(of: ".") {
+            let lhs = String(prefix[..<dotIdx]).lowercased()
+            let rhs = String(prefix[prefix.index(after: dotIdx)...])
+            let rhsRange = NSRange(location: tokenRange.location + (lhs.utf16.count + 1), length: max(0, tokenRange.length - (lhs.utf16.count + 1)))
+
+            if let schemaNode = catalog.schemas.first(where: { $0.name.lowercased() == lhs }) {
+                let items = schemaNode.tables.map { tbl in
+                    CompletionItem(
+                        label: tbl.name,
+                        insertText: tbl.name,
+                        category: .symbol,
+                        detail: "\(schemaNode.name).\(tbl.name) (\(tbl.columns.count) cols)"
+                    )
+                }
+                let ranked = filterAndRank(items, prefix: rhs)
+                if !ranked.isEmpty { return (rhsRange, Array(ranked.prefix(30))) }
+            }
+
+            let aliasMap = extractQueryTableAliases(from: text, catalog: catalog)
+            if let tbl = aliasMap[lhs] ?? catalog.allTables.first(where: { $0.name.lowercased() == lhs || $0.displayQualifiedName.lowercased() == lhs }) {
+                let items = tbl.columns.map { col in
+                    var flags: [String] = [col.dataType]
+                    if col.isPrimaryKey { flags.append("PK") }
+                    if let fk = col.foreignKeyTarget { flags.append("FK -> \(fk)") }
+                    if !col.isNullable { flags.append("NOT NULL") }
+                    return CompletionItem(
+                        label: col.name,
+                        insertText: col.name,
+                        category: .symbol,
+                        detail: flags.joined(separator: " • ")
+                    )
+                }
+                let ranked = filterAndRank(items, prefix: rhs)
+                if !ranked.isEmpty { return (rhsRange, Array(ranked.prefix(30))) }
+            }
+        }
+
         let isDBML = SQLDDLSupport.detectSyntax(for: nil, content: text) == .dbml
         let declaredTables = extractDeclaredNames(regex: tableExtractRegex, from: text)
         let declaredEnums = extractDeclaredNames(regex: enumExtractRegex, from: text)
+
+        // 0. Live catalog table suggestions after FROM / JOIN / INTO / UPDATE / TABLE
+        if let catalog = liveCatalog,
+           (trimmedBefore.hasSuffix("from") || trimmedBefore.contains("from ") ||
+            trimmedBefore.contains("join ") || trimmedBefore.contains("into ") ||
+            trimmedBefore.hasPrefix("update ") || trimmedBefore.hasSuffix("table")) {
+            let lastWord = lineUpToCursor.trimmingCharacters(in: .whitespaces).components(separatedBy: .whitespaces).last?.lowercased() ?? ""
+            let tableContext = ["from", "join", "into", "update", "table"].contains(lastWord) || prefix.count >= 1
+            if tableContext && !trimmedBefore.contains("where ") && !trimmedBefore.contains(" on ") {
+                var tableItems: [CompletionItem] = []
+                for schema in catalog.schemas {
+                    tableItems.append(CompletionItem(
+                        label: "\(schema.name).",
+                        insertText: "\(schema.name).",
+                        category: .symbol,
+                        detail: "Schema (\(schema.tables.count) tables)"
+                    ))
+                    for tbl in schema.tables {
+                        tableItems.append(CompletionItem(
+                            label: tbl.displayQualifiedName,
+                            insertText: tbl.displayQualifiedName,
+                            category: .symbol,
+                            detail: "\(tbl.tableType) • \(tbl.columns.count) cols"
+                        ))
+                    }
+                }
+                let ranked = filterAndRank(tableItems, prefix: prefix)
+                if !ranked.isEmpty && (forceTrigger || !prefix.isEmpty || ["from", "join", "into", "update"].contains(lastWord)) {
+                    return (tokenRange, Array(ranked.prefix(30)))
+                }
+            }
+        }
 
         // 1. After REFERENCES or DBML ref: > / < / -
         if trimmedBefore.contains("references ") || trimmedBefore.contains("ref:") || trimmedBefore.hasPrefix("ref ") {
@@ -647,6 +860,18 @@ public enum SQLDDLAutocompleteEngine {
         }
 
         var pool: [CompletionItem] = []
+
+        if let catalog = liveCatalog {
+            let referenced = Set(extractQueryTableAliases(from: text, catalog: catalog).values.map(\.id))
+            for tbl in catalog.allTables where referenced.contains(tbl.id) {
+                for col in tbl.columns {
+                    pool.append(CompletionItem(label: col.name, insertText: col.name, category: .symbol, detail: "\(tbl.name).\(col.name) • \(col.dataType)"))
+                }
+            }
+            for tbl in catalog.allTables {
+                pool.append(CompletionItem(label: tbl.displayQualifiedName, insertText: tbl.displayQualifiedName, category: .symbol, detail: "Live PG table (\(tbl.columns.count) cols)"))
+            }
+        }
 
         for tbl in declaredTables where tbl.lowercased() != prefix.lowercased() {
             pool.append(CompletionItem(label: tbl, insertText: tbl, category: .symbol, detail: "Declared table"))
@@ -683,6 +908,34 @@ public enum SQLDDLAutocompleteEngine {
 
         let ranked = filterAndRank(pool, prefix: prefix)
         return (tokenRange, Array(ranked.prefix(20)))
+    }
+
+    private static func extractQueryTableAliases(from text: String, catalog: PGDatabaseCatalog) -> [String: PGTableNode] {
+        let ns = text as NSString
+        var result: [String: PGTableNode] = [:]
+        let allTables = catalog.allTables
+        for match in tableRefAliasRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            guard match.numberOfRanges >= 2 else { continue }
+            let rawTable = ns.substring(with: match.range(at: 1))
+                .replacingOccurrences(of: "\"", with: "")
+                .lowercased()
+            let resolved: PGTableNode?
+            if rawTable.contains(".") {
+                resolved = allTables.first(where: { $0.displayQualifiedName.lowercased() == rawTable })
+            } else {
+                resolved = allTables.first(where: { $0.name.lowercased() == rawTable })
+            }
+            guard let tbl = resolved else { continue }
+            result[tbl.name.lowercased()] = tbl
+            result[tbl.displayQualifiedName.lowercased()] = tbl
+            if match.numberOfRanges >= 3 && match.range(at: 2).location != NSNotFound {
+                let alias = ns.substring(with: match.range(at: 2)).lowercased()
+                if !nonAliasKeywords.contains(alias) {
+                    result[alias] = tbl
+                }
+            }
+        }
+        return result
     }
 
     private static func extractDeclaredNames(regex: NSRegularExpression, from text: String) -> [String] {

@@ -4,7 +4,7 @@ public enum TopographCLI {
     public static let version = "2.0.0"
 
     private static let handledSubcommands: Set<String> = [
-        "render", "validate", "encode", "templates", "help", "--help", "-h", "--version", "-v"
+        "render", "validate", "encode", "templates", "extract-ddl", "help", "--help", "-h", "--version", "-v"
     ]
 
     public static func shouldHandle(arguments: [String]) -> Bool {
@@ -114,11 +114,26 @@ public enum TopographCLI {
         }
     }
 
+    public struct ExtractDDLCommandOptions: Sendable, Equatable {
+        public var inputPath: String
+        public var outputPath: String?
+        public var idempotent: Bool
+        public var jsonOutput: Bool
+
+        public init(inputPath: String, outputPath: String? = nil, idempotent: Bool = true, jsonOutput: Bool = false) {
+            self.inputPath = inputPath
+            self.outputPath = outputPath
+            self.idempotent = idempotent
+            self.jsonOutput = jsonOutput
+        }
+    }
+
     public enum CLICommand: Sendable, Equatable {
         case render(RenderCommandOptions)
         case validate(ValidateCommandOptions)
         case encode(EncodeCommandOptions)
         case templates(TemplatesCommandOptions)
+        case extractDDL(ExtractDDLCommandOptions)
         case help
         case version
     }
@@ -167,6 +182,8 @@ public enum TopographCLI {
             return try parseEncode(tail)
         case "templates":
             return try parseTemplates(tail)
+        case "extract-ddl":
+            return try parseExtractDDL(tail)
         default:
             throw CLIParseError.invalidArguments("Unknown subcommand '\(arguments[1])'. Run `topograph --help` for usage.")
         }
@@ -421,6 +438,42 @@ public enum TopographCLI {
         return .templates(TemplatesCommandOptions(jsonOutput: jsonOutput))
     }
 
+    private static func parseExtractDDL(_ args: [String]) throws -> CLICommand {
+        var inputPath: String?
+        var outputPath: String?
+        var idempotent = true
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help":
+                return .help
+            case "-o", "--output":
+                outputPath = try requireValue(for: arg, args: args, idx: &idx)
+            case "--idempotent":
+                idempotent = true
+            case "--no-idempotent":
+                idempotent = false
+            case "--json":
+                jsonOutput = true
+            default:
+                if arg.hasPrefix("-") {
+                    throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `extract-ddl`.")
+                }
+                if inputPath != nil {
+                    throw CLIParseError.invalidArguments("Only one input path may be specified for `extract-ddl`.")
+                }
+                inputPath = arg
+            }
+            idx += 1
+        }
+        guard let inputPath else {
+            throw CLIParseError.invalidArguments("Missing input path for `extract-ddl`. Provide a `*ModelSnapshot.cs` file or migrations directory.")
+        }
+        return .extractDDL(ExtractDDLCommandOptions(inputPath: inputPath, outputPath: outputPath, idempotent: idempotent, jsonOutput: jsonOutput))
+    }
+
     private static func requireValue(for flag: String, args: [String], idx: inout Int) throws -> String {
         let nextIdx = idx + 1
         guard nextIdx < args.count else {
@@ -505,6 +558,8 @@ public enum TopographCLI {
                 return await executeValidate(opts, stdinData: stdinData)
             case .render(let opts):
                 return await executeRender(opts, stdinData: stdinData)
+            case .extractDDL(let opts):
+                return executeExtractDDL(opts)
             }
         } catch {
             return handleError(error, jsonOutput: wantsJSON)
@@ -614,6 +669,26 @@ public enum TopographCLI {
                     print("Valid Markdown document")
                 }
                 return 0
+            case .jsonData:
+                await service.shutdown()
+                let flavor = JSONDataSupport.detectFlavor(for: loaded.documentURL, content: loaded.source)
+                if let err = JSONDataValidator.validate(loaded.source, url: loaded.documentURL, flavor: flavor) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "valid": true,
+                        "mode": "json",
+                        "flavor": flavor.rawValue,
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ])
+                } else {
+                    print("Valid \(flavor.displayName) document")
+                }
+                return 0
             case .plantUML:
                 break
             }
@@ -640,6 +715,48 @@ public enum TopographCLI {
             return 0
         } catch {
             await service.shutdown()
+            return handleError(error, jsonOutput: opts.jsonOutput)
+        }
+    }
+
+    private static func executeExtractDDL(_ opts: ExtractDDLCommandOptions) -> Int32 {
+        do {
+            let inputURL = URL(fileURLWithPath: (opts.inputPath as NSString).expandingTildeInPath).standardizedFileURL
+            let result = try EFMigrationExtractor.extract(from: inputURL, idempotent: opts.idempotent)
+            if let outputPath = opts.outputPath {
+                let outURL = URL(fileURLWithPath: (outputPath as NSString).expandingTildeInPath).standardizedFileURL
+                try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try result.sql.write(to: outURL, atomically: true, encoding: .utf8)
+                if opts.jsonOutput {
+                    printJSON([
+                        "ok": true,
+                        "outputPath": outURL.path,
+                        "schemas": result.schemas,
+                        "tableCount": result.tableCount,
+                        "relationCount": result.relationCount,
+                        "enumCount": result.enumCount,
+                        "snapshotCount": result.snapshotCount,
+                        "warningCount": result.warnings.count
+                    ])
+                } else {
+                    print("Extracted PostgreSQL DDL to \(outURL.path) (\(result.tableCount) tables, \(result.relationCount) FKs, \(result.enumCount) enums, \(result.snapshotCount) snapshots)")
+                }
+            } else if opts.jsonOutput {
+                printJSON([
+                    "ok": true,
+                    "schemas": result.schemas,
+                    "tableCount": result.tableCount,
+                    "relationCount": result.relationCount,
+                    "enumCount": result.enumCount,
+                    "snapshotCount": result.snapshotCount,
+                    "warningCount": result.warnings.count,
+                    "sql": result.sql
+                ])
+            } else {
+                print(result.sql, terminator: "")
+            }
+            return 0
+        } catch {
             return handleError(error, jsonOutput: opts.jsonOutput)
         }
     }
@@ -864,7 +981,8 @@ public enum TopographCLI {
 
     USAGE:
       topograph render [<file.puml> | -i <path|-> | --code <text>] [options]
-      topograph validate [<file.puml|file.bpmn|file.sql|file.dbml> | -i <path|-> | --code <text>] [--base-dir <dir>] [--json]
+      topograph validate [<file.puml|file.bpmn|file.sql|file.dbml|file.json> | -i <path|-> | --code <text>] [--base-dir <dir>] [--json]
+      topograph extract-ddl <snapshot-or-dir> [-o <out.sql>] [--idempotent|--no-idempotent] [--json]
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]
       topograph --version | --help

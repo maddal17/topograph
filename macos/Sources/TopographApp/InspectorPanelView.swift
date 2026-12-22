@@ -66,6 +66,8 @@ struct InspectorPanelView: View {
                     whiteboardInspectorView
                 case .sqlDDL:
                     SQLDDLInspectorView(viewModel: viewModel)
+                case .jsonData:
+                    jsonDataInspectorView
                 case .plantUML:
                     plantUMLInspectorView
                 case .markdown, .swagger:
@@ -75,6 +77,75 @@ struct InspectorPanelView: View {
         }
         .frame(minWidth: 260, maxWidth: .infinity)
         .background(theme.inspectorBackground)
+    }
+
+    private var jsonDataInspectorView: some View {
+        let flavor = viewModel.jsonDataFlavor
+        return VStack(spacing: 0) {
+            HStack {
+                Label(
+                    theme.isBlueprint ? "\(flavor.badgeLabel) // DATA" : "\(flavor.displayName) Inspector",
+                    systemImage: flavor == .http ? "network" : "curlybraces"
+                )
+                .font(theme.isBlueprint ? .system(size: 12, weight: .bold, design: .monospaced) : .headline)
+                .foregroundStyle(theme.primaryText)
+                Spacer()
+                Text(flavor.badgeLabel)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.accent.opacity(0.16))
+                    .foregroundColor(theme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(theme.toolbarBackground)
+
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if flavor.supportsJSONFormatting || flavor == .yaml {
+                        GeneralSubgroupCard(title: "Quick Actions", theme: theme) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if flavor.supportsJSONFormatting {
+                                    HStack(spacing: 8) {
+                                        Button("Pretty Format") { viewModel.runJSONDataAction("format") }
+                                            .controlSize(.small)
+                                            .frame(maxWidth: .infinity)
+                                        Button("Minify") { viewModel.runJSONDataAction("minify") }
+                                            .controlSize(.small)
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    Button("Sort Keys") { viewModel.runJSONDataAction("sortKeys") }
+                                        .controlSize(.small)
+                                        .frame(maxWidth: .infinity)
+                                    Button(flavor == .yaml ? "Convert → JSON" : "Convert → YAML") {
+                                        viewModel.runJSONDataAction("convertFormat")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .frame(maxWidth: .infinity)
+                                }
+                            }
+                        }
+                    }
+
+                    GeneralSubgroupCard(title: "Document Status", theme: theme) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            summaryRow("Format", value: flavor.displayName)
+                            summaryRow("File", value: viewModel.currentFileURL?.lastPathComponent ?? viewModel.defaultUntitledFilename)
+                            summaryRow("Nodes", value: "\(viewModel.jsonDataNodeCount)")
+                            summaryRow("Lines", value: "\(viewModel.lineCount)")
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
     }
 
     private var documentSummaryInspectorView: some View {

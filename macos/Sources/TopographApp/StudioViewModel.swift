@@ -71,6 +71,15 @@ public enum NavigationHistoryBehavior {
 public enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     case files = "Files"
     case git = "Git"
+    case database = "Database"
+
+    public var id: String { rawValue }
+}
+
+public enum PGResultsTab: String, CaseIterable, Identifiable, Sendable {
+    case data = "Data"
+    case output = "Output"
+    case history = "History"
 
     public var id: String { rawValue }
 }
@@ -132,6 +141,27 @@ public final class StudioViewModel: ObservableObject {
     @Published public var sqlDDLTableCount: Int = 0
     @Published public var sqlDDLRelationCount: Int = 0
     @Published public var sqlDDLInspectorState = SQLDDLInspectorState()
+
+    @Published public var jsonDataFlavor: StructuredDataFlavor = .json
+    @Published public var jsonDataNodeCount: Int = 0
+    @Published public var pgDockerConfig: PGDockerConfig = PGDockerConfig()
+    @Published public var pgDockerStatus: PGDockerStatus = PGDockerStatus(
+        dockerInstalled: true, daemonRunning: false, containerRunning: false, message: "Click Refresh to check Docker PostgreSQL"
+    )
+    @Published public var pgQueryResult: PGQueryResult?
+    @Published public var isRunningPGQuery: Bool = false
+    @Published public var isPGResultsDrawerVisible: Bool = false
+    @Published public var pgSelectedDatabase: String = "sandbox"
+    @Published public var localPGProfiles: [PGLocalMigrationProfile] = PGDockerRunner.loadLocalProfiles()
+    @Published public var sqlWorkbenchMode: SQLWorkbenchViewMode = .erDiagram
+    @Published public var sqlConsoleSplitRatio: CGFloat = 0.42
+    @Published public var pgCatalogsByDatabase: [String: PGDatabaseCatalog] = [:]
+    @Published public var isLoadingPGCatalog: Bool = false
+    @Published public var pgQueryHistory: [PGQueryHistoryItem] = []
+    @Published public var pgResultsTab: PGResultsTab = .data
+    @Published public var pgPreviewRowLimit: Int = 100
+    public var editorSelectedRange: NSRange = NSRange(location: 0, length: 0)
+    @Published public var insertTextTrigger: (text: String, nonce: UUID)?
 
     @Published public var lastValidSVG: String = ""
     @Published public private(set) var lastValidSourceLineOffset: Int = 0
@@ -305,6 +335,10 @@ public final class StudioViewModel: ObservableObject {
         var whiteboardSnapToGrid: Bool?
         var sqlDDLTextVisible: Bool?
         var sqlDDLInspectorVisible: Bool?
+        var jsonDataTextVisible: Bool?
+        var jsonDataInspectorVisible: Bool?
+        var pgDockerConfig: PGDockerConfig?
+        var sqlConsoleSplitRatio: Double?
     }
 
     private static let lastWorkspaceFolderDefaultsKey = "Topograph.lastOpenedWorkspaceFolderPath"
@@ -330,6 +364,8 @@ public final class StudioViewModel: ObservableObject {
     private var whiteboardSessionInspectorVisible: Bool = true
     private var sqlDDLSessionTextVisible: Bool = true
     private var sqlDDLSessionInspectorVisible: Bool = true
+    private var jsonDataSessionTextVisible: Bool = true
+    private var jsonDataSessionInspectorVisible: Bool = false
     private var plantUMLSessionTextVisible: Bool = true
     private var plantUMLSessionInspectorVisible: Bool = false
     private var markdownSessionTextVisible: Bool = true
@@ -346,9 +382,10 @@ public final class StudioViewModel: ObservableObject {
     private var sqlDDLImportTask: Task<Void, Never>?
     private var webPreviewTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
-    private weak var bpmnBridge: BPMNCanvasBridge?
-    private weak var whiteboardBridge: WhiteboardCanvasBridge?
-    private weak var sqlDDLBridge: SQLDDLCanvasBridge?
+    weak var bpmnBridge: BPMNCanvasBridge?
+    weak var whiteboardBridge: WhiteboardCanvasBridge?
+    weak var sqlDDLBridge: SQLDDLCanvasBridge?
+    weak var jsonDataBridge: JSONDataBridge?
     private var statusClearTask: Task<Void, Never>?
     private var workspaceScanTask: Task<Void, Never>?
     private var folderWatchSource: DispatchSourceFileSystemObject?
@@ -464,6 +501,7 @@ public final class StudioViewModel: ObservableObject {
         case .sqlDDL: return sqlDDLSyntax == .dbml ? "Untitled.dbml" : "Untitled.sql"
         case .markdown: return "Untitled.md"
         case .swagger: return "swagger.json"
+        case .jsonData: return "Untitled.\(jsonDataFlavor.defaultExtension)"
         case .plantUML: return "Untitled.puml"
         }
     }
@@ -621,6 +659,8 @@ public final class StudioViewModel: ObservableObject {
             scheduleMarkdownPreviewRefresh(debounceNs: 150_000_000)
         case .swagger:
             scheduleSwaggerPreviewRefresh(debounceNs: 250_000_000)
+        case .jsonData:
+            scheduleJSONDataPreviewRefresh(debounceNs: 180_000_000)
         }
         syncActiveDocumentIntoCompareIfNeeded()
     }
@@ -1018,7 +1058,7 @@ public final class StudioViewModel: ObservableObject {
         markdownWordCount = wordCount
     }
 
-    private func syncActiveBufferDirtyState() {
+    func syncActiveBufferDirtyState() {
         if let url = currentFileURL {
             let key = WorkspaceScanner.canonicalPath(for: url)
             if let baseline = currentSavedBaseline, sourceCode == baseline {
@@ -1245,6 +1285,7 @@ public final class StudioViewModel: ObservableObject {
             case .whiteboard: return .whiteboard
             case .sqlDDL: return sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown
+            case .jsonData: return jsonDataFlavor == .http ? .httpRequest : .jsonData
             default: return .custom
             }
         }()
@@ -1336,6 +1377,7 @@ public final class StudioViewModel: ObservableObject {
         case .sqlDDL: panel.title = sqlDDLSyntax == .dbml ? "Save DBML Schema File" : "Save SQL DDL File"
         case .markdown: panel.title = "Save Markdown File"
         case .swagger: panel.title = "Save Swagger / OpenAPI File"
+        case .jsonData: panel.title = "Save \(jsonDataFlavor.displayName) File"
         case .plantUML: panel.title = "Save PlantUML File"
         }
         panel.canCreateDirectories = true
@@ -1348,6 +1390,7 @@ public final class StudioViewModel: ObservableObject {
         case .sqlDDL: defaultExt = sqlDDLSyntax.fileExtension
         case .markdown: defaultExt = "md"
         case .swagger: defaultExt = "json"
+        case .jsonData: defaultExt = jsonDataFlavor.defaultExtension
         case .plantUML: defaultExt = "puml"
         }
         panel.nameFieldStringValue = currentFileURL?.lastPathComponent ?? "\(documentBaseName).\(defaultExt)"
@@ -2260,7 +2303,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func confirmDiscardUntitledIfDirty() -> Bool {
+    func confirmDiscardUntitledIfDirty() -> Bool {
         guard currentFileURL == nil && isDirty else { return true }
         let alert = NSAlert()
         alert.messageText = "Save changes to \"\(defaultUntitledFilename)\"?"
@@ -2347,6 +2390,9 @@ public final class StudioViewModel: ObservableObject {
         case .swagger:
             swaggerSessionTextVisible = isTextVisible
             swaggerSessionInspectorVisible = isInspectorVisible
+        case .jsonData:
+            jsonDataSessionTextVisible = isTextVisible
+            jsonDataSessionInspectorVisible = isInspectorVisible
         }
     }
 
@@ -2383,6 +2429,9 @@ public final class StudioViewModel: ObservableObject {
         case .swagger:
             isTextVisible = swaggerSessionTextVisible
             isInspectorVisible = swaggerSessionInspectorVisible
+        case .jsonData:
+            isTextVisible = jsonDataSessionTextVisible
+            isInspectorVisible = jsonDataSessionInspectorVisible
         case .plantUML:
             isTextVisible = plantUMLSessionTextVisible
             isInspectorVisible = plantUMLSessionInspectorVisible
@@ -2485,10 +2534,21 @@ public final class StudioViewModel: ObservableObject {
             params = DiagramParameters()
             sqlDDLSyntax = SQLDDLSupport.detectSyntax(for: url, content: code)
             sqlDDLDialect = SQLDDLSupport.detectDialect(from: code)
+            sqlWorkbenchMode = SQLDDLSupport.detectRecommendedWorkbenchMode(for: url, content: code, syntax: sqlDDLSyntax)
             isSyncingFromInspector = false
             isSyncingFromBPMNCanvas = false
             isSyncingFromWhiteboardCanvas = false
             isSyncingFromSQLDDLCanvas = false
+            if sqlWorkbenchMode == .console {
+                isTextVisible = true
+                isDiagramVisible = true
+                isInspectorVisible = false
+            }
+            if pgDockerStatus.databases.isEmpty {
+                refreshPGDockerStatus()
+            } else if activePGCatalog == nil && pgDockerStatus.containerRunning {
+                refreshPGCatalog(for: pgSelectedDatabase, force: false)
+            }
             if let err = SQLDDLValidator.validate(code) {
                 isRendering = false
                 syntaxError = err
@@ -2526,6 +2586,26 @@ public final class StudioViewModel: ObservableObject {
                 syntaxError = DiagramSyntaxError(line: 1, message: "Swagger/OpenAPI document is empty.")
             } else {
                 isRendering = true
+                webPreviewRevision &+= 1
+            }
+        case .jsonData:
+            bpmnElementCount = 0
+            whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
+            jsonDataNodeCount = 0
+            diagramPixelSize = .zero
+            params = DiagramParameters()
+            jsonDataFlavor = JSONDataSupport.detectFlavor(for: url, content: code)
+            isSyncingFromInspector = false
+            isSyncingFromBPMNCanvas = false
+            isSyncingFromWhiteboardCanvas = false
+            isSyncingFromSQLDDLCanvas = false
+            if let err = JSONDataValidator.validate(code, url: url, flavor: jsonDataFlavor) {
+                isRendering = false
+                syntaxError = err
+            } else {
+                isRendering = false
                 webPreviewRevision &+= 1
             }
         }
@@ -2980,6 +3060,8 @@ public final class StudioViewModel: ObservableObject {
         swaggerEndpointCount = 0
         swaggerSpecTitle = nil
         markdownWordCount = 0
+        jsonDataNodeCount = 0
+        isPGResultsDrawerVisible = false
         params = DiagramParameters()
         isSyncingFromInspector = false
         isSyncingFromBPMNCanvas = false
@@ -3473,7 +3555,7 @@ public final class StudioViewModel: ObservableObject {
         callActivityNavigationError = nil
     }
 
-    private func clearNavigationHistory() {
+    func clearNavigationHistory() {
         navigationBackStack.removeAll()
         navigationForwardStack.removeAll()
         callActivityNavigationError = nil
@@ -3602,6 +3684,14 @@ public final class StudioViewModel: ObservableObject {
                 isRendering = true
                 webPreviewRevision &+= 1
             }
+        case .jsonData:
+            jsonDataFlavor = JSONDataSupport.detectFlavor(for: currentFileURL, content: sourceCode)
+            if let err = JSONDataValidator.validate(sourceCode, url: currentFileURL, flavor: jsonDataFlavor) {
+                syntaxError = err
+            } else {
+                syntaxError = nil
+                webPreviewRevision &+= 1
+            }
         }
         showTransientStatus("Preview reloaded")
     }
@@ -3675,7 +3765,11 @@ public final class StudioViewModel: ObservableObject {
             whiteboardInspectorVisible: whiteboardSessionInspectorVisible,
             whiteboardSnapToGrid: whiteboardSnapToGrid,
             sqlDDLTextVisible: sqlDDLSessionTextVisible,
-            sqlDDLInspectorVisible: sqlDDLSessionInspectorVisible
+            sqlDDLInspectorVisible: sqlDDLSessionInspectorVisible,
+            jsonDataTextVisible: jsonDataSessionTextVisible,
+            jsonDataInspectorVisible: jsonDataSessionInspectorVisible,
+            pgDockerConfig: pgDockerConfig,
+            sqlConsoleSplitRatio: Double(sqlConsoleSplitRatio)
         )
         if let data = try? JSONEncoder().encode(prefs) {
             userDefaults.set(data, forKey: Self.windowLayoutDefaultsKey)
@@ -3748,6 +3842,19 @@ public final class StudioViewModel: ObservableObject {
         if let sqlInsp = prefs.sqlDDLInspectorVisible {
             sqlDDLSessionInspectorVisible = sqlInsp
         }
+        if let jsonText = prefs.jsonDataTextVisible {
+            jsonDataSessionTextVisible = jsonText
+        }
+        if let jsonInsp = prefs.jsonDataInspectorVisible {
+            jsonDataSessionInspectorVisible = jsonInsp
+        }
+        if let savedPG = prefs.pgDockerConfig {
+            pgDockerConfig = savedPG
+            pgSelectedDatabase = savedPG.database
+        }
+        if let ratio = prefs.sqlConsoleSplitRatio, ratio.isFinite {
+            sqlConsoleSplitRatio = CGFloat(min(max(ratio, 0.2), 0.8))
+        }
     }
 
     // MARK: - Helpers
@@ -3795,8 +3902,9 @@ public final class StudioViewModel: ObservableObject {
                 .union(WorkspaceScanner.bpmnExtensions)
                 .union(WorkspaceScanner.whiteboardExtensions)
                 .union(WorkspaceScanner.sqlDDLExtensions)
+                .union(WorkspaceScanner.jsonDataExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
-        ) + ["xml", "json", "yaml", "yml"]
+        ) + ["xml", "log"]
         var types = exts.compactMap { UTType(filenameExtension: $0) }
         types.append(contentsOf: [.xml, .json, .plainText])
         return types
@@ -3808,6 +3916,7 @@ public final class StudioViewModel: ObservableObject {
                 .union(WorkspaceScanner.bpmnExtensions)
                 .union(WorkspaceScanner.whiteboardExtensions)
                 .union(WorkspaceScanner.sqlDDLExtensions)
+                .union(WorkspaceScanner.jsonDataExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
         )
         var types = exts.compactMap { UTType(filenameExtension: $0) }
@@ -3835,6 +3944,10 @@ public final class StudioViewModel: ObservableObject {
             return types
         case .swagger:
             var types = ["json", "yaml", "yml"].compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.json, .plainText])
+            return types
+        case .jsonData:
+            var types = Array(WorkspaceScanner.jsonDataExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.json, .plainText])
             return types
         case .plantUML:

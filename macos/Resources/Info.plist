@@ -101,9 +101,25 @@
             <key>CFBundleTypeExtensions</key>
             <array>
                 <string>json</string>
+                <string>jsonc</string>
+                <string>json5</string>
+                <string>jsonl</string>
+                <string>ndjson</string>
+                <string>geojson</string>
+                <string>har</string>
+                <string>avsc</string>
+                <string>arb</string>
+                <string>webmanifest</string>
+                <string>ipynb</string>
+                <string>yaml</string>
+                <string>yml</string>
+                <string>http</string>
+                <string>rest</string>
+                <string>toml</string>
+                <string>ini</string>
             </array>
             <key>CFBundleTypeName</key>
-            <string>OpenAPI / Swagger JSON</string>
+            <string>OpenAPI / JSON / Structured Data</string>
             <key>CFBundleTypeRole</key>
             <string>Editor</string>
             <key>LSHandlerRank</key>

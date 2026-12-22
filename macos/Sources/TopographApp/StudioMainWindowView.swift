@@ -146,6 +146,16 @@ struct StudioMainWindowView: View {
                 viewModel.toggleActivityTab(.git)
             }
 
+            ActivityBarIconButton(
+                systemImage: "cylinder.split.1x2",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .database,
+                badgeCount: viewModel.pgDockerStatus.containerRunning ? viewModel.pgDockerStatus.databases.count : 0,
+                theme: theme,
+                tooltip: "Database Navigator — Local PostgreSQL (⇧⌘D)"
+            ) {
+                viewModel.toggleActivityTab(.database)
+            }
+
             Spacer(minLength: 0)
 
             ActivityBarIconButton(
@@ -240,6 +250,219 @@ struct StudioMainWindowView: View {
 
     @ViewBuilder
     private func documentWorkspacePanes(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        if viewModel.documentMode == .sqlDDL && viewModel.sqlWorkbenchMode == .console && !viewModel.isCompareModeActive {
+            let dividerWidth: CGFloat = 7
+            let minInspectorW: CGFloat = 250
+            if viewModel.isInspectorVisible {
+                let maxInspector = max(minInspectorW, totalWidth - 460)
+                let clampedInspector = min(max(minInspectorW, viewModel.inspectorWidth), maxInspector)
+                let remaining = max(320, totalWidth - clampedInspector - dividerWidth)
+                HStack(spacing: 0) {
+                    sqlConsoleWorkspace(totalWidth: remaining, totalHeight: totalHeight)
+                    PaneSplitDivider(
+                        theme: theme,
+                        onChanged: { delta in
+                            if dragStartInspectorWidth == nil {
+                                dragStartInspectorWidth = clampedInspector
+                            }
+                            let base = dragStartInspectorWidth ?? clampedInspector
+                            viewModel.inspectorWidth = min(max(base - delta, minInspectorW), maxInspector)
+                        },
+                        onEnded: {
+                            dragStartInspectorWidth = nil
+                            viewModel.persistWindowLayoutPreferences()
+                        }
+                    )
+                    InspectorPanelView(viewModel: viewModel)
+                        .frame(width: clampedInspector)
+                }
+            } else {
+                sqlConsoleWorkspace(totalWidth: totalWidth, totalHeight: totalHeight)
+            }
+        } else {
+            standardDocumentWorkspacePanes(totalWidth: totalWidth, totalHeight: totalHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func sqlConsoleWorkspace(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+        let dividerSize: CGFloat = 7
+        let minTopH: CGFloat = 140
+        let minBottomH: CGFloat = 150
+        let remainingH = max(minTopH + minBottomH, totalHeight - dividerSize)
+        let maxTopH = max(minTopH, remainingH - minBottomH)
+        let topH = min(max(remainingH * viewModel.sqlConsoleSplitRatio, minTopH), maxTopH)
+
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                sqlConsoleToolbar
+                Divider()
+                CodeEditorView(
+                    text: viewModel.sourceCode,
+                    documentIdentity: viewModel.activeDocumentIdentity,
+                    documentMode: viewModel.documentMode,
+                    jsonDataFlavor: viewModel.jsonDataFlavor,
+                    isDark: theme.isDark,
+                    errorLine: viewModel.syntaxError?.line,
+                    jumpToLineTrigger: viewModel.jumpToLineTrigger,
+                    livePGCatalog: viewModel.activePGCatalog,
+                    insertTextTrigger: viewModel.insertTextTrigger,
+                    onSelectionChanged: { range in
+                        viewModel.editorSelectedRange = range
+                    },
+                    onRunStatementShortcut: {
+                        viewModel.runCurrentStatementInPGDocker(explain: false)
+                    },
+                    onRunScriptShortcut: {
+                        viewModel.runActiveSQLInPGDocker(freshDatabase: false)
+                    },
+                    onTextEdited: { newText in
+                        viewModel.updateCodeFromEditor(newText)
+                    },
+                    onCursorPositionChanged: { line, col in
+                        viewModel.updateCursorPosition(line: line, column: col)
+                    }
+                )
+            }
+            .frame(height: topH)
+
+            HorizontalPaneSplitDivider(
+                theme: theme,
+                onChanged: { delta in
+                    if dragStartVerticalRatio == nil {
+                        dragStartVerticalRatio = viewModel.sqlConsoleSplitRatio
+                    }
+                    let base = dragStartVerticalRatio ?? viewModel.sqlConsoleSplitRatio
+                    let next = (base * remainingH + delta) / max(1, remainingH)
+                    viewModel.sqlConsoleSplitRatio = min(max(next, minTopH / remainingH), maxTopH / remainingH)
+                },
+                onEnded: {
+                    dragStartVerticalRatio = nil
+                    viewModel.persistWindowLayoutPreferences()
+                }
+            )
+
+            PGWorkbenchResultsView(viewModel: viewModel, showDismissButton: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: totalWidth, height: totalHeight)
+    }
+
+    private var sqlConsoleToolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Picker("View", selection: $viewModel.sqlWorkbenchMode) {
+                    ForEach(SQLWorkbenchViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+
+                Divider().frame(height: 14)
+
+                // Status + DB Selector
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(viewModel.pgDockerStatus.containerRunning ? Color.green : (viewModel.pgDockerStatus.daemonRunning ? Color.orange : Color.red.opacity(0.85)))
+                        .frame(width: 7, height: 7)
+
+                    if viewModel.pgDockerStatus.databases.isEmpty {
+                        Button(viewModel.pgDockerStatus.daemonRunning ? "Start PG" : "Launch Docker") {
+                            if viewModel.pgDockerStatus.daemonRunning {
+                                viewModel.startPGDocker()
+                            } else {
+                                viewModel.openDockerDesktop()
+                            }
+                        }
+                        .controlSize(.small)
+                    } else {
+                        Picker("Database", selection: Binding(
+                            get: { viewModel.pgSelectedDatabase },
+                            set: { viewModel.selectPGDatabase($0) }
+                        )) {
+                            ForEach(viewModel.pgDockerStatus.databases, id: \.self) { db in
+                                Text(db).tag(db)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                }
+
+                Divider().frame(height: 14)
+
+                Button {
+                    viewModel.runCurrentStatementInPGDocker(explain: false)
+                } label: {
+                    Label("Run (⌘↩)", systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(viewModel.isRunningPGQuery)
+                .help("Run selected SQL or statement under cursor (⌘↩)")
+
+                Button {
+                    viewModel.runActiveSQLInPGDocker(freshDatabase: false)
+                } label: {
+                    Label("Script", systemImage: "play.square.stack")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isRunningPGQuery)
+                .help("Run entire SQL script (⇧⌘↩)")
+
+                Button {
+                    viewModel.runCurrentStatementInPGDocker(explain: true)
+                } label: {
+                    Label("Explain", systemImage: "gauge.with.dots.needle.33percent")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isRunningPGQuery)
+                .help("Run EXPLAIN (ANALYZE, BUFFERS) on statement at cursor")
+
+                Divider().frame(height: 14)
+
+                Picker("Limit", selection: $viewModel.pgPreviewRowLimit) {
+                    Text("100").tag(100)
+                    Text("500").tag(500)
+                    Text("1000").tag(1000)
+                }
+                .labelsHidden()
+                .frame(width: 68)
+                .help("Default table preview LIMIT")
+
+                Button {
+                    viewModel.toggleActivityTab(.database)
+                } label: {
+                    Image(systemName: "cylinder.split.1x2")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Toggle Database Navigator (⇧⌘D)")
+
+                Button {
+                    viewModel.createBlankSQLConsole()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("New SQL Console")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+        }
+        .background(theme.toolbarBackground)
+    }
+
+    @ViewBuilder
+    private func standardDocumentWorkspacePanes(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
         let showText = viewModel.isTextVisible
         let showDiagram = viewModel.isDiagramVisible
         let showParams = viewModel.isInspectorVisible
@@ -402,6 +625,12 @@ struct StudioMainWindowView: View {
                     }
 
                     Button {
+                        viewModel.createBlankSQLConsole()
+                    } label: {
+                        Label("New SQL Console (.sql)", systemImage: "terminal")
+                    }
+
+                    Button {
                         viewModel.createBlankDBMLDiagram()
                     } label: {
                         Label("Blank DBML (.dbml)", systemImage: "tablecells.badge.ellipsis")
@@ -411,6 +640,26 @@ struct StudioMainWindowView: View {
                         viewModel.createBlankMarkdownDocument()
                     } label: {
                         Label("Blank Markdown (.md)", systemImage: "doc.richtext")
+                    }
+
+                    Button {
+                        viewModel.createBlankJSONDocument()
+                    } label: {
+                        Label("Blank JSON (.json)", systemImage: "curlybraces")
+                    }
+
+                    Button {
+                        viewModel.createBlankHTTPDocument()
+                    } label: {
+                        Label("Blank HTTP Requests (.http)", systemImage: "arrow.left.arrow.right.square")
+                    }
+
+                    Divider()
+
+                    Button {
+                        viewModel.importEFMigrationsPanel()
+                    } label: {
+                        Label("Import EF Core Migrations to SQL…", systemImage: "arrow.down.doc")
                     }
 
                     if viewModel.workspaceFolderURL != nil {
@@ -694,9 +943,21 @@ struct StudioMainWindowView: View {
                 text: viewModel.sourceCode,
                 documentIdentity: viewModel.activeDocumentIdentity,
                 documentMode: viewModel.documentMode,
+                jsonDataFlavor: viewModel.jsonDataFlavor,
                 isDark: theme.isDark,
                 errorLine: viewModel.syntaxError?.line,
                 jumpToLineTrigger: viewModel.jumpToLineTrigger,
+                livePGCatalog: viewModel.documentMode == .sqlDDL ? viewModel.activePGCatalog : nil,
+                insertTextTrigger: viewModel.insertTextTrigger,
+                onSelectionChanged: { range in
+                    viewModel.editorSelectedRange = range
+                },
+                onRunStatementShortcut: {
+                    viewModel.runCurrentStatementInPGDocker(explain: false)
+                },
+                onRunScriptShortcut: {
+                    viewModel.runActiveSQLInPGDocker(freshDatabase: false)
+                },
                 onTextEdited: { newText in
                     viewModel.updateCodeFromEditor(newText)
                 },
@@ -915,6 +1176,10 @@ struct StudioMainWindowView: View {
                         Text("WORDS:\(viewModel.markdownWordCount)")
                             .foregroundStyle(theme.secondaryText)
                         telemetryDivider
+                    } else if viewModel.documentMode == .jsonData && viewModel.jsonDataNodeCount > 0 {
+                        Text(viewModel.jsonDataFlavor == .http ? "REQS:\(viewModel.jsonDataNodeCount)" : "NODES:\(viewModel.jsonDataNodeCount)")
+                            .foregroundStyle(theme.secondaryText)
+                        telemetryDivider
                     }
 
                     if viewModel.diagramPixelSize != .zero {
@@ -1107,12 +1372,27 @@ struct StudioMainWindowView: View {
                     }
                 }
             } else {
-                standardPreviewPane
-                    .overlay(alignment: .topTrailing) {
-                        if viewModel.isDiagramFullScreen {
-                            diagramFullScreenOverlayButton
+                VStack(spacing: 0) {
+                    standardPreviewPane
+                        .overlay(alignment: .topTrailing) {
+                            if viewModel.isDiagramFullScreen {
+                                diagramFullScreenOverlayButton
+                            }
                         }
+
+                    if viewModel.documentMode == .sqlDDL && (viewModel.sqlWorkbenchMode == .split || viewModel.isPGResultsDrawerVisible || viewModel.isRunningPGQuery) {
+                        Divider()
+                        PGWorkbenchResultsView(
+                            viewModel: viewModel,
+                            showDismissButton: viewModel.sqlWorkbenchMode != .split
+                        )
+                        .frame(
+                            minHeight: viewModel.sqlWorkbenchMode == .split ? 220 : 180,
+                            idealHeight: viewModel.sqlWorkbenchMode == .split ? 290 : 240,
+                            maxHeight: viewModel.sqlWorkbenchMode == .split ? 460 : 380
+                        )
                     }
+                }
             }
         }
     }
@@ -1147,6 +1427,74 @@ struct StudioMainWindowView: View {
                             .pointingHandCursor()
                             .help("Reset Token Simulation")
                         }
+                    }
+                    .fixedSize()
+
+                    Divider()
+                        .frame(height: 14)
+                }
+
+                if viewModel.documentMode == .sqlDDL && !viewModel.isCompareModeActive {
+                    HStack(spacing: 6) {
+                        Picker("View", selection: $viewModel.sqlWorkbenchMode) {
+                            ForEach(SQLWorkbenchViewMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 158)
+
+                        if !viewModel.pgDockerStatus.databases.isEmpty {
+                            Picker("DB", selection: Binding(
+                                get: { viewModel.pgSelectedDatabase },
+                                set: { viewModel.selectPGDatabase($0) }
+                            )) {
+                                ForEach(viewModel.pgDockerStatus.databases, id: \.self) { db in
+                                    Text(db).tag(db)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 130)
+                        }
+
+                        Button {
+                            viewModel.runCurrentStatementInPGDocker(explain: false)
+                        } label: {
+                            Label(
+                                viewModel.isRunningPGQuery ? "Running…" : "Run",
+                                systemImage: "play.fill"
+                            )
+                            .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(viewModel.isRunningPGQuery)
+                        .pointingHandCursor()
+                        .help("Execute selected SQL or statement at cursor (⌘↩)")
+
+                        Button {
+                            viewModel.runActiveSQLInPGDocker(freshDatabase: false)
+                        } label: {
+                            Label("Script", systemImage: "play.square.stack")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isRunningPGQuery)
+                        .pointingHandCursor()
+                        .help("Execute full SQL script (⇧⌘↩)")
+
+                        Button {
+                            viewModel.importEFMigrationsPanel()
+                        } label: {
+                            Label("Import EF…", systemImage: "arrow.down.doc")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                        .help("Extract PostgreSQL DDL copy-image from EF Core *ModelSnapshot.cs or Migrations folder")
                     }
                     .fixedSize()
 
@@ -1871,7 +2219,167 @@ struct StudioMainWindowView: View {
                     viewModel.resetZoom()
                 }
             )
+
+        case .jsonData:
+            JSONDataPreviewWebView(
+                source: viewModel.sourceCode,
+                contentRevision: viewModel.webPreviewRevision,
+                documentIdentity: viewModel.activeDocumentIdentity,
+                flavor: viewModel.jsonDataFlavor,
+                zoomPercent: viewModel.zoomPercent,
+                backdrop: viewModel.canvasBackdrop,
+                reloadNonce: viewModel.previewReloadNonce,
+                onAttachBridge: { bridge in
+                    viewModel.attachJSONDataBridge(bridge)
+                },
+                onRendered: { flavor, nodeCount, durationMs in
+                    viewModel.handleJSONDataRendered(flavor: flavor, nodeCount: nodeCount, durationMs: durationMs)
+                },
+                onError: { err in
+                    viewModel.handleJSONDataError(err)
+                },
+                onCodeChanged: { newCode, action in
+                    viewModel.handleJSONDataCodeChanged(newCode, action: action)
+                },
+                onCopyText: { text, label in
+                    viewModel.copyTextWithStatus(text, label: label)
+                },
+                onReloadRequested: {
+                    viewModel.reloadDiagramPreview()
+                }
+            )
         }
+    }
+
+    @ViewBuilder
+    private var pgResultsDrawerView: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(
+                        viewModel.isRunningPGQuery
+                            ? Color.orange
+                            : (viewModel.pgQueryResult?.succeeded == true ? Color.green : Color.red)
+                    )
+                    .frame(width: 7, height: 7)
+
+                Text(
+                    viewModel.isRunningPGQuery
+                        ? "Running SQL…"
+                        : (viewModel.pgQueryResult?.succeeded == true ? "PG OK" : "PG Error")
+                )
+                .font(.system(size: 11, weight: .bold))
+
+                Text("DB: \(viewModel.pgQueryResult?.database ?? viewModel.pgSelectedDatabase)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(theme.secondaryText)
+
+                if let res = viewModel.pgQueryResult, !viewModel.isRunningPGQuery {
+                    Text("\(res.durationMs) ms")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.secondaryText)
+                    if !res.columns.isEmpty {
+                        Text("\(res.rowCount) row(s)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                }
+
+                Spacer()
+
+                if let line = viewModel.pgQueryResult?.errorLine, !viewModel.isRunningPGQuery {
+                    Button {
+                        viewModel.jumpToLineTrigger = (line, UUID())
+                    } label: {
+                        Text("Jump to Line \(line)")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                Button {
+                    viewModel.dismissPGResultsDrawer()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.secondaryText)
+                .help("Close Results Drawer")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.cardHeaderBackground)
+
+            Divider()
+
+            if viewModel.isRunningPGQuery {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Executing against local PostgreSQL Docker container…")
+                        .font(.caption)
+                        .foregroundStyle(theme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let res = viewModel.pgQueryResult {
+                if !res.succeeded {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(res.errorMessage ?? "PostgreSQL execution failed.")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.red)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if !res.notices.isEmpty {
+                                Text(res.notices.joined(separator: "\n"))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(theme.secondaryText)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(10)
+                    }
+                } else if !res.columns.isEmpty {
+                    ScrollView([.horizontal, .vertical]) {
+                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                            GridRow {
+                                ForEach(Array(res.columns.enumerated()), id: \.offset) { _, col in
+                                    Text(col)
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(theme.primaryText)
+                                        .padding(.bottom, 3)
+                                }
+                            }
+                            ForEach(Array(res.rows.enumerated()), id: \.offset) { rowIdx, row in
+                                GridRow {
+                                    ForEach(Array(res.columns.indices), id: \.self) { colIdx in
+                                        let value = colIdx < row.count ? row[colIdx] : ""
+                                        Text(value.isEmpty ? "∅" : value)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(value.isEmpty ? theme.secondaryText : theme.primaryText)
+                                            .textSelection(.enabled)
+                                            .padding(.vertical, 2)
+                                            .background(rowIdx.isMultiple(of: 2) ? Color.clear : theme.secondaryText.opacity(0.05))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(10)
+                    }
+                } else {
+                    ScrollView {
+                        Text(res.notices.isEmpty ? "Statement executed successfully." : res.notices.joined(separator: "\n"))
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(theme.secondaryText)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                    }
+                }
+            }
+        }
+        .background(theme.windowBackground)
     }
 
     private var telemetryModeLabel: String {
@@ -1886,6 +2394,7 @@ struct StudioMainWindowView: View {
                 : "MODE:SQL(\(viewModel.sqlDDLDialect.shortLabel.uppercased()))"
         case .markdown: return "MODE:MARKDOWN"
         case .swagger: return "MODE:SWAGGER"
+        case .jsonData: return "MODE:\(viewModel.jsonDataFlavor.badgeLabel)"
         }
     }
 
@@ -1913,7 +2422,8 @@ struct StudioMainWindowView: View {
                 .union(WorkspaceScanner.whiteboardExtensions)
                 .union(WorkspaceScanner.sqlDDLExtensions)
                 .union(WorkspaceScanner.markdownExtensions)
-                .union(["xml", "txt", "json", "yaml", "yml"])
+                .union(WorkspaceScanner.jsonDataExtensions)
+                .union(["xml", "txt", "json", "yaml", "yml", "log"])
             guard supported.contains(ext) else { return }
             Task { @MainActor in
                 if viewModel.confirmDiscardIfDirty() {
@@ -1932,6 +2442,7 @@ private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
     case .sqlDDL: return "cylinder.split.1x2"
     case .markdown: return "doc.richtext"
     case .swagger: return "curlybraces.square"
+    case .jsonData: return "curlybraces"
     case .plantUML: return "doc.plaintext"
     }
 }
@@ -1943,6 +2454,7 @@ private func documentModeIconColor(_ mode: DiagramDocumentMode, theme: StudioThe
     case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
     case .markdown: return theme.isDark ? Color.indigo : Color.purple
     case .swagger: return theme.isDark ? Color.mint : Color.green
+    case .jsonData: return theme.isDark ? Color.teal : Color.cyan
     case .plantUML: return theme.accent
     }
 }

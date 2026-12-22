@@ -238,6 +238,101 @@ struct SQLDDLInspectorView: View {
             }
         }
 
+        SQLInspectorCard(title: "Local PG Docker Sandbox", theme: theme) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(viewModel.pgDockerStatus.containerRunning ? Color.green : (viewModel.pgDockerStatus.daemonRunning ? Color.orange : Color.red.opacity(0.85)))
+                        .frame(width: 7, height: 7)
+                    Text(viewModel.pgDockerStatus.containerRunning ? "Running (:\(viewModel.pgDockerConfig.port))" : (viewModel.pgDockerStatus.daemonRunning ? "Container Stopped" : "Docker Offline"))
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button {
+                        viewModel.refreshPGDockerStatus()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Refresh Docker PostgreSQL status")
+                }
+
+                HStack(spacing: 6) {
+                    Text("DB")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if viewModel.pgDockerStatus.databases.isEmpty {
+                        TextField("sandbox", text: $viewModel.pgSelectedDatabase)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                    } else {
+                        Picker("Database", selection: $viewModel.pgSelectedDatabase) {
+                            ForEach(viewModel.pgDockerStatus.databases, id: \.self) { db in
+                                Text(db).tag(db)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    if !viewModel.pgDockerStatus.containerRunning {
+                        Button(viewModel.pgDockerStatus.daemonRunning ? "Start PG" : "Launch Docker") {
+                            if viewModel.pgDockerStatus.daemonRunning {
+                                viewModel.startPGDocker()
+                            } else {
+                                viewModel.openDockerDesktop()
+                            }
+                        }
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                    }
+                    Button {
+                        viewModel.runActiveSQLInPGDocker(freshDatabase: false)
+                    } label: {
+                        Label("Run SQL", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(viewModel.isRunningPGQuery)
+                }
+
+                HStack(spacing: 6) {
+                    Button("Load Fresh DB") {
+                        viewModel.runActiveSQLInPGDocker(freshDatabase: true)
+                    }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(viewModel.isRunningPGQuery)
+
+                    Button("Import EF…") {
+                        viewModel.importEFMigrationsPanel()
+                    }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                }
+
+                if !viewModel.localPGProfiles.isEmpty {
+                    Menu {
+                        ForEach(viewModel.localPGProfiles) { profile in
+                            Button("\(profile.name) (→ \(profile.database))") {
+                                viewModel.importEFMigrationProfile(profile)
+                            }
+                        }
+                    } label: {
+                        Label("Local Migration Profiles (\(viewModel.localPGProfiles.count))", systemImage: "tray.full")
+                            .font(.caption)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .onAppear {
+                viewModel.reloadLocalPGProfiles()
+                viewModel.refreshPGDockerStatus()
+            }
+        }
+
         SQLInspectorCard(title: "Interop & Export", theme: theme) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {

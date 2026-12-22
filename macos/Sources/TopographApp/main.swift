@@ -147,6 +147,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuNewBlankSQLDDL(_ sender: Any?) { viewModel.createBlankSQLDDLDiagram() }
     @objc private func menuNewBlankDBML(_ sender: Any?) { viewModel.createBlankDBMLDiagram() }
     @objc private func menuNewBlankMarkdown(_ sender: Any?) { viewModel.createBlankMarkdownDocument() }
+    @objc private func menuNewBlankJSON(_ sender: Any?) { viewModel.createBlankJSONDocument() }
+    @objc private func menuNewBlankHTTP(_ sender: Any?) { viewModel.createBlankHTTPDocument() }
+    @objc private func menuImportEFMigrations(_ sender: Any?) { viewModel.importEFMigrationsPanel() }
+    @objc private func menuNewSQLConsole(_ sender: Any?) { viewModel.createBlankSQLConsole() }
+    @objc private func menuRunSQLStatement(_ sender: Any?) { viewModel.runCurrentStatementInPGDocker(explain: false) }
+    @objc private func menuRunSQLInPGDocker(_ sender: Any?) { viewModel.runActiveSQLInPGDocker(freshDatabase: false) }
+    @objc private func menuToggleDatabaseSidebar(_ sender: Any?) { viewModel.toggleActivityTab(.database) }
     @objc private func menuNewDiagramInFolder(_ sender: Any?) { viewModel.createNewDiagramInFolder() }
     @objc private func menuManageTemplates(_ sender: Any?) { viewModel.openTemplateManager() }
     @objc private func menuCreateFromTemplate(_ sender: NSMenuItem) {
@@ -246,6 +253,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.hasActiveDocument
         case #selector(menuSaveAllDocuments(_:)):
             return viewModel.hasAnyUnsavedChanges
+        case #selector(menuRunSQLInPGDocker(_:)),
+             #selector(menuRunSQLStatement(_:)):
+            return viewModel.hasActiveDocument && viewModel.documentMode == .sqlDDL && !viewModel.isRunningPGQuery
+        case #selector(menuToggleDatabaseSidebar(_:)):
+            menuItem.state = (viewModel.isSidebarVisible && viewModel.sidebarTab == .database) ? .on : .off
+            return true
         case #selector(menuCompareSavedOnDisk(_:)):
             return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn) && viewModel.canCompareSavedOnDisk
         case #selector(menuCompareWithGitHead(_:)):
@@ -313,8 +326,17 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(withTitle: "New Blank BPMN 2.0 Diagram", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank SQL DDL (.sql)", action: #selector(menuNewBlankSQLDDL(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New SQL Console (.sql)", action: #selector(menuNewSQLConsole(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank DBML (.dbml)", action: #selector(menuNewBlankDBML(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "New Blank Markdown (.md)", action: #selector(menuNewBlankMarkdown(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New Blank JSON (.json)", action: #selector(menuNewBlankJSON(_:)), keyEquivalent: "")
+        fileMenu.addItem(withTitle: "New Blank HTTP Requests (.http)", action: #selector(menuNewBlankHTTP(_:)), keyEquivalent: "")
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Import EF Core Migrations to SQL…", action: #selector(menuImportEFMigrations(_:)), keyEquivalent: "")
+        let runStmtItem = fileMenu.addItem(withTitle: "Run SQL Statement", action: #selector(menuRunSQLStatement(_:)), keyEquivalent: "\r")
+        runStmtItem.keyEquivalentModifierMask = [.command]
+        let runSQLItem = fileMenu.addItem(withTitle: "Run Full SQL Script", action: #selector(menuRunSQLInPGDocker(_:)), keyEquivalent: "\r")
+        runSQLItem.keyEquivalentModifierMask = [.command, .shift]
         let newInFolder = fileMenu.addItem(withTitle: "New File in Folder…", action: #selector(menuNewDiagramInFolder(_:)), keyEquivalent: "n")
         newInFolder.keyEquivalentModifierMask = [.command, .option]
         let manageTemplates = fileMenu.addItem(withTitle: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "t")
@@ -362,6 +384,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         mainMenu.addItem(viewMenuItem)
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Toggle Files Sidebar", action: #selector(menuToggleSidebarPane(_:)), keyEquivalent: "b")
+        let dbNavItem = viewMenu.addItem(withTitle: "Database Navigator", action: #selector(menuToggleDatabaseSidebar(_:)), keyEquivalent: "d")
+        dbNavItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Toggle Text Pane", action: #selector(menuToggleTextPane(_:)), keyEquivalent: "1")
         viewMenu.addItem(withTitle: "Toggle Diagram Pane", action: #selector(menuToggleDiagramPane(_:)), keyEquivalent: "2")
         viewMenu.addItem(withTitle: "Toggle Params Pane", action: #selector(menuToggleParamsPane(_:)), keyEquivalent: "3")
@@ -1922,6 +1946,121 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             }
         } catch {
             await failSelfTest("SQL DDL self-test threw: \(error.localizedDescription)")
+        }
+        viewModel.isDirty = false
+
+        // 20. Verify JSON & adjacent formats (JSON, JSONC, HTTP, YAML) + EF Core Migration Extraction
+        do {
+            let jsonFileURL = tempWorkspace.appendingPathComponent("payload.json")
+            try """
+            {"service":"billing","items":[{"id":1,"status":"paid"},{"id":2,"status":"open"}]}
+            """.write(to: jsonFileURL, atomically: true, encoding: .utf8)
+            viewModel.openFile(at: jsonFileURL)
+            guard viewModel.documentMode == .jsonData else {
+                await failSelfTest("Opening .json file did not switch documentMode to .jsonData")
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let jsonWebView = findFirstSubview(of: DiagramCanvasWebView.self, in: contentView) else {
+                await failSelfTest("JSONDataPreviewWebView not found in view hierarchy")
+            }
+            let jsonStateRaw = try await jsonWebView.evaluateJavaScript("window.jsonViewerInspectState()")
+            guard let jsonStr = jsonStateRaw as? String,
+                  let jsonData = jsonStr.data(using: .utf8),
+                  let jsonObj = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                  jsonObj["hasContent"] as? Bool == true,
+                  jsonObj["hasError"] as? Bool == false else {
+                await failSelfTest("JSON viewer failed rendering payload.json: \(String(describing: jsonStateRaw))")
+            }
+
+            _ = try await jsonWebView.evaluateJavaScript("window.runJSONDataAction('format')")
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard viewModel.sourceCode.contains("\n  \"service\": \"billing\"") else {
+                await failSelfTest("JSON pretty-format did not sync back to sourceCode")
+            }
+
+            let jsoncURL = tempWorkspace.appendingPathComponent("config.jsonc")
+            try "{\n  // comment\n  \"enabled\": true,\n}\n".write(to: jsoncURL, atomically: true, encoding: .utf8)
+            viewModel.openFile(at: jsoncURL)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            let jsoncRaw = try await jsonWebView.evaluateJavaScript("window.jsonViewerInspectState()") as? String ?? ""
+            guard jsoncRaw.contains("\"hasError\":false"), jsoncRaw.contains("\"flavor\":\"jsonc\"") else {
+                await failSelfTest("JSONC viewer failed: \(jsoncRaw)")
+            }
+
+            let httpURL = tempWorkspace.appendingPathComponent("api.http")
+            try JSONDataSupport.starterHTTPRequests.write(to: httpURL, atomically: true, encoding: .utf8)
+            viewModel.openFile(at: httpURL)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            let httpRaw = try await jsonWebView.evaluateJavaScript("window.jsonViewerInspectState()") as? String ?? ""
+            guard httpRaw.contains("\"hasError\":false"), httpRaw.contains("\"flavor\":\"http\""), !httpRaw.contains("\"httpCardCount\":0") else {
+                await failSelfTest("HTTP viewer failed: \(httpRaw)")
+            }
+
+            let yamlURL = tempWorkspace.appendingPathComponent("app.yaml")
+            try "service: payments\nports:\n  - 8080\n  - 8443\n".write(to: yamlURL, atomically: true, encoding: .utf8)
+            viewModel.openFile(at: yamlURL)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            let yamlRaw = try await jsonWebView.evaluateJavaScript("window.jsonViewerInspectState()") as? String ?? ""
+            guard yamlRaw.contains("\"hasError\":false"), yamlRaw.contains("\"flavor\":\"yaml\"") else {
+                await failSelfTest("YAML viewer failed: \(yamlRaw)")
+            }
+
+            // Synthetic EF Core *ModelSnapshot.cs extraction -> .sqlDDL ER mode
+            let snapshotURL = tempWorkspace.appendingPathComponent("DemoDbContextModelSnapshot.cs")
+            let snapshotCS = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Infrastructure;
+            namespace Demo.Migrations {
+              partial class DemoDbContextModelSnapshot : ModelSnapshot {
+                protected override void BuildModel(ModelBuilder modelBuilder) {
+                  modelBuilder.HasDefaultSchema("demo_db");
+                  modelBuilder.HasPostgresEnum("demo_db", "order_status", new[] { "pending", "paid" });
+                  modelBuilder.Entity("Demo.Order", b => {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint").HasColumnName("id");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+                    b.Property<string>("Status").IsRequired().HasColumnType("order_status").HasColumnName("status");
+                    b.Property<uint>("RowVersion").IsConcurrencyToken().HasColumnType("xid").HasColumnName("xmin");
+                    b.HasKey("Id");
+                    b.ToTable("orders", "demo_db");
+                  });
+                  modelBuilder.Entity("Demo.Invoice", b => {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint").HasColumnName("id");
+                    b.Property<long>("OrderId").HasColumnType("bigint").HasColumnName("order_id");
+                    b.HasKey("Id");
+                    b.ToTable("invoices", "demo_db");
+                  });
+                  modelBuilder.Entity("Demo.Invoice", b => {
+                    b.HasOne("Demo.Order", "Order").WithMany().HasForeignKey("OrderId").OnDelete(DeleteBehavior.Cascade).IsRequired();
+                  });
+                }
+              }
+            }
+            """
+            try snapshotCS.write(to: snapshotURL, atomically: true, encoding: .utf8)
+            viewModel.isDirty = false
+            viewModel.importEFMigrations(from: snapshotURL, suggestedStem: "demo_copy")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard viewModel.documentMode == .sqlDDL,
+                  viewModel.sqlWorkbenchMode == .erDiagram,
+                  viewModel.sourceCode.contains("CREATE TABLE IF NOT EXISTS demo_db.orders"),
+                  viewModel.sourceCode.contains("CREATE TABLE IF NOT EXISTS demo_db.invoices"),
+                  viewModel.sourceCode.contains("FOREIGN KEY (order_id) REFERENCES demo_db.orders (id)"),
+                  !viewModel.sourceCode.contains("xmin") else {
+                await failSelfTest("EF Core snapshot extraction did not produce expected SQL DDL in ER mode")
+            }
+
+            // SELECT query file must auto-open in DBeaver-style SQL Console mode
+            let queryURL = tempWorkspace.appendingPathComponent("check_orders.sql")
+            try "SELECT 1 AS ok;\n".write(to: queryURL, atomically: true, encoding: .utf8)
+            viewModel.isDirty = false
+            viewModel.openFile(at: queryURL)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard viewModel.documentMode == .sqlDDL,
+                  viewModel.sqlWorkbenchMode == .console else {
+                await failSelfTest("Opening SELECT .sql file did not auto-switch to SQL Console mode")
+            }
+        } catch {
+            await failSelfTest("JSON / EF Core self-test threw: \(error.localizedDescription)")
         }
         viewModel.isDirty = false
 

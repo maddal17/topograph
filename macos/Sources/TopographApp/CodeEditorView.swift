@@ -6,9 +6,15 @@ struct CodeEditorView: NSViewRepresentable {
     let text: String
     let documentIdentity: String
     var documentMode: DiagramDocumentMode = .plantUML
+    var jsonDataFlavor: StructuredDataFlavor = .json
     var isDark: Bool = true
     var errorLine: Int?
     var jumpToLineTrigger: (line: Int, nonce: UUID)?
+    var livePGCatalog: PGDatabaseCatalog? = nil
+    var insertTextTrigger: (text: String, nonce: UUID)? = nil
+    var onSelectionChanged: ((NSRange) -> Void)? = nil
+    var onRunStatementShortcut: (() -> Void)? = nil
+    var onRunScriptShortcut: (() -> Void)? = nil
     var onTextEdited: (String) -> Void
     var onCursorPositionChanged: ((Int, Int) -> Void)? = nil
 
@@ -119,6 +125,11 @@ struct CodeEditorView: NSViewRepresentable {
             context.coordinator.lastJumpNonce = trigger.nonce
             context.coordinator.scrollToLine(trigger.line)
         }
+
+        if let ins = insertTextTrigger, ins.nonce != context.coordinator.lastInsertNonce {
+            context.coordinator.lastInsertNonce = ins.nonce
+            context.coordinator.insertTextAtCursor(ins.text)
+        }
     }
 
     @MainActor
@@ -133,6 +144,7 @@ struct CodeEditorView: NSViewRepresentable {
         var lastIsDark: Bool = true
         var lastHighlightedErrorLine: Int?
         var lastJumpNonce: UUID?
+        var lastInsertNonce: UUID?
         private var lastReportedCursor: (line: Int, col: Int) = (1, 1)
 
         private lazy var autocompletePanel = AutocompletePopupController { [weak self] item in
@@ -153,6 +165,30 @@ struct CodeEditorView: NSViewRepresentable {
             dismissAutocomplete()
         }
 
+        func handleRunStatementShortcut() -> Bool {
+            guard parent.documentMode == .sqlDDL, let handler = parent.onRunStatementShortcut else { return false }
+            handler()
+            return true
+        }
+
+        func handleRunScriptShortcut() -> Bool {
+            guard parent.documentMode == .sqlDDL, let handler = parent.onRunScriptShortcut else { return false }
+            handler()
+            return true
+        }
+
+        func insertTextAtCursor(_ text: String) {
+            guard let textView else { return }
+            let range = textView.selectedRange()
+            if textView.shouldChangeText(in: range, replacementString: text) {
+                textView.textStorage?.replaceCharacters(in: range, with: text)
+                textView.didChangeText()
+                let newLoc = range.location + (text as NSString).length
+                textView.setSelectedRange(NSRange(location: newLoc, length: 0))
+            }
+            textView.window?.makeFirstResponder(textView)
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternalUpdate, let textView else { return }
             let updated = textView.string
@@ -166,6 +202,13 @@ struct CodeEditorView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             gutterView?.needsDisplay = true
+            if let tv = textView {
+                let sel = tv.selectedRange()
+                let selCB = parent.onSelectionChanged
+                DispatchQueue.main.async {
+                    selCB?(sel)
+                }
+            }
             if autocompletePanel.isVisible {
                 refreshAutocomplete(forceTrigger: false)
             }
@@ -257,7 +300,8 @@ struct CodeEditorView: NSViewRepresentable {
                 result = SQLDDLAutocompleteEngine.complete(
                     in: textView.string,
                     cursorUTF16Offset: caret.location,
-                    forceTrigger: forceTrigger
+                    forceTrigger: forceTrigger,
+                    liveCatalog: parent.livePGCatalog
                 )
             } else {
                 result = PlantUMLAutocompleteEngine.complete(
@@ -372,6 +416,8 @@ struct CodeEditorView: NSViewRepresentable {
                     tokens = MarkdownSyntaxHighlighter.tokenize(text)
                 case .swagger:
                     tokens = JSONSyntaxHighlighter.tokenize(text)
+                case .jsonData:
+                    tokens = StructuredDataSyntaxHighlighter.tokenize(text, flavor: parent.jsonDataFlavor)
                 }
             }
             for token in tokens {
@@ -647,6 +693,8 @@ protocol PlantUMLTextViewAutocompleteDelegate: AnyObject {
     func triggerAutocompleteManually()
     func handleAutocompleteNavigation(_ action: AutocompleteKeyAction) -> Bool
     func dismissAutocompletePopup()
+    func handleRunStatementShortcut() -> Bool
+    func handleRunScriptShortcut() -> Bool
 }
 
 final class PlantUMLTextView: NSTextView {
@@ -681,6 +729,14 @@ final class PlantUMLTextView: NSTextView {
         if event.modifierFlags.contains(.control) && event.charactersIgnoringModifiers == " " {
             autocompleteDelegate?.triggerAutocompleteManually()
             return
+        }
+        // Cmd+Return runs current SQL statement; Shift+Cmd+Return runs full script
+        if event.modifierFlags.contains(.command) && (event.keyCode == 36 || event.keyCode == 76) {
+            if event.modifierFlags.contains(.shift) {
+                if autocompleteDelegate?.handleRunScriptShortcut() == true { return }
+            } else {
+                if autocompleteDelegate?.handleRunStatementShortcut() == true { return }
+            }
         }
         super.keyDown(with: event)
     }

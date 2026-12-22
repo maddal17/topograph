@@ -1,6 +1,111 @@
 import SwiftUI
 import TopographCore
 
+private enum WelcomeFileTypeCategory: String, CaseIterable, Identifiable {
+    case plantUML
+    case bpmn
+    case whiteboard
+    case sql
+    case dbml
+    case markdown
+    case json
+    case http
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .plantUML: return "PlantUML"
+        case .bpmn: return "BPMN 2.0"
+        case .whiteboard: return "Whiteboard"
+        case .sql: return "SQL"
+        case .dbml: return "DBML"
+        case .markdown: return "Markdown"
+        case .json: return "JSON / YAML"
+        case .http: return "HTTP"
+        }
+    }
+
+    var extensionLabel: String {
+        switch self {
+        case .plantUML: return ".puml"
+        case .bpmn: return ".bpmn"
+        case .whiteboard: return ".drawio"
+        case .sql: return ".sql"
+        case .dbml: return ".dbml"
+        case .markdown: return ".md"
+        case .json: return ".json • .yaml"
+        case .http: return ".http"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .plantUML: return "point.3.connected.trianglepath.dotted"
+        case .bpmn: return "rectangle.connected.to.line.below"
+        case .whiteboard: return "square.on.circle"
+        case .sql: return "cylinder.split.1x2"
+        case .dbml: return "tablecells.badge.ellipsis"
+        case .markdown: return "doc.richtext"
+        case .json: return "curlybraces"
+        case .http: return "network"
+        }
+    }
+
+    var blankLabel: String {
+        switch self {
+        case .plantUML: return "Blank PlantUML (.puml)"
+        case .bpmn: return "Blank BPMN 2.0 (.bpmn)"
+        case .whiteboard: return "Blank Whiteboard (.drawio)"
+        case .sql: return "Blank SQL DDL (.sql)"
+        case .dbml: return "Blank DBML (.dbml)"
+        case .markdown: return "Blank Markdown (.md)"
+        case .json: return "Blank JSON (.json)"
+        case .http: return "Blank HTTP Requests (.http)"
+        }
+    }
+
+    func iconColor(theme: StudioThemeColors) -> Color {
+        switch self {
+        case .plantUML: return theme.accent
+        case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+        case .whiteboard: return theme.isDark ? .orange : .indigo
+        case .sql: return theme.isDark ? .cyan : .blue
+        case .dbml: return theme.isDark ? .cyan : .blue
+        case .markdown: return theme.isDark ? .indigo : .purple
+        case .json: return theme.isDark ? .teal : .cyan
+        case .http: return theme.isDark ? .mint : .green
+        }
+    }
+
+    func matches(_ kind: DiagramKind) -> Bool {
+        switch self {
+        case .plantUML: return kind.documentMode == .plantUML
+        case .bpmn: return kind == .bpmn
+        case .whiteboard: return kind == .whiteboard
+        case .sql: return kind == .sqlDDL
+        case .dbml: return kind == .dbml
+        case .markdown: return kind == .markdown
+        case .json: return kind == .jsonData
+        case .http: return kind == .httpRequest
+        }
+    }
+
+    @MainActor
+    func createBlank(using viewModel: StudioViewModel) {
+        switch self {
+        case .plantUML: viewModel.createBlankDiagram()
+        case .bpmn: viewModel.createBlankBPMNDiagram()
+        case .whiteboard: viewModel.createBlankWhiteboardDiagram()
+        case .sql: viewModel.createBlankSQLDDLDiagram()
+        case .dbml: viewModel.createBlankDBMLDiagram()
+        case .markdown: viewModel.createBlankMarkdownDocument()
+        case .json: viewModel.createBlankJSONDocument()
+        case .http: viewModel.createBlankHTTPDocument()
+        }
+    }
+}
+
 struct WelcomeStartView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
@@ -24,7 +129,7 @@ struct WelcomeStartView: View {
 
                 actionsSection
 
-                templatesSection
+                fileTypesSection
             }
             .frame(maxWidth: 780, alignment: .leading)
             .padding(.horizontal, 40)
@@ -62,12 +167,12 @@ struct WelcomeStartView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                Text("Pick a file from the Explorer on the left, jump directly to a diagram, or start from a template below.")
+                Text("Pick a file from the Explorer on the left, or create a new file below.")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryText)
                     .padding(.top, 2)
             } else {
-                Text("Open a workspace folder to browse PlantUML, BPMN, Whiteboard, SQL DDL / DBML, Markdown, and Swagger files, or start with a template.")
+                Text("Open a workspace folder to browse diagrams and specs, or create a new file below.")
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryText)
             }
@@ -158,155 +263,132 @@ struct WelcomeStartView: View {
                     ) {
                         viewModel.openDocumentPanel()
                     }
-
-                    WelcomeActionCard(
-                        title: "New Blank PlantUML",
-                        subtitle: "Start with an empty @startuml buffer",
-                        shortcut: "⌘N",
-                        systemImage: "chevron.left.forwardslash.chevron.right",
-                        isPrimary: false,
-                        theme: theme
-                    ) {
-                        viewModel.createBlankDiagram()
-                    }
-
-                    WelcomeActionCard(
-                        title: "New Blank Whiteboard",
-                        subtitle: "Sketch boxes, icons & arrows (.drawio)",
-                        shortcut: nil,
-                        systemImage: "square.on.circle",
-                        isPrimary: false,
-                        theme: theme
-                    ) {
-                        viewModel.createBlankWhiteboardDiagram()
-                    }
-
-                    WelcomeActionCard(
-                        title: "New SQL DDL / DBML Schema",
-                        subtitle: "Visual ER builder with Quick Compose & dialects",
-                        shortcut: nil,
-                        systemImage: "cylinder.split.1x2",
-                        isPrimary: false,
-                        theme: theme
-                    ) {
-                        viewModel.createBlankSQLDDLDiagram()
-                    }
                 }
             }
         }
     }
 
-    // MARK: - Templates
+    // MARK: - File Types
 
     @ViewBuilder
-    private var templatesSection: some View {
+    private var fileTypesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                sectionLabel("TEMPLATES")
+            HStack(alignment: .center, spacing: 10) {
+                sectionLabel("NEW FILE")
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                if viewModel.workspaceFolderURL != nil {
-                    Button {
-                        viewModel.createBlankDiagram()
-                    } label: {
-                        Label("Blank PlantUML", systemImage: "doc.plaintext")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .padding(.trailing, 10)
-
-                    Button {
-                        viewModel.createBlankBPMNDiagram()
-                    } label: {
-                        Label("Blank BPMN", systemImage: "rectangle.connected.to.line.below")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .padding(.trailing, 10)
-
-                    Button {
-                        viewModel.createBlankWhiteboardDiagram()
-                    } label: {
-                        Label("Whiteboard", systemImage: "square.on.circle")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .padding(.trailing, 10)
-
-                    Button {
-                        viewModel.createBlankSQLDDLDiagram()
-                    } label: {
-                        Label("SQL DDL", systemImage: "cylinder.split.1x2")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .padding(.trailing, 10)
-
-                    Button {
-                        viewModel.createBlankMarkdownDocument()
-                    } label: {
-                        Label("Markdown", systemImage: "doc.richtext")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor()
-                    .padding(.trailing, 10)
-                }
-
-                Button {
-                    viewModel.openTemplateManager()
-                } label: {
-                    Label("Manage Templates…", systemImage: "slider.horizontal.3")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(theme.accent)
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
+                allTemplatesMenu
             }
 
-            if !customTemplates.isEmpty {
-                Text("Custom Templates")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.secondaryText)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 10)],
+                alignment: .leading,
+                spacing: 10
+            ) {
+                ForEach(WelcomeFileTypeCategory.allCases) { category in
+                    let categoryBuiltIns = builtInTemplates.filter { category.matches($0.kind) }
+                    let categoryCustoms = customTemplates.filter { category.matches($0.kind) }
 
-                templateGrid(for: customTemplates)
-            }
-
-            if !builtInTemplates.isEmpty {
-                if !customTemplates.isEmpty {
-                    Text("Built-in Templates")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.secondaryText)
-                        .padding(.top, 4)
+                    WelcomeFileTypeCard(
+                        category: category,
+                        builtInTemplates: categoryBuiltIns,
+                        customTemplates: categoryCustoms,
+                        theme: theme,
+                        onCreateBlank: {
+                            category.createBlank(using: viewModel)
+                        },
+                        onSelectTemplate: { template in
+                            viewModel.createFromTemplate(template)
+                        },
+                        onManageTemplates: {
+                            viewModel.openTemplateManager()
+                        },
+                        onOpenSQLConsole: category == .sql ? {
+                            viewModel.createBlankSQLConsole()
+                        } : nil,
+                        onImportEFMigrations: category == .sql ? {
+                            viewModel.importEFMigrationsPanel()
+                        } : nil
+                    )
                 }
-
-                templateGrid(for: builtInTemplates)
             }
+
+            Text("Click a file type to start blank — right-click a card or click ▾ for templates.")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.tertiaryText)
         }
     }
 
-    private func templateGrid(for templates: [DiagramTemplate]) -> some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 10)],
-            alignment: .leading,
-            spacing: 10
-        ) {
-            ForEach(templates) { template in
-                WelcomeTemplateCard(template: template, theme: theme) {
-                    viewModel.createFromTemplate(template)
+    private var allTemplatesMenu: some View {
+        Menu {
+            if !customTemplates.isEmpty {
+                Section("Custom Templates") {
+                    ForEach(customTemplates) { template in
+                        Button {
+                            viewModel.createFromTemplate(template)
+                        } label: {
+                            Label(template.name, systemImage: template.kind.systemImage)
+                        }
+                    }
+                }
+                Divider()
+            }
+
+            ForEach(WelcomeFileTypeCategory.allCases) { category in
+                let matches = builtInTemplates.filter { category.matches($0.kind) }
+                if matches.count > 1 {
+                    Menu("\(category.title) (\(category.extensionLabel))") {
+                        ForEach(matches) { template in
+                            Button {
+                                viewModel.createFromTemplate(template)
+                            } label: {
+                                Label(template.name, systemImage: template.kind.systemImage)
+                            }
+                        }
+                    }
+                } else if let single = matches.first {
+                    Button {
+                        viewModel.createFromTemplate(single)
+                    } label: {
+                        Label(single.name, systemImage: single.kind.systemImage)
+                    }
                 }
             }
+
+            Divider()
+
+            Button {
+                viewModel.openTemplateManager()
+            } label: {
+                Label("Manage Templates…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Templates")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            .foregroundStyle(theme.secondaryText)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+            .fixedSize()
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .pointingHandCursor()
+        .help("Create a file from built-in or custom templates")
     }
 
     private func sectionLabel(_ title: String) -> some View {
@@ -410,51 +492,151 @@ private struct WelcomeActionCard: View {
     }
 }
 
-private struct WelcomeTemplateCard: View {
-    let template: DiagramTemplate
+private struct WelcomeFileTypeCard: View {
+    let category: WelcomeFileTypeCategory
+    let builtInTemplates: [DiagramTemplate]
+    let customTemplates: [DiagramTemplate]
     let theme: StudioThemeColors
-    let action: () -> Void
+    let onCreateBlank: () -> Void
+    let onSelectTemplate: (DiagramTemplate) -> Void
+    let onManageTemplates: () -> Void
+    let onOpenSQLConsole: (() -> Void)?
+    let onImportEFMigrations: (() -> Void)?
 
-    @State private var isHovering = false
+    @State private var isCardHovering = false
+    @State private var isMenuHovering = false
+
+    private var iconColor: Color {
+        category.iconColor(theme: theme)
+    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: template.kind.systemImage)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.accent)
-                    .frame(width: 24, height: 24)
-                    .background(theme.accent.opacity(0.11))
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+        HStack(spacing: 0) {
+            Button(action: onCreateBlank) {
+                HStack(spacing: 10) {
+                    Image(systemName: category.systemImage)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(iconColor)
+                        .frame(width: 26, height: 26)
+                        .background(iconColor.opacity(0.13))
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(template.name)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(theme.primaryText)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(category.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
 
-                    Text("\(template.kind.rawValue) • .\(template.kind.fileExtension)")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(theme.tertiaryText)
-                        .lineLimit(1)
+                        Text(category.extensionLabel)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.tertiaryText)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
                 }
-
-                Spacer(minLength: 0)
+                .padding(.leading, 11)
+                .padding(.trailing, 8)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHovering ? theme.cardHeaderBackground : theme.cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius + 1))
-            .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius + 1)
-                    .stroke(isHovering ? theme.accent.opacity(0.7) : theme.hairline, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("Create \(category.blankLabel)")
+
+            Rectangle()
+                .fill(theme.hairline.opacity(0.75))
+                .frame(width: 1, height: 20)
+
+            Menu {
+                templateMenuContent
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(isMenuHovering ? theme.accent : theme.secondaryText)
+                    .frame(width: 28, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .onHover { hovering in
+                isMenuHovering = hovering
+            }
+            .pointingHandCursor()
+            .help("Templates for \(category.title)")
         }
-        .buttonStyle(.plain)
+        .background(isCardHovering || isMenuHovering ? theme.cardHeaderBackground : theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius + 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.cornerRadius + 1)
+                .stroke(isCardHovering || isMenuHovering ? theme.accent.opacity(0.7) : theme.hairline, lineWidth: 1)
+        )
         .onHover { hovering in
-            isHovering = hovering
+            isCardHovering = hovering
         }
-        .pointingHandCursor()
+        .contextMenu {
+            templateMenuContent
+        }
+    }
+
+    @ViewBuilder
+    private var templateMenuContent: some View {
+        Button {
+            onCreateBlank()
+        } label: {
+            Label(category.blankLabel, systemImage: "doc")
+        }
+
+        if let onOpenSQLConsole {
+            Button {
+                onOpenSQLConsole()
+            } label: {
+                Label("SQL Query Console (.sql)", systemImage: "terminal")
+            }
+        }
+
+        if let onImportEFMigrations {
+            Button {
+                onImportEFMigrations()
+            } label: {
+                Label("Import EF Core Migrations…", systemImage: "arrow.down.doc")
+            }
+        }
+
+        if !builtInTemplates.isEmpty {
+            Divider()
+            Section("Templates") {
+                ForEach(builtInTemplates) { template in
+                    Button {
+                        onSelectTemplate(template)
+                    } label: {
+                        Label(template.name, systemImage: template.kind.systemImage)
+                    }
+                }
+            }
+        }
+
+        if !customTemplates.isEmpty {
+            Divider()
+            Section("Custom Templates") {
+                ForEach(customTemplates) { template in
+                    Button {
+                        onSelectTemplate(template)
+                    } label: {
+                        Label(template.name, systemImage: template.kind.systemImage)
+                    }
+                }
+            }
+        }
+
+        Divider()
+
+        Button {
+            onManageTemplates()
+        } label: {
+            Label("Manage Templates…", systemImage: "slider.horizontal.3")
+        }
     }
 }
