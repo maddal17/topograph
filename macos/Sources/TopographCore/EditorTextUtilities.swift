@@ -244,10 +244,13 @@ public enum EditorTextUtilities {
             let replaceRange = NSRange(location: prevLineRange.location, length: prevLineRange.length + blockRange.length)
             let shift = (prevLines.joined(separator: sep) + sep as NSString).length
             let newLoc = max(replaceRange.location, range.location - shift)
+            let maxEnd = replaceRange.location + (combined as NSString).length
+            let safeLoc = min(newLoc, maxEnd)
+            let safeLen = min(range.length, max(0, maxEnd - safeLoc))
             return EditorTextEditResult(
                 replacementRange: replaceRange,
                 replacementText: combined,
-                newSelectedRange: NSRange(location: newLoc, length: range.length)
+                newSelectedRange: NSRange(location: safeLoc, length: safeLen)
             )
         case .down:
             let blockEnd = NSMaxRange(blockRange)
@@ -260,10 +263,13 @@ public enum EditorTextUtilities {
             let combined = (nextLines + curLines).joined(separator: sep) + nextTrailing
             let replaceRange = NSRange(location: blockRange.location, length: blockRange.length + nextLineRange.length)
             let shift = (nextLines.joined(separator: sep) + sep as NSString).length
+            let maxEnd = replaceRange.location + (combined as NSString).length
+            let safeLoc = min(range.location + shift, maxEnd)
+            let safeLen = min(range.length, max(0, maxEnd - safeLoc))
             return EditorTextEditResult(
                 replacementRange: replaceRange,
                 replacementText: combined,
-                newSelectedRange: NSRange(location: range.location + shift, length: range.length)
+                newSelectedRange: NSRange(location: safeLoc, length: safeLen)
             )
         }
     }

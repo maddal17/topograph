@@ -254,6 +254,8 @@ public enum JSONDataSupport {
 
 /// Validates JSON and JSON-adjacent formats with 1-based line numbers.
 public enum JSONDataValidator {
+    private static let trailingCommaRegex = try! NSRegularExpression(pattern: #",(\s*[}\]])"#, options: [])
+
     private static let nsDebugLineRegex = try! NSRegularExpression(pattern: #"line\s+(\d+)"#, options: [.caseInsensitive])
     private static let nsDebugCharRegex = try! NSRegularExpression(pattern: #"character\s+(\d+)"#, options: [.caseInsensitive])
 
@@ -583,7 +585,6 @@ public enum JSONDataValidator {
         }
 
         let noComments = String(out)
-        let trailingCommaRegex = try! NSRegularExpression(pattern: #",(\s*[}\]])"#, options: [])
         let ns = noComments as NSString
         return trailingCommaRegex.stringByReplacingMatches(
             in: noComments,

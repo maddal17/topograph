@@ -246,8 +246,9 @@ public enum PGSQLStatementHelper {
         "to", "trailing", "true", "union", "unique", "user", "using", "when", "where", "window"
     ]
 
+    private static let lowerIdentRegex = try! NSRegularExpression(pattern: #"^[a-z_][a-z0-9_]*$"#)
+
     public static func quoteIdent(_ name: String) -> String {
-        let lowerIdentRegex = try! NSRegularExpression(pattern: #"^[a-z_][a-z0-9_]*$"#)
         let ns = name as NSString
         let matches = lowerIdentRegex.firstMatch(in: name, range: NSRange(location: 0, length: ns.length)) != nil
         if matches && !pgReserved.contains(name) {

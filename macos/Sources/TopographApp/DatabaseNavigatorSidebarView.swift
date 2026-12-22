@@ -39,7 +39,7 @@ struct DatabaseNavigatorSidebarView: View {
                 }
             }
         }
-        .onChange(of: viewModel.pgSelectedDatabase) { newDB in
+        .onChange(of: viewModel.pgSelectedDatabase) { _, newDB in
             if !newDB.isEmpty {
                 expandedDatabases.insert(newDB)
             }

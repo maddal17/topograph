@@ -80,7 +80,7 @@ struct PGWorkbenchResultsView: View {
             }
         }
         .background(theme.windowBackground)
-        .onChange(of: viewModel.pgQueryResult?.database) { _ in
+        .onChange(of: viewModel.pgQueryResult?.database) { _, _ in
             sortColumnIndex = nil
             selectedCell = nil
         }

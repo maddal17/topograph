@@ -142,6 +142,30 @@ public enum SQLSchemaParser {
         pattern: #"(?im)^\s*ref(?:\s+([A-Za-z0-9_."`\[\]-]+))?\s*:\s*([A-Za-z0-9_."`\[\]-]+)\.([A-Za-z0-9_."`\[\]-]+)\s*([<>-]+)\s*([A-Za-z0-9_."`\[\]-]+)\.([A-Za-z0-9_."`\[\]-]+)"#,
         options: []
     )
+    private static let sqlFKClauseRegex = try! NSRegularExpression(
+        pattern: #"(?i)(?:constraint\s+([A-Za-z0-9_."`\[\]]+)\s+)?foreign\s+key\s*\(([^)]+)\)\s*references\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)"#
+    )
+    private static let sqlPKClauseRegex = try! NSRegularExpression(
+        pattern: #"(?i)(?:constraint\s+[A-Za-z0-9_."`\[\]]+\s+)?primary\s+key\s*\(([^)]+)\)"#
+    )
+    private static let sqlInlineRefRegex = try! NSRegularExpression(
+        pattern: #"(?i)\breferences\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)"#
+    )
+    private static let sqlDefaultRegex = try! NSRegularExpression(
+        pattern: #"(?i)\bdefault\s+('(?:''|[^'])*'|[^\s,]+)"#
+    )
+    private static let sqlColTokenRegex = try! NSRegularExpression(
+        pattern: #"^("[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)\s+([\s\S]+)$"#
+    )
+    private static let sqlColStopRegex = try! NSRegularExpression(
+        pattern: #"(?i)\s+(?:not\s+null|null|primary\s+key|unique|default|references|check|constraint|generated|collate)\b"#
+    )
+    private static let dbmlInlineRefRegex = try! NSRegularExpression(
+        pattern: #"(?i)ref\s*:\s*[<>-]+\s*([A-Za-z0-9_."`\[\]-]+)\.([A-Za-z0-9_."`\[\]-]+)"#
+    )
+    private static let dbmlDefaultRegex = try! NSRegularExpression(
+        pattern: #"(?i)default\s*:\s*(`[^`]*`|'[^']*'|[^,\]]+)"#
+    )
 
     public static func parse(_ source: String) -> SQLSchemaModel {
         let syntax = SQLDDLSupport.detectSyntax(for: nil, content: source)
@@ -327,18 +351,10 @@ public enum SQLSchemaParser {
             var fks: [SQLSchemaForeignKey] = []
             var pkCols = Set<String>()
 
-            let fkClauseRegex = try! NSRegularExpression(
-                pattern: #"(?i)(?:constraint\s+([A-Za-z0-9_."`\[\]]+)\s+)?foreign\s+key\s*\(([^)]+)\)\s*references\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)"#
-            )
-            let pkClauseRegex = try! NSRegularExpression(
-                pattern: #"(?i)(?:constraint\s+[A-Za-z0-9_."`\[\]]+\s+)?primary\s+key\s*\(([^)]+)\)"#
-            )
-            let inlineRefRegex = try! NSRegularExpression(
-                pattern: #"(?i)\breferences\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)"#
-            )
-            let defaultRegex = try! NSRegularExpression(
-                pattern: #"(?i)\bdefault\s+('(?:''|[^'])*'|[^\s,]+)"#
-            )
+            let fkClauseRegex = sqlFKClauseRegex
+            let pkClauseRegex = sqlPKClauseRegex
+            let inlineRefRegex = sqlInlineRefRegex
+            let defaultRegex = sqlDefaultRegex
 
             for part in splitTopLevelCommas(body) {
                 let cleaned = stripLeadingComments(part.text)
@@ -374,7 +390,7 @@ public enum SQLSchemaParser {
                 }
 
                 // Regular column definition: <name> <type...> [constraints]
-                let tokenRegex = try! NSRegularExpression(pattern: #"^("[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)\s+([\s\S]+)$"#)
+                let tokenRegex = sqlColTokenRegex
                 guard let tm = tokenRegex.firstMatch(in: cleaned, range: crange), tm.numberOfRanges >= 3 else {
                     continue
                 }
@@ -383,7 +399,7 @@ public enum SQLSchemaParser {
                 let restLower = rest.lowercased()
 
                 // Type ends before first SQL constraint keyword
-                let stopRegex = try! NSRegularExpression(pattern: #"(?i)\s+(?:not\s+null|null|primary\s+key|unique|default|references|check|constraint|generated|collate)\b"#)
+                let stopRegex = sqlColStopRegex
                 let restNS = rest as NSString
                 let dataType: String
                 if let sm = stopRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNS.length)) {
@@ -488,8 +504,8 @@ public enum SQLSchemaParser {
             var idxs: [SQLSchemaIndex] = []
             var inIndexes = false
 
-            let inlineRefRegex = try! NSRegularExpression(pattern: #"(?i)ref\s*:\s*[<>-]+\s*([A-Za-z0-9_."`\[\]-]+)\.([A-Za-z0-9_."`\[\]-]+)"#)
-            let defaultRegex = try! NSRegularExpression(pattern: #"(?i)default\s*:\s*(`[^`]*`|'[^']*'|[^,\]]+)"#)
+            let inlineRefRegex = dbmlInlineRefRegex
+            let defaultRegex = dbmlDefaultRegex
 
             for (offsetLine, rawLine) in bodyLines.enumerated() {
                 let lineNum = tableLine + offsetLine

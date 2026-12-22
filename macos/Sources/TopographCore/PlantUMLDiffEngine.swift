@@ -926,10 +926,7 @@ public enum PlantUMLDiffEngine {
             ("footer", "end footer"),
             ("legend", "end legend")
         ]
-        let participantRegex = try! NSRegularExpression(
-            pattern: #"^(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$"#,
-            options: [.caseInsensitive]
-        )
+        let participantRegex = participantDeclRegex
 
         var seenPIds = Set<String>()
         func registerImplicitParticipant(_ rawId: String, line: Int) {
@@ -1607,15 +1604,22 @@ public enum PlantUMLDiffEngine {
         return "\(openTag)\(clean)\(closeTag)"
     }
 
+    private static let participantDeclRegex = try! NSRegularExpression(
+        pattern: #"^(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let graphNodeDeclRegex = try! NSRegularExpression(
+        pattern: #"^((?:abstract\s+)?(?:class|interface|enum|entity|component|node|database|actor|usecase|rectangle|state|object|cloud|artifact|queue|storage|card|agent))\s+(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let graphRelDeclRegex = try! NSRegularExpression(
+        pattern: #"^([A-Za-z0-9_."]+)\s*(?:\[[^\]]*\]\s*)?([|<>*o}\]{.\/\\-]+)\s*([A-Za-z0-9_."]+)(?:\s*:\s*(.*))?$"#
+    )
+
     private static func parseGraph(lines: [String]) -> ParsedGraph {
         var parsed = ParsedGraph()
-        let nodeRegex = try! NSRegularExpression(
-            pattern: #"^((?:abstract\s+)?(?:class|interface|enum|entity|component|node|database|actor|usecase|rectangle|state|object|cloud|artifact|queue|storage|card|agent))\s+(.+)$"#,
-            options: [.caseInsensitive]
-        )
-        let relRegex = try! NSRegularExpression(
-            pattern: #"^([A-Za-z0-9_."]+)\s*(?:\[[^\]]*\]\s*)?([|<>*o}\]{.\/\\-]+)\s*([A-Za-z0-9_."]+)(?:\s*:\s*(.*))?$"#
-        )
+        let nodeRegex = graphNodeDeclRegex
+        let relRegex = graphRelDeclRegex
 
         var idx = 0
         while idx < lines.count {

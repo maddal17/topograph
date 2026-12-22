@@ -227,10 +227,7 @@ public enum EFMigrationExtractor {
             schemasSet.insert(defaultSchema)
 
             // Parse HasPostgresEnum
-            let enumRegex = try! NSRegularExpression(
-                pattern: #"HasPostgresEnum\(\s*(?:modelBuilder\s*,\s*)?(?:"((?:\\.|[^"\\])*)"\s*,\s*)?"((?:\\.|[^"\\])*)"\s*,\s*new\s*\[\s*\]\s*\{([^}]*)\}\s*\)"#,
-                options: []
-            )
+            let enumRegex = efEnumRegex
             let ns = text as NSString
             for m in enumRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
                 let enumSchema: String
@@ -478,11 +475,22 @@ public enum EFMigrationExtractor {
         let body: String
     }
 
+    private static let efEnumRegex = try! NSRegularExpression(
+        pattern: #"HasPostgresEnum\(\s*(?:modelBuilder\s*,\s*)?(?:"((?:\\.|[^"\\])*)"\s*,\s*)?"((?:\\.|[^"\\])*)"\s*,\s*new\s*\[\s*\]\s*\{([^}]*)\}\s*\)"#,
+        options: []
+    )
+    private static let efEntityHeaderRegex = try! NSRegularExpression(
+        pattern: #"modelBuilder\.Entity\(\s*"((?:\\.|[^"\\])*)"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*=>\s*\{"#,
+        options: []
+    )
+    private static let efCheckConstraintRegex = try! NSRegularExpression(
+        pattern: #"\.HasCheckConstraint\(\s*"((?:\\.|[^"\\])*)"\s*,\s*(@?"(?:\\.|""|[^"\\])*")"#,
+        options: []
+    )
+    private static let efQuotedStringRegex = try! NSRegularExpression(pattern: #""((?:\\.|[^"\\])*)""#, options: [])
+
     private static func extractEntityBlocks(from text: String) -> [EntityBlock] {
-        let headerRegex = try! NSRegularExpression(
-            pattern: #"modelBuilder\.Entity\(\s*"((?:\\.|[^"\\])*)"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*=>\s*\{"#,
-            options: []
-        )
+        let headerRegex = efEntityHeaderRegex
         let ns = text as NSString
         var blocks: [EntityBlock] = []
         let chars = Array(text.utf16)
@@ -700,10 +708,7 @@ public enum EFMigrationExtractor {
                     entity.comment = unescapeAnyCSharpString(cmt)
                 }
                 // Check constraints (supports multi-line C# string concatenation)
-                let checkRegex = try! NSRegularExpression(
-                    pattern: #"\.HasCheckConstraint\(\s*"((?:\\.|[^"\\])*)"\s*,\s*(@?"(?:\\.|""|[^"\\])*")"#,
-                    options: []
-                )
+                let checkRegex = efCheckConstraintRegex
                 let ns = stmt as NSString
                 for cm in checkRegex.matches(in: stmt, range: NSRange(location: 0, length: ns.length)) {
                     let cName = unescapeCSharpString(ns.substring(with: cm.range(at: 1)))
@@ -918,7 +923,7 @@ public enum EFMigrationExtractor {
     }
 
     private static func extractQuotedStrings(from text: String) -> [String] {
-        let regex = try! NSRegularExpression(pattern: #""((?:\\.|[^"\\])*)""#, options: [])
+        let regex = efQuotedStringRegex
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
             unescapeCSharpString(ns.substring(with: $0.range(at: 1)))
