@@ -448,6 +448,11 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         viewModel.openWorkspaceSearch(prefillSelection: prefill)
     }
+    @objc private func menuApplyMarkdownFormat(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let action = MarkdownFormatAction(rawValue: raw) else { return }
+        viewModel.applyMarkdownFormat(action)
+    }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -535,6 +540,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             return viewModel.hasActiveDocument
         case #selector(menuOpenWorkspaceSearch(_:)):
             return viewModel.workspaceFolderURL != nil
+        case #selector(menuApplyMarkdownFormat(_:)):
+            return viewModel.hasActiveDocument && viewModel.documentMode == .markdown
         default:
             break
         }
@@ -653,6 +660,33 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         editMenu.addItem(.separator())
         let workspaceFindItem = editMenu.addItem(withTitle: "Find in Workspace…", action: #selector(menuOpenWorkspaceSearch(_:)), keyEquivalent: "f")
         workspaceFindItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        let mdFormatMenu = NSMenu(title: "Markdown Format")
+        for action in MarkdownFormatAction.allCases {
+            var key = ""
+            var mods: NSEvent.ModifierFlags = []
+            switch action {
+            case .bold:
+                key = "b"; mods = [.command, .shift]
+            case .italic:
+                key = "i"; mods = [.command]
+            case .inlineCode:
+                key = "k"; mods = [.command, .shift]
+            case .link:
+                key = "k"; mods = [.command]
+            default:
+                break
+            }
+            let item = mdFormatMenu.addItem(withTitle: action.title, action: #selector(menuApplyMarkdownFormat(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.representedObject = action.rawValue
+            if action == .inlineCode || action == .image || action == .heading3 || action == .blockquote {
+                mdFormatMenu.addItem(.separator())
+            }
+        }
+        let mdFormatItem = NSMenuItem(title: "Markdown Format", action: nil, keyEquivalent: "")
+        mdFormatItem.submenu = mdFormatMenu
+        editMenu.addItem(mdFormatItem)
         editMenuItem.submenu = editMenu
 
         // View Menu

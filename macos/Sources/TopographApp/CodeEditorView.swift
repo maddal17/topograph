@@ -12,6 +12,7 @@ struct CodeEditorView: NSViewRepresentable {
     var jumpToLineTrigger: (line: Int, nonce: UUID)?
     var livePGCatalog: PGDatabaseCatalog? = nil
     var insertTextTrigger: (text: String, nonce: UUID)? = nil
+    var markdownFormatTrigger: (action: MarkdownFormatAction, nonce: UUID)? = nil
     var onSelectionChanged: ((NSRange) -> Void)? = nil
     var onRunStatementShortcut: (() -> Void)? = nil
     var onRunScriptShortcut: (() -> Void)? = nil
@@ -130,6 +131,11 @@ struct CodeEditorView: NSViewRepresentable {
             context.coordinator.lastInsertNonce = ins.nonce
             context.coordinator.insertTextAtCursor(ins.text)
         }
+
+        if let fmt = markdownFormatTrigger, fmt.nonce != context.coordinator.lastMarkdownFormatNonce {
+            context.coordinator.lastMarkdownFormatNonce = fmt.nonce
+            context.coordinator.applyMarkdownFormat(fmt.action)
+        }
     }
 
     @MainActor
@@ -145,6 +151,7 @@ struct CodeEditorView: NSViewRepresentable {
         var lastHighlightedErrorLine: Int?
         var lastJumpNonce: UUID?
         var lastInsertNonce: UUID?
+        var lastMarkdownFormatNonce: UUID?
         private var lastReportedCursor: (line: Int, col: Int) = (1, 1)
 
         private lazy var autocompletePanel = AutocompletePopupController { [weak self] item in
@@ -185,6 +192,22 @@ struct CodeEditorView: NSViewRepresentable {
                 textView.didChangeText()
                 let newLoc = range.location + (text as NSString).length
                 textView.setSelectedRange(NSRange(location: newLoc, length: 0))
+            }
+            textView.window?.makeFirstResponder(textView)
+        }
+
+        func applyMarkdownFormat(_ action: MarkdownFormatAction) {
+            guard let textView else { return }
+            let result = MarkdownFormatter.computeEdit(
+                for: action,
+                in: textView.string,
+                selectedRange: textView.selectedRange()
+            )
+            if textView.shouldChangeText(in: result.replacementRange, replacementString: result.replacementText) {
+                textView.textStorage?.replaceCharacters(in: result.replacementRange, with: result.replacementText)
+                textView.didChangeText()
+                textView.setSelectedRange(result.newSelectedRange)
+                textView.scrollRangeToVisible(result.newSelectedRange)
             }
             textView.window?.makeFirstResponder(textView)
         }

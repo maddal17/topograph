@@ -54,6 +54,7 @@ struct TestRunner {
             try testManualCatalogBundle()
             try testSQLSchemaDiffAndReverseEngineering()
             try testOpenAPIAndStructuredDataDiff()
+            try testMarkdownFormatter()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2087,5 +2088,76 @@ struct TestRunner {
         try assertTrue(yReport.items.contains(where: { $0.kind == .modified && $0.label == "$.features.audit" }), "YAML diff should detect $.features.audit change")
         try assertTrue(yReport.items.contains(where: { $0.kind == .added && $0.label == "$.features.cache" }), "YAML diff should detect $.features.cache addition")
         print("  PASS testOpenAPIAndStructuredDataDiff")
+    }
+
+    static func testMarkdownFormatter() throws {
+        print("Running testMarkdownFormatter...")
+        // Empty selection bold inserts placeholder & selects placeholder
+        let r1 = MarkdownFormatter.computeEdit(for: .bold, in: "", selectedRange: NSRange(location: 0, length: 0))
+        try assertEqual(r1.replacementText, "**bold text**", "Empty bold should insert placeholder")
+        try assertEqual((r1.replacementText as NSString).substring(with: r1.newSelectedRange), "bold text", "Placeholder must be selected")
+
+        // Wrap and unwrap bold (inside and surrounding)
+        let src = "Hello world"
+        let r2 = MarkdownFormatter.computeEdit(for: .bold, in: src, selectedRange: NSRange(location: 6, length: 5))
+        try assertEqual(r2.replacementText, "**world**", "Bold should wrap selected word")
+
+        let bolded = "Hello **world**!"
+        let r3 = MarkdownFormatter.computeEdit(for: .bold, in: bolded, selectedRange: NSRange(location: 8, length: 5))
+        try assertEqual(r3.replacementRange, NSRange(location: 6, length: 9), "Unwrap should expand over surrounding **")
+        try assertEqual(r3.replacementText, "world", "Unwrap should leave inner text")
+
+        let r3b = MarkdownFormatter.computeEdit(for: .bold, in: bolded, selectedRange: NSRange(location: 6, length: 9))
+        try assertEqual(r3b.replacementText, "world", "Unwrap should work when markers are inside selection")
+
+        // Italic does not accidentally strip bold **
+        let rBoldItalic = MarkdownFormatter.computeEdit(for: .italic, in: bolded, selectedRange: NSRange(location: 8, length: 5))
+        try assertEqual(rBoldItalic.replacementText, "*world*", "Italic inside **bold** should wrap cleanly")
+
+        // Heading H1 -> H2 replacement and H2 toggle off
+        let h1 = "# Overview"
+        let h2Res = MarkdownFormatter.computeEdit(for: .heading2, in: h1, selectedRange: NSRange(location: 3, length: 0))
+        try assertEqual(h2Res.replacementText, "## Overview", "Switching H1 to H2 must replace prefix")
+        let h2Off = MarkdownFormatter.computeEdit(for: .heading2, in: "## Overview", selectedRange: NSRange(location: 3, length: 0))
+        try assertEqual(h2Off.replacementText, "Overview", "Repeating H2 must remove heading prefix")
+
+        // Multi-line lists & toggle off
+        let lines = "alpha\nbeta"
+        let bulletRes = MarkdownFormatter.computeEdit(for: .bulletList, in: lines, selectedRange: NSRange(location: 0, length: (lines as NSString).length))
+        try assertEqual(bulletRes.replacementText, "- alpha\n- beta", "Bullet list should prefix each line")
+        let bulletOff = MarkdownFormatter.computeEdit(for: .bulletList, in: bulletRes.replacementText, selectedRange: NSRange(location: 0, length: (bulletRes.replacementText as NSString).length))
+        try assertEqual(bulletOff.replacementText, "alpha\nbeta", "Bullet list toggle off should remove prefixes")
+
+        let numRes = MarkdownFormatter.computeEdit(for: .numberedList, in: lines, selectedRange: NSRange(location: 0, length: (lines as NSString).length))
+        try assertEqual(numRes.replacementText, "1. alpha\n2. beta", "Numbered list should increment indices")
+        let numOff = MarkdownFormatter.computeEdit(for: .numberedList, in: numRes.replacementText, selectedRange: NSRange(location: 0, length: (numRes.replacementText as NSString).length))
+        try assertEqual(numOff.replacementText, "alpha\nbeta", "Numbered list toggle off should remove numbers")
+
+        let taskRes = MarkdownFormatter.computeEdit(for: .taskList, in: lines, selectedRange: NSRange(location: 0, length: (lines as NSString).length))
+        try assertEqual(taskRes.replacementText, "- [ ] alpha\n- [ ] beta", "Task checklist should prefix lines")
+
+        // URL-aware link formatting
+        let urlSrc = "https://example.com"
+        let urlLink = MarkdownFormatter.computeEdit(for: .link, in: urlSrc, selectedRange: NSRange(location: 0, length: (urlSrc as NSString).length))
+        try assertEqual(urlLink.replacementText, "[link text](https://example.com)", "URL selection should populate link destination")
+
+        let textLink = MarkdownFormatter.computeEdit(for: .link, in: "Docs", selectedRange: NSRange(location: 0, length: 4))
+        try assertEqual(textLink.replacementText, "[Docs](https://)", "Text selection should populate link label")
+
+        // PlantUML block & table insertion
+        let pumlBlock = MarkdownFormatter.computeEdit(for: .plantUMLBlock, in: "Intro", selectedRange: NSRange(location: 5, length: 0))
+        try assertTrue(pumlBlock.replacementText.hasPrefix("\n```plantuml\n@startuml\n"), "PlantUML block must start on new fenced line")
+        try assertTrue(MarkdownPlantUMLSupport.extractBlocks(from: "Intro" + pumlBlock.replacementText).count == 1, "Inserted PlantUML block must be extracted for live preview")
+
+        let tableRes = MarkdownFormatter.computeEdit(for: .table, in: "", selectedRange: NSRange(location: 0, length: 0))
+        try assertTrue(tableRes.replacementText.contains("| Column 1 | Column 2 | Column 3 |"), "Table must insert GFM header")
+
+        // Unicode / emoji NSRange safety
+        let emojiSrc = "🚀 Launch"
+        let emojiLen = (emojiSrc as NSString).length
+        let emojiBold = MarkdownFormatter.computeEdit(for: .bold, in: emojiSrc, selectedRange: NSRange(location: 3, length: emojiLen - 3))
+        try assertEqual(emojiBold.replacementText, "**Launch**", "Formatter must be UTF-16 NSRange safe with emojis")
+
+        print("  PASS testMarkdownFormatter")
     }
 }

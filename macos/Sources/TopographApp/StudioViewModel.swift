@@ -217,6 +217,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var pgPreviewRowLimit: Int = 100
     public var editorSelectedRange: NSRange = NSRange(location: 0, length: 0)
     @Published public var insertTextTrigger: (text: String, nonce: UUID)?
+    @Published public var markdownFormatTrigger: (action: MarkdownFormatAction, nonce: UUID)? = nil
 
     @Published public var lastValidSVG: String = ""
     @Published public private(set) var lastValidSourceLineOffset: Int = 0
@@ -4203,6 +4204,20 @@ public final class StudioViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    public func applyMarkdownFormat(_ action: MarkdownFormatAction) {
+        guard hasActiveDocument, documentMode == .markdown else {
+            showTransientStatus("Markdown formatting tools are available in Markdown files")
+            return
+        }
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
+        if !isTextVisible {
+            isTextVisible = true
+        }
+        markdownFormatTrigger = (action, UUID())
     }
 
     func showTransientStatus(_ msg: String, isWarning: Bool = false) {
