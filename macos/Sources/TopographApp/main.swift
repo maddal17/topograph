@@ -297,6 +297,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     // MARK: - Menu Actions & Validation
 
     @objc private func menuOpenSettings(_ sender: Any?) { viewModel.isSettingsPresented = true }
+    @objc private func menuOpenCommandPalette(_ sender: Any?) { viewModel.openCommandPalette() }
+    @objc private func menuOpenLintDiagnostics(_ sender: Any?) { viewModel.openLintDiagnostics() }
     @objc private func menuNewWindow(_ sender: Any?) {
         openNewWindow(initialFolderURL: nil, restoreLastWorkspace: false, useAutosaveFrame: false)
     }
@@ -538,7 +540,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
                 return true
             }
             return viewModel.hasActiveDocument
-        case #selector(menuOpenWorkspaceSearch(_:)):
+        case #selector(menuOpenWorkspaceSearch(_:)),
+             #selector(menuOpenLintDiagnostics(_:)):
             return viewModel.workspaceFolderURL != nil
         case #selector(menuApplyMarkdownFormat(_:)):
             return viewModel.hasActiveDocument && viewModel.documentMode == .markdown
@@ -693,6 +696,11 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let viewMenuItem = NSMenuItem()
         mainMenu.addItem(viewMenuItem)
         let viewMenu = NSMenu(title: "View")
+        let paletteItem = viewMenu.addItem(withTitle: "Command Palette…", action: #selector(menuOpenCommandPalette(_:)), keyEquivalent: "p")
+        paletteItem.keyEquivalentModifierMask = [.command, .shift]
+        let lintItem = viewMenu.addItem(withTitle: "Workspace Lint Diagnostics…", action: #selector(menuOpenLintDiagnostics(_:)), keyEquivalent: "i")
+        lintItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Files Sidebar", action: #selector(menuToggleSidebarPane(_:)), keyEquivalent: "b")
         let dbNavItem = viewMenu.addItem(withTitle: "Database Navigator", action: #selector(menuToggleDatabaseSidebar(_:)), keyEquivalent: "d")
         dbNavItem.keyEquivalentModifierMask = [.command, .shift]

@@ -55,6 +55,7 @@ struct TestRunner {
             try testSQLSchemaDiffAndReverseEngineering()
             try testOpenAPIAndStructuredDataDiff()
             try testMarkdownFormatter()
+            try await testWorkspaceLintEngineAndCLI()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2159,5 +2160,118 @@ struct TestRunner {
         try assertEqual(emojiBold.replacementText, "**Launch**", "Formatter must be UTF-16 NSRange safe with emojis")
 
         print("  PASS testMarkdownFormatter")
+    }
+
+    static func testWorkspaceLintEngineAndCLI() async throws {
+        print("Running testWorkspaceLintEngineAndCLI...")
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("TopographLintTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        // Config enabling design-code rules
+        let cfg = """
+        {
+          "plantUMLRequiredFont": "Inter",
+          "plantUMLRequireTitle": true,
+          "plantUMLDisallowHandwritten": true
+        }
+        """
+        try cfg.write(to: tempDir.appendingPathComponent(".topograph.json"), atomically: true, encoding: .utf8)
+
+        // PlantUML with broken include, missing font, missing title, handwritten true
+        let badPUML = """
+        @startuml
+        !include missing-lib.puml
+        !include <C4/C4_Context>
+        skinparam handwritten true
+        Alice -> Bob : Hi
+        @enduml
+        """
+        let pumlURL = tempDir.appendingPathComponent("arch.puml")
+        try badPUML.write(to: pumlURL, atomically: true, encoding: .utf8)
+
+        // BPMN with unresolved callActivity
+        let badBPMN = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Def_1">
+          <bpmn:process id="MainProcess" isExecutable="true">
+            <bpmn:callActivity id="Call_1" calledElement="MissingSubProcess" />
+            <bpmn:callActivity id="Call_Dyn" calledElement="${dynamicProc}" />
+          </bpmn:process>
+        </bpmn:definitions>
+        """
+        let bpmnURL = tempDir.appendingPathComponent("flow.bpmn")
+        try badBPMN.write(to: bpmnURL, atomically: true, encoding: .utf8)
+
+        // SQL with missing PK and unindexed FK
+        let badSQL = """
+        CREATE TABLE parents (
+          id int PRIMARY KEY
+        );
+        CREATE TABLE children (
+          parent_id int NOT NULL,
+          FOREIGN KEY (parent_id) REFERENCES parents (id)
+        );
+        """
+        let sqlURL = tempDir.appendingPathComponent("schema.sql")
+        try badSQL.write(to: sqlURL, atomically: true, encoding: .utf8)
+
+        // OpenAPI JSON with broken $ref and valid $ref
+        let badAPI = """
+        {
+          "openapi": "3.0.3",
+          "info": { "title": "Demo", "version": "1.0" },
+          "paths": {
+            "/items": {
+              "get": {
+                "responses": {
+                  "200": {
+                    "description": "OK",
+                    "content": {
+                      "application/json": {
+                        "schema": { "$ref": "#/components/schemas/Ghost" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "components": { "schemas": { "Item": { "type": "object" } } }
+        }
+        """
+        let apiURL = tempDir.appendingPathComponent("openapi.json")
+        try badAPI.write(to: apiURL, atomically: true, encoding: .utf8)
+
+        let report = WorkspaceLintEngine.lintWorkspace(
+            rootURL: tempDir,
+            files: [pumlURL, bpmnURL, sqlURL, apiURL]
+        )
+        try assertEqual(report.scannedFileCount, 4, "Should scan 4 files")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "puml-broken-include" && $0.severity == .error }), "Must flag broken !include")
+        try assertTrue(!report.issues.contains(where: { $0.message.contains("C4_Context") }), "Must ignore stdlib <C4/...> include")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "puml-design-code" && $0.message.contains("Inter") }), "Must flag missing required font")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "puml-design-code" && $0.message.contains("title") }), "Must flag missing title")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "puml-design-code" && $0.message.contains("Handwritten") }), "Must flag handwritten style")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "bpmn-unresolved-call-activity" && $0.message.contains("MissingSubProcess") }), "Must flag unresolved callActivity")
+        try assertTrue(!report.issues.contains(where: { $0.message.contains("${dynamicProc}") }), "Must ignore dynamic BPMN expression")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "sql-missing-pk" && $0.message.contains("children") }), "Must flag table missing PK")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "sql-unindexed-fk" && $0.message.contains("parent_id") }), "Must flag unindexed FK")
+        try assertTrue(report.issues.contains(where: { $0.ruleID == "openapi-broken-ref" && $0.message.contains("Ghost") }), "Must flag broken OpenAPI $ref")
+
+        // CLI directory validate should return exit code 2 on errors
+        let cliExitFail = await TopographCLI.run(arguments: ["topograph", "validate", tempDir.path, "--json"])
+        try assertEqual(cliExitFail, 2, "CLI directory validate must return 2 when lint errors exist")
+
+        // Clean directory should return 0
+        let cleanDir = fm.temporaryDirectory.appendingPathComponent("TopographLintClean-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: cleanDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: cleanDir) }
+        try "CREATE TABLE ok (id int PRIMARY KEY);".write(to: cleanDir.appendingPathComponent("ok.sql"), atomically: true, encoding: .utf8)
+        let cliExitOK = await TopographCLI.run(arguments: ["topograph", "validate", cleanDir.path, "--strict", "--json"])
+        try assertEqual(cliExitOK, 0, "CLI directory validate must return 0 on clean workspace")
+
+        print("  PASS testWorkspaceLintEngineAndCLI")
     }
 }

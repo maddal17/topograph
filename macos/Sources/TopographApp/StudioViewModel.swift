@@ -315,6 +315,10 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isTemplateManagerPresented: Bool = false
     @Published public var isSettingsPresented: Bool = false
     @Published public var isShortcutsSheetPresented: Bool = false
+    @Published public var isCommandPalettePresented: Bool = false
+    @Published public var isLintDiagnosticsPresented: Bool = false
+    @Published public var workspaceLintReport: WorkspaceLintReport? = nil
+    @Published public var isLintingWorkspace: Bool = false
     @Published public var recentWorkspaces: [RecentWorkspaceEntry] = []
     public var onRequestNewWindow: (() -> Void)?
     public var onRequestOpenFolderInNewWindow: ((URL?) -> Void)?
@@ -1815,6 +1819,7 @@ public final class StudioViewModel: ObservableObject {
             }
 
             self.persistExpandedFolders()
+            self.runWorkspaceLint(silent: true)
             self.showTransientStatus("Opened folder \(standardizedURL.lastPathComponent) (\(scan.plantUMLFiles) PlantUML files)")
         }
     }
@@ -1833,6 +1838,7 @@ public final class StudioViewModel: ObservableObject {
 
             self.workspaceScanResult = scan
             self.isScanningWorkspace = false
+            self.runWorkspaceLint(silent: true)
             if !silent {
                 self.showTransientStatus("Refreshed \(rootURL.lastPathComponent) (\(scan.plantUMLFiles) diagrams)")
             }
@@ -1850,6 +1856,8 @@ public final class StudioViewModel: ObservableObject {
         clearToWelcomePage()
         workspaceFolderURL = nil
         workspaceScanResult = nil
+        workspaceLintReport = nil
+        isLintingWorkspace = false
         expandedFolderPaths.removeAll()
         sidebarSearchQuery = ""
         isScanningWorkspace = false
@@ -4218,6 +4226,94 @@ public final class StudioViewModel: ObservableObject {
             isTextVisible = true
         }
         markdownFormatTrigger = (action, UUID())
+    }
+
+    // MARK: - Command Palette & Workspace Design-Code Linting
+
+    public func openCommandPalette() {
+        isCommandPalettePresented = true
+    }
+
+    public func openLintDiagnostics() {
+        isLintDiagnosticsPresented = true
+        if workspaceLintReport == nil && workspaceFolderURL != nil {
+            runWorkspaceLint(silent: true)
+        }
+    }
+
+    public func runWorkspaceLint(silent: Bool = false) {
+        guard let rootURL = workspaceFolderURL, let scan = workspaceScanResult else {
+            workspaceLintReport = nil
+            return
+        }
+        let (cfg, _) = TopographLintConfig.load(workspaceURL: rootURL)
+        let files = WorkspaceLintEngine.collectFiles(from: scan.rootNode, ignoredPaths: cfg.ignoredPaths)
+        var mutableOverrides: [String: String] = [:]
+        for (canonical, buf) in unsavedBuffers {
+            mutableOverrides[canonical] = buf.content
+        }
+        if let activePath = activeCanonicalFilePath, isDirty {
+            mutableOverrides[activePath] = sourceCode
+        }
+        let overrides = mutableOverrides
+        isLintingWorkspace = true
+
+        Task { [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                WorkspaceLintEngine.lintWorkspace(
+                    rootURL: rootURL,
+                    files: files,
+                    unsavedOverrides: overrides,
+                    config: cfg
+                )
+            }.value
+            guard let self else { return }
+            self.workspaceLintReport = report
+            self.isLintingWorkspace = false
+            if !silent {
+                self.showTransientStatus("Lint: \(report.errorCount) error(s), \(report.warningCount) warning(s) across \(report.scannedFileCount) file(s)")
+            }
+        }
+    }
+
+    public func openLintIssue(_ issue: WorkspaceLintIssue) {
+        let url = URL(fileURLWithPath: issue.filePath).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            showTransientStatus("File no longer exists: \(issue.relativePath)", isWarning: true)
+            return
+        }
+        if WorkspaceScanner.canonicalPath(for: url) != activeCanonicalFilePath {
+            openFile(at: url, asPreview: true)
+        }
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
+        if !isTextVisible {
+            isTextVisible = true
+        }
+        let line = max(1, issue.line)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.jumpToLineTrigger = (line, UUID())
+        }
+    }
+
+    public func createOrOpenTopographConfig() {
+        guard let rootURL = workspaceFolderURL else {
+            showTransientStatus("Open a workspace folder first to configure .topograph.json", isWarning: true)
+            return
+        }
+        let cfgURL = rootURL.appendingPathComponent(TopographLintConfig.configFilename)
+        if !FileManager.default.fileExists(atPath: cfgURL.path) {
+            do {
+                try TopographLintConfig.sampleConfigJSON.write(to: cfgURL, atomically: true, encoding: .utf8)
+                refreshWorkspaceTree(silent: true)
+                showTransientStatus("Created .topograph.json")
+            } catch {
+                presentErrorAlert(title: "Could Not Create .topograph.json", message: error.localizedDescription)
+                return
+            }
+        }
+        openFile(at: cfgURL)
     }
 
     func showTransientStatus(_ msg: String, isWarning: Bool = false) {

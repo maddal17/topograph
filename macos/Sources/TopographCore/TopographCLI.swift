@@ -80,17 +80,23 @@ public enum TopographCLI {
         public var inlineCode: String?
         public var baseDir: String?
         public var jsonOutput: Bool
+        public var runLint: Bool
+        public var strictLint: Bool
 
         public init(
             inputPath: String? = nil,
             inlineCode: String? = nil,
             baseDir: String? = nil,
-            jsonOutput: Bool = false
+            jsonOutput: Bool = false,
+            runLint: Bool = false,
+            strictLint: Bool = false
         ) {
             self.inputPath = inputPath
             self.inlineCode = inlineCode
             self.baseDir = baseDir
             self.jsonOutput = jsonOutput
+            self.runLint = runLint
+            self.strictLint = strictLint
         }
     }
 
@@ -346,6 +352,8 @@ public enum TopographCLI {
         var inlineCode: String?
         var baseDir: String?
         var jsonOutput = false
+        var runLint = false
+        var strictLint = false
 
         var idx = 0
         while idx < args.count {
@@ -363,6 +371,11 @@ public enum TopographCLI {
                 baseDir = try requireValue(for: arg, args: args, idx: &idx)
             case "--json":
                 jsonOutput = true
+            case "--lint":
+                runLint = true
+            case "--strict":
+                strictLint = true
+                runLint = true
             default:
                 if arg.hasPrefix("-") && arg != "-" {
                     throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `validate`.")
@@ -373,14 +386,16 @@ public enum TopographCLI {
         }
 
         if inputPath == nil && inlineCode == nil {
-            throw CLIParseError.invalidArguments("Missing input for `validate`. Provide `<file.puml>`, `-i <path>`, `-i -`, or `--code \"...\"`.")
+            throw CLIParseError.invalidArguments("Missing input for `validate`. Provide `<file-or-dir>`, `-i <path>`, `-i -`, or `--code \"...\"`.")
         }
 
         return .validate(ValidateCommandOptions(
             inputPath: inputPath,
             inlineCode: inlineCode,
             baseDir: baseDir,
-            jsonOutput: jsonOutput
+            jsonOutput: jsonOutput,
+            runLint: runLint,
+            strictLint: strictLint
         ))
     }
 
@@ -567,6 +582,51 @@ public enum TopographCLI {
     }
 
     private static func executeValidate(_ opts: ValidateCommandOptions, stdinData: Data?) async -> Int32 {
+        // Directory mode: run workspace design-code lint across all supported files
+        if let inputPath = opts.inputPath, inputPath != "-" {
+            let dirURL = URL(fileURLWithPath: (inputPath as NSString).expandingTildeInPath).standardizedFileURL
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: dirURL.path, isDirectory: &isDir), isDir.boolValue {
+                let scan = WorkspaceScanner.scan(rootURL: dirURL)
+                let (cfg, _) = TopographLintConfig.load(workspaceURL: dirURL)
+                let files = WorkspaceLintEngine.collectFiles(from: scan.rootNode, ignoredPaths: cfg.ignoredPaths)
+                let report = WorkspaceLintEngine.lintWorkspace(rootURL: dirURL, files: files, config: cfg)
+                let failed = report.errorCount > 0 || (opts.strictLint && report.warningCount > 0)
+                if opts.jsonOutput {
+                    let issuePayloads: [[String: Any]] = report.issues.map { issue in
+                        var d: [String: Any] = [
+                            "ruleID": issue.ruleID,
+                            "severity": issue.severity.rawValue,
+                            "file": issue.relativePath,
+                            "line": issue.line,
+                            "message": issue.message
+                        ]
+                        if let suggestion = issue.suggestion {
+                            d["suggestion"] = suggestion
+                        }
+                        return d
+                    }
+                    printJSON([
+                        "ok": !failed,
+                        "mode": "workspace-lint",
+                        "workspacePath": report.workspacePath,
+                        "scannedFiles": report.scannedFileCount,
+                        "errorCount": report.errorCount,
+                        "warningCount": report.warningCount,
+                        "infoCount": report.infoCount,
+                        "durationMs": report.durationMs,
+                        "issues": issuePayloads
+                    ])
+                } else {
+                    for issue in report.issues {
+                        print("[\(issue.severity.rawValue.uppercased())] \(issue.relativePath):\(issue.line) [\(issue.ruleID)] \(issue.message)")
+                    }
+                    print("Scanned \(report.scannedFileCount) file(s): \(report.errorCount) error(s), \(report.warningCount) warning(s), \(report.infoCount) info (\(report.durationMs) ms)")
+                }
+                return failed ? 2 : 0
+            }
+        }
+
         let service = PlantUMLRenderService()
         do {
             let loaded = try loadSource(
@@ -576,6 +636,48 @@ public enum TopographCLI {
                 stdinData: stdinData
             )
 
+            func finishWithOptionalLint(basePayload: [String: Any], humanMessage: String) -> Int32 {
+                guard opts.runLint, let docURL = loaded.documentURL else {
+                    if opts.jsonOutput {
+                        printJSON(basePayload)
+                    } else {
+                        print(humanMessage)
+                    }
+                    return 0
+                }
+                let rootDir = opts.baseDir.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL } ?? docURL.deletingLastPathComponent()
+                let (cfg, _) = TopographLintConfig.load(workspaceURL: rootDir)
+                let lintIssues = WorkspaceLintEngine.lintFile(url: docURL, content: loaded.source, workspaceRoot: rootDir, config: cfg)
+                let errCount = lintIssues.filter { $0.severity == .error }.count
+                let warnCount = lintIssues.filter { $0.severity == .warning }.count
+                let failed = errCount > 0 || (opts.strictLint && warnCount > 0)
+                if opts.jsonOutput {
+                    var payload = basePayload
+                    payload["ok"] = !failed
+                    payload["lintErrorCount"] = errCount
+                    payload["lintWarningCount"] = warnCount
+                    payload["lintIssues"] = lintIssues.map { issue -> [String: Any] in
+                        var d: [String: Any] = [
+                            "ruleID": issue.ruleID,
+                            "severity": issue.severity.rawValue,
+                            "line": issue.line,
+                            "message": issue.message
+                        ]
+                        if let suggestion = issue.suggestion {
+                            d["suggestion"] = suggestion
+                        }
+                        return d
+                    }
+                    printJSON(payload)
+                } else {
+                    print(humanMessage)
+                    for issue in lintIssues {
+                        print("[\(issue.severity.rawValue.uppercased())] \(issue.relativePath):\(issue.line) [\(issue.ruleID)] \(issue.message)")
+                    }
+                }
+                return failed ? 2 : 0
+            }
+
             let mode = BPMNSupport.detectMode(for: loaded.documentURL, content: loaded.source)
             switch mode {
             case .bpmn:
@@ -583,45 +685,41 @@ public enum TopographCLI {
                 if let err = BPMNXMLValidator.validate(loaded.source) {
                     throw PlantUMLServiceError.syntaxError(err)
                 }
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "bpmn",
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid BPMN 2.0 XML document")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid BPMN 2.0 XML document"
+                )
             case .whiteboard:
                 await service.shutdown()
                 if let err = WhiteboardXMLValidator.validate(loaded.source) {
                     throw PlantUMLServiceError.syntaxError(err)
                 }
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "whiteboard",
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid Whiteboard mxGraph XML document")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid Whiteboard mxGraph XML document"
+                )
             case .sqlDDL:
                 await service.shutdown()
                 if let err = SQLDDLValidator.validate(loaded.source) {
                     throw PlantUMLServiceError.syntaxError(err)
                 }
                 let summary = SQLDDLValidator.quickSummary(loaded.source, url: loaded.documentURL)
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "sqlddl",
@@ -631,52 +729,46 @@ public enum TopographCLI {
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid \(summary.syntax.displayName) schema (\(summary.tableCount) tables, \(summary.relationCount) relations)")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid \(summary.syntax.displayName) schema (\(summary.tableCount) tables, \(summary.relationCount) relations)"
+                )
             case .swagger:
                 await service.shutdown()
                 if let err = SwaggerValidator.validate(loaded.source) {
                     throw PlantUMLServiceError.syntaxError(err)
                 }
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "swagger",
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid Swagger / OpenAPI specification")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid Swagger / OpenAPI specification"
+                )
             case .markdown:
                 await service.shutdown()
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "markdown",
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid Markdown document")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid Markdown document"
+                )
             case .jsonData:
                 await service.shutdown()
                 let flavor = JSONDataSupport.detectFlavor(for: loaded.documentURL, content: loaded.source)
                 if let err = JSONDataValidator.validate(loaded.source, url: loaded.documentURL, flavor: flavor) {
                     throw PlantUMLServiceError.syntaxError(err)
                 }
-                if opts.jsonOutput {
-                    printJSON([
+                return finishWithOptionalLint(
+                    basePayload: [
                         "ok": true,
                         "valid": true,
                         "mode": "json",
@@ -684,11 +776,9 @@ public enum TopographCLI {
                         "diagramWidth": 0,
                         "diagramHeight": 0,
                         "renderDurationMs": 0
-                    ])
-                } else {
-                    print("Valid \(flavor.displayName) document")
-                }
-                return 0
+                    ],
+                    humanMessage: "Valid \(flavor.displayName) document"
+                )
             case .plantUML:
                 break
             }
@@ -700,19 +790,17 @@ public enum TopographCLI {
                 throw PlantUMLServiceError.syntaxError(err)
             }
 
-            if opts.jsonOutput {
-                printJSON([
+            return finishWithOptionalLint(
+                basePayload: [
                     "ok": true,
                     "valid": true,
                     "mode": "plantuml",
                     "diagramWidth": result.diagramWidth,
                     "diagramHeight": result.diagramHeight,
                     "renderDurationMs": result.renderDurationMs
-                ])
-            } else {
-                print("Valid diagram (\(result.diagramWidth)x\(result.diagramHeight), \(result.renderDurationMs) ms)")
-            }
-            return 0
+                ],
+                humanMessage: "Valid diagram (\(result.diagramWidth)x\(result.diagramHeight), \(result.renderDurationMs) ms)"
+            )
         } catch {
             await service.shutdown()
             return handleError(error, jsonOutput: opts.jsonOutput)
@@ -977,15 +1065,20 @@ public enum TopographCLI {
     }
 
     public static let helpText = """
-    topograph \(version) — Headless PlantUML & BPMN CLI
+    topograph \(version) — Headless Systems & Process Drafting CLI
 
     USAGE:
       topograph render [<file.puml> | -i <path|-> | --code <text>] [options]
-      topograph validate [<file.puml|file.bpmn|file.sql|file.dbml|file.json> | -i <path|-> | --code <text>] [--base-dir <dir>] [--json]
+      topograph validate [<file-or-dir> | -i <path|-> | --code <text>] [--base-dir <dir>] [--lint] [--strict] [--json]
       topograph extract-ddl <snapshot-or-dir> [-o <out.sql>] [--idempotent|--no-idempotent] [--json]
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]
       topograph --version | --help
+
+    VALIDATE / LINT OPTIONS:
+          --lint               Run workspace/design-code lint rules on a single file (automatic for directories)
+          --strict             Treat lint warnings as failures (exit code 2)
+          --json               Emit structured JSON result on stdout
 
     RENDER OPTIONS:
       -i, --input <path|->     Input .puml file path, or `-` to read from stdin
@@ -1007,6 +1100,6 @@ public enum TopographCLI {
     EXIT CODES:
       0   Success
       1   CLI usage, I/O, or runtime error
-      2   PlantUML diagram syntax error
+      2   Syntax error or workspace lint failure
     """
 }

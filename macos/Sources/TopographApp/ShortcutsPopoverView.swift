@@ -51,7 +51,9 @@ struct ShortcutsPopoverView: View {
                 ShortcutCheatItem(keys: "⌘E", label: "Use Selection for Find"),
                 ShortcutCheatItem(keys: "⌘J", label: "Jump to Selection"),
                 ShortcutCheatItem(keys: "⇧⌘F", label: "Search in Workspace"),
-                ShortcutCheatItem(keys: "⌃Space", label: "Trigger Autocomplete")
+                ShortcutCheatItem(keys: "⌃Space", label: "Trigger Autocomplete"),
+                ShortcutCheatItem(keys: "⇧⌘B / ⌘I", label: "Markdown Bold / Italic"),
+                ShortcutCheatItem(keys: "⇧⌘K / ⌘K", label: "Markdown Code / Link")
             ]
         ),
         ShortcutCheatGroup(

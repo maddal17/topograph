@@ -62,6 +62,12 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isSettingsPresented) {
             SettingsSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isCommandPalettePresented) {
+            CommandPaletteSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isLintDiagnosticsPresented) {
+            LintDiagnosticsSheetView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Dynamic 4-Pane Split Layout
@@ -1281,6 +1287,53 @@ struct StudioMainWindowView: View {
 
     private var telemetryStatusBar: some View {
         HStack(spacing: 10) {
+            if viewModel.workspaceFolderURL != nil {
+                Button {
+                    viewModel.openLintDiagnostics()
+                } label: {
+                    HStack(spacing: 4) {
+                        if let report = viewModel.workspaceLintReport {
+                            if report.errorCount > 0 {
+                                Image(systemName: "xmark.octagon.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.red)
+                                Text("\(report.errorCount)")
+                                    .foregroundStyle(.red)
+                            }
+                            if report.warningCount > 0 {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(theme.accentAmber)
+                                Text("\(report.warningCount)")
+                                    .foregroundStyle(theme.accentAmber)
+                            }
+                            if report.errorCount == 0 && report.warningCount == 0 {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(theme.accentNominal)
+                                Text("0")
+                                    .foregroundStyle(theme.secondaryText)
+                            }
+                        } else {
+                            Image(systemName: "checklist.checked")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(theme.secondaryText)
+                            Text("LINT")
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                    }
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(theme.controlBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                .buttonStyle(.plain)
+                .help("Workspace Lint Diagnostics (⇧⌘I)")
+
+                telemetryDivider
+            }
+
             telemetryHealthIndicator
 
             telemetryDivider
