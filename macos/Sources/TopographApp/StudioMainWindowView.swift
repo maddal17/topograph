@@ -123,6 +123,16 @@ struct StudioMainWindowView: View {
             }
 
             ActivityBarIconButton(
+                systemImage: "text.magnifyingglass",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .search,
+                badgeCount: viewModel.workspaceSearchResult?.totalMatchCount ?? 0,
+                theme: theme,
+                tooltip: "Search in Workspace (⇧⌘F)"
+            ) {
+                viewModel.toggleActivityTab(.search)
+            }
+
+            ActivityBarIconButton(
                 systemImage: "magnifyingglass",
                 isActive: viewModel.isQuickOpenPresented,
                 badgeCount: 0,
@@ -576,82 +586,109 @@ struct StudioMainWindowView: View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
                 Menu {
-                    Section("Basic Templates") {
-                        ForEach(viewModel.builtInTemplates) { template in
+                    Section("New File") {
+                        ForEach(AppFileTypeCategory.allCases) { category in
                             Button {
-                                viewModel.createFromTemplate(template)
+                                category.createBlank(using: viewModel)
                             } label: {
-                                Label(template.name, systemImage: template.kind.systemImage)
+                                Label(category.blankLabel, systemImage: category.systemImage)
                             }
                         }
-                    }
-
-                    if !viewModel.customTemplates.isEmpty {
-                        Section("Custom Templates") {
-                            ForEach(viewModel.customTemplates) { template in
-                                Button {
-                                    viewModel.createFromTemplate(template)
-                                } label: {
-                                    Label(template.name, systemImage: template.kind.systemImage)
-                                }
-                            }
+                        Button {
+                            viewModel.createBlankSQLConsole()
+                        } label: {
+                            Label("New SQL Query Console (.sql)", systemImage: "terminal")
                         }
                     }
 
                     Divider()
 
-                    Button {
-                        viewModel.createBlankDiagram()
-                    } label: {
-                        Label("Blank PlantUML Diagram", systemImage: "doc")
+                    Menu("From Template") {
+                        if !viewModel.customTemplates.isEmpty {
+                            Section("Custom Templates") {
+                                ForEach(viewModel.customTemplates) { template in
+                                    Button {
+                                        viewModel.createFromTemplate(template)
+                                    } label: {
+                                        Label(template.name, systemImage: template.kind.systemImage)
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
+
+                        ForEach(AppFileTypeCategory.allCases) { category in
+                            let matches = viewModel.builtInTemplates.filter { category.matches($0.kind) }
+                            if matches.count > 1 {
+                                Menu("\(category.title) (\(category.extensionLabel))") {
+                                    ForEach(matches) { template in
+                                        Button {
+                                            viewModel.createFromTemplate(template)
+                                        } label: {
+                                            Label(template.name, systemImage: template.kind.systemImage)
+                                        }
+                                    }
+                                }
+                            } else if let single = matches.first {
+                                Button {
+                                    viewModel.createFromTemplate(single)
+                                } label: {
+                                    Label(single.name, systemImage: single.kind.systemImage)
+                                }
+                            }
+                        }
                     }
 
-                    Button {
-                        viewModel.createBlankBPMNDiagram()
-                    } label: {
-                        Label("Blank BPMN 2.0 Diagram", systemImage: "rectangle.connected.to.line.below")
-                    }
+                    if viewModel.workspaceFolderURL != nil {
+                        Menu("New File in Folder…") {
+                            Section("Blank File") {
+                                ForEach(AppFileTypeCategory.allCases) { category in
+                                    Button {
+                                        viewModel.createNewBlankFileInFolder(kind: category.defaultDiagramKind)
+                                    } label: {
+                                        Label(category.blankLabel, systemImage: category.systemImage)
+                                    }
+                                }
+                            }
 
-                    Button {
-                        viewModel.createBlankWhiteboardDiagram()
-                    } label: {
-                        Label("Blank Whiteboard (.drawio)", systemImage: "square.on.circle")
-                    }
+                            Divider()
 
-                    Button {
-                        viewModel.createBlankSQLDDLDiagram()
-                    } label: {
-                        Label("Blank SQL DDL (.sql)", systemImage: "cylinder.split.1x2")
-                    }
+                            Menu("From Template") {
+                                if !viewModel.customTemplates.isEmpty {
+                                    Section("Custom Templates") {
+                                        ForEach(viewModel.customTemplates) { template in
+                                            Button {
+                                                viewModel.createNewDiagramInFolder(template: template)
+                                            } label: {
+                                                Label(template.name, systemImage: template.kind.systemImage)
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                }
 
-                    Button {
-                        viewModel.createBlankSQLConsole()
-                    } label: {
-                        Label("New SQL Console (.sql)", systemImage: "terminal")
-                    }
-
-                    Button {
-                        viewModel.createBlankDBMLDiagram()
-                    } label: {
-                        Label("Blank DBML (.dbml)", systemImage: "tablecells.badge.ellipsis")
-                    }
-
-                    Button {
-                        viewModel.createBlankMarkdownDocument()
-                    } label: {
-                        Label("Blank Markdown (.md)", systemImage: "doc.richtext")
-                    }
-
-                    Button {
-                        viewModel.createBlankJSONDocument()
-                    } label: {
-                        Label("Blank JSON (.json)", systemImage: "curlybraces")
-                    }
-
-                    Button {
-                        viewModel.createBlankHTTPDocument()
-                    } label: {
-                        Label("Blank HTTP Requests (.http)", systemImage: "arrow.left.arrow.right.square")
+                                ForEach(AppFileTypeCategory.allCases) { category in
+                                    let matches = viewModel.builtInTemplates.filter { category.matches($0.kind) }
+                                    if matches.count > 1 {
+                                        Menu("\(category.title) (\(category.extensionLabel))") {
+                                            ForEach(matches) { template in
+                                                Button {
+                                                    viewModel.createNewDiagramInFolder(template: template)
+                                                } label: {
+                                                    Label(template.name, systemImage: template.kind.systemImage)
+                                                }
+                                            }
+                                        }
+                                    } else if let single = matches.first {
+                                        Button {
+                                            viewModel.createNewDiagramInFolder(template: single)
+                                        } label: {
+                                            Label(single.name, systemImage: single.kind.systemImage)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Divider()
@@ -660,18 +697,6 @@ struct StudioMainWindowView: View {
                         viewModel.importEFMigrationsPanel()
                     } label: {
                         Label("Import EF Core Migrations to SQL…", systemImage: "arrow.down.doc")
-                    }
-
-                    if viewModel.workspaceFolderURL != nil {
-                        Menu("New File in Folder…") {
-                            ForEach(viewModel.templates) { template in
-                                Button {
-                                    viewModel.createNewDiagramInFolder(template: template)
-                                } label: {
-                                    Label(template.name, systemImage: template.kind.systemImage)
-                                }
-                            }
-                        }
                     }
 
                     Divider()
@@ -691,7 +716,7 @@ struct StudioMainWindowView: View {
                     Button {
                         viewModel.openTemplateManager()
                     } label: {
-                        Label("Edit Templates…", systemImage: "slider.horizontal.3")
+                        Label("Manage Templates…", systemImage: "slider.horizontal.3")
                     }
                 } label: {
                     ToolbarGhostMenuLabel(
@@ -1637,7 +1662,7 @@ struct StudioMainWindowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .pointingHandCursor()
-                .help("Whole Screen Diagram (⇧⌘F)")
+                .help("Whole Screen Diagram (⇧⌘M)")
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
@@ -1706,7 +1731,7 @@ struct StudioMainWindowView: View {
                 .buttonStyle(.plain)
                 .pointingHandCursor()
                 .keyboardShortcut(.escape, modifiers: [])
-                .help("Exit Whole Screen Diagram (Esc or ⇧⌘F)")
+                .help("Exit Whole Screen Diagram (Esc or ⇧⌘M)")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -1737,7 +1762,7 @@ struct StudioMainWindowView: View {
             }
             .buttonStyle(.plain)
             .pointingHandCursor()
-            .help("Whole Screen Diagram (⇧⌘F)")
+            .help("Whole Screen Diagram (⇧⌘M)")
             .padding(10)
         }
     }
@@ -2170,6 +2195,8 @@ struct StudioMainWindowView: View {
             MarkdownPreviewWebView(
                 markdownSource: viewModel.sourceCode,
                 contentRevision: viewModel.webPreviewRevision,
+                embeddedDiagramsJSON: viewModel.markdownEmbeddedDiagramsJSON,
+                embeddedDiagramsRevision: viewModel.markdownEmbeddedDiagramsRevision,
                 documentIdentity: viewModel.activeDocumentIdentity,
                 documentURL: viewModel.currentFileURL,
                 workspaceRootURL: viewModel.workspaceFolderURL,
@@ -2192,6 +2219,9 @@ struct StudioMainWindowView: View {
                 },
                 onResetZoomRequested: {
                     viewModel.resetZoom()
+                },
+                onCopyText: { text, label in
+                    viewModel.copyTextWithStatus(text, label: label)
                 }
             )
 

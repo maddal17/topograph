@@ -40,6 +40,7 @@ enum MarkdownResourceLocator {
 final class MarkdownContentStore: @unchecked Sendable {
     private let lock = NSLock()
     private var markdownData = Data()
+    private var embeddedDiagramsData = Data("[]".utf8)
     private var documentDirectoryURL: URL?
     private var workspaceRootURL: URL?
 
@@ -54,9 +55,16 @@ final class MarkdownContentStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    func snapshot() -> (data: Data, docDir: URL?, wsRoot: URL?) {
+    func updateEmbeddedDiagrams(_ json: String) {
+        let data = json.data(using: .utf8) ?? Data("[]".utf8)
         lock.lock()
-        let res = (markdownData, documentDirectoryURL, workspaceRootURL)
+        embeddedDiagramsData = data
+        lock.unlock()
+    }
+
+    func snapshot() -> (data: Data, embeddedData: Data, docDir: URL?, wsRoot: URL?) {
+        lock.lock()
+        let res = (markdownData, embeddedDiagramsData, documentDirectoryURL, workspaceRootURL)
         lock.unlock()
         return res
     }
@@ -106,6 +114,28 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
             )
             urlSchemeTask.didReceive(response)
             urlSchemeTask.didReceive(snap.data)
+            urlSchemeTask.didFinish()
+            return
+        }
+
+        if relPath == "embedded-diagrams.json" {
+            let snap = contentStore.snapshot()
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store"
+                ]
+            ) ?? URLResponse(
+                url: url,
+                mimeType: "application/json",
+                expectedContentLength: snap.embeddedData.count,
+                textEncodingName: "utf-8"
+            )
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(snap.embeddedData)
             urlSchemeTask.didFinish()
             return
         }
@@ -204,6 +234,8 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
 struct MarkdownPreviewWebView: NSViewRepresentable {
     var markdownSource: String
     var contentRevision: UInt64
+    var embeddedDiagramsJSON: String = "[]"
+    var embeddedDiagramsRevision: UInt64 = 0
     var documentIdentity: String
     var documentURL: URL?
     var workspaceRootURL: URL?
@@ -215,8 +247,9 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var onZoomChangedFromViewport: (Int) -> Void
     var onReloadRequested: () -> Void
     var onResetZoomRequested: () -> Void
+    var onCopyText: ((String, String) -> Void)? = nil
 
-    private static let messageNames = ["markdownRendered", "zoomChanged"]
+    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText"]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -225,6 +258,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let store = MarkdownContentStore()
         store.update(source: markdownSource, documentURL: documentURL, workspaceRootURL: workspaceRootURL)
+        store.updateEmbeddedDiagrams(embeddedDiagramsJSON)
         context.coordinator.contentStore = store
 
         let config = WKWebViewConfiguration()
@@ -245,8 +279,11 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         context.coordinator.webView = webView
         context.coordinator.pendingSource = markdownSource
         context.coordinator.pendingRevision = contentRevision
+        context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
+        context.coordinator.pendingEmbedRevision = embeddedDiagramsRevision
         context.coordinator.pendingDocIdentity = documentIdentity
         context.coordinator.lastRevision = contentRevision
+        context.coordinator.lastEmbedRevision = embeddedDiagramsRevision
         context.coordinator.lastDocIdentity = documentIdentity
         context.coordinator.lastZoom = zoomPercent
         context.coordinator.pendingZoom = zoomPercent
@@ -270,6 +307,8 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             context.coordinator.lastReloadNonce = reloadNonce
             context.coordinator.pendingSource = markdownSource
             context.coordinator.pendingRevision = contentRevision
+            context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
+            context.coordinator.pendingEmbedRevision = embeddedDiagramsRevision
             context.coordinator.pendingDocIdentity = documentIdentity
             context.coordinator.reloadHTML()
             return
@@ -277,13 +316,20 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
 
         let docChanged = context.coordinator.lastDocIdentity != documentIdentity
         let revChanged = context.coordinator.lastRevision != contentRevision
+        let embedChanged = context.coordinator.lastEmbedRevision != embeddedDiagramsRevision
         if docChanged || revChanged {
+            context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
+            context.coordinator.pendingEmbedRevision = embeddedDiagramsRevision
+            context.coordinator.lastEmbedRevision = embeddedDiagramsRevision
+            context.coordinator.contentStore?.updateEmbeddedDiagrams(embeddedDiagramsJSON)
             context.coordinator.loadMarkdown(
                 markdownSource,
                 documentIdentity: documentIdentity,
                 revision: contentRevision,
                 preserveScroll: !docChanged
             )
+        } else if embedChanged {
+            context.coordinator.loadEmbeddedDiagramsOnly(embeddedDiagramsJSON, revision: embeddedDiagramsRevision)
         }
 
         if context.coordinator.lastZoom != zoomPercent {
@@ -305,6 +351,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         var isLoaded = false
 
         var lastRevision: UInt64 = 0
+        var lastEmbedRevision: UInt64 = 0
         var lastDocIdentity: String = ""
         var lastZoom: Int = 100
         var lastBackdrop: CanvasBackdrop = .grid
@@ -312,6 +359,8 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
 
         var pendingSource: String = ""
         var pendingRevision: UInt64 = 0
+        var pendingEmbedJSON: String = "[]"
+        var pendingEmbedRevision: UInt64 = 0
         var pendingDocIdentity: String = ""
         var pendingZoom: Int = 100
         var pendingBackdrop: CanvasBackdrop = .grid
@@ -381,6 +430,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
                 documentURL: parent.documentURL,
                 workspaceRootURL: parent.workspaceRootURL
             )
+            contentStore?.updateEmbeddedDiagrams(pendingEmbedJSON)
             if let htmlURL = URL(string: "topograph-markdown://app/markdown.html") {
                 webView?.load(URLRequest(url: htmlURL))
             }
@@ -400,8 +450,19 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
 
             guard isLoaded, let webView else { return }
             let mdURL = "topograph-markdown://app/content.md?rev=\(revision)"
+            let embedURL = "topograph-markdown://app/embedded-diagrams.json?rev=\(pendingEmbedRevision)"
             let preserveFlag = preserveScroll ? "true" : "false"
-            webView.evaluateJavaScript("window.loadMarkdownFromURL('\(mdURL)', \(preserveFlag));", completionHandler: nil)
+            webView.evaluateJavaScript("window.loadMarkdownFromURL('\(mdURL)', \(preserveFlag), '\(embedURL)');", completionHandler: nil)
+        }
+
+        func loadEmbeddedDiagramsOnly(_ json: String, revision: UInt64) {
+            pendingEmbedJSON = json
+            pendingEmbedRevision = revision
+            lastEmbedRevision = revision
+            contentStore?.updateEmbeddedDiagrams(json)
+            guard isLoaded, let webView else { return }
+            let embedURL = "topograph-markdown://app/embedded-diagrams.json?rev=\(revision)"
+            webView.evaluateJavaScript("window.loadEmbeddedPlantUMLFromURL && window.loadEmbeddedPlantUMLFromURL('\(embedURL)');", completionHandler: nil)
         }
 
         func applyZoom(_ zoom: Int) {
@@ -433,6 +494,12 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
                 let duration = (body["durationMs"] as? NSNumber)?.intValue ?? 0
                 let words = (body["wordCount"] as? NSNumber)?.intValue ?? 0
                 parent.onRendered(duration, words)
+                return
+            }
+
+            if message.name == "copyText", let body = message.body as? [String: Any], let text = body["text"] as? String {
+                let label = body["label"] as? String ?? "SVG"
+                parent.onCopyText?(text, label)
             }
         }
     }

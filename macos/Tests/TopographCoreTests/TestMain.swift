@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import TopographCore
@@ -47,6 +48,9 @@ struct TestRunner {
             try await testSQLDDLAndDBMLSupport()
             try await testJSONDataAndAdjacentFormats()
             try await testEFMigrationExtractorAndPGDocker()
+            try testWorkspaceSearchEngine()
+            try testMarkdownPlantUMLSupport()
+            try await testPlantUMLSyncShutdown()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1731,5 +1735,121 @@ struct TestRunner {
         try assertTrue(aliasComp.items.contains(where: { $0.label == "order_id" }) && aliasComp.items.contains(where: { $0.label == "total_cents" }), "alias. must suggest live columns")
 
         print("  PASS testEFMigrationExtractorAndPGDocker")
+    }
+
+    static func testWorkspaceSearchEngine() throws {
+        print("Running testWorkspaceSearchEngine...")
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("TopographSearchTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let pumlURL = dir.appendingPathComponent("auth.puml")
+        let sqlURL = dir.appendingPathComponent("schema.sql")
+        let mdURL = dir.appendingPathComponent("notes.md")
+        try "@startuml\nClient -> AuthService : Login\nAuthService -> TokenStore : Save token\n@enduml\n"
+            .write(to: pumlURL, atomically: true, encoding: .utf8)
+        try "CREATE TABLE auth_sessions (id uuid PRIMARY KEY, token text);\n"
+            .write(to: sqlURL, atomically: true, encoding: .utf8)
+        try "# Notes\nReview auth flow with token rotation.\n"
+            .write(to: mdURL, atomically: true, encoding: .utf8)
+
+        let scan = WorkspaceScanner.scan(rootURL: dir)
+
+        // Plain case-insensitive search
+        let res1 = WorkspaceSearchEngine.search(root: scan.rootNode, options: WorkspaceSearchOptions(query: "auth"))
+        try assertEqual(res1.files.count, 3, "Case-insensitive 'auth' should match all 3 files")
+        try assertTrue(res1.regexError == nil, "Plain search must not report regex error")
+
+        // Case-sensitive search
+        let res2 = WorkspaceSearchEngine.search(root: scan.rootNode, options: WorkspaceSearchOptions(query: "AuthService", isCaseSensitive: true))
+        try assertEqual(res2.files.count, 1, "Case-sensitive 'AuthService' should match only auth.puml")
+        try assertEqual(res2.totalMatchCount, 2, "Expected 2 occurrences of AuthService in auth.puml")
+
+        // Whole-word search
+        let res3 = WorkspaceSearchEngine.search(root: scan.rootNode, options: WorkspaceSearchOptions(query: "auth", isWholeWord: true))
+        try assertEqual(res3.files.count, 1, "Whole-word 'auth' should match only notes.md")
+
+        // Regex search + file-type filter
+        let res4 = WorkspaceSearchEngine.search(
+            root: scan.rootNode,
+            options: WorkspaceSearchOptions(query: "token\\s+\\w+", isRegex: true, fileTypeFilter: .sqlDDL)
+        )
+        try assertEqual(res4.files.count, 1, "Regex SQL filter should match only schema.sql")
+
+        // Invalid regex returns error without crashing
+        let res5 = WorkspaceSearchEngine.search(
+            root: scan.rootNode,
+            options: WorkspaceSearchOptions(query: "[unclosed(", isRegex: true)
+        )
+        try assertTrue(res5.regexError != nil, "Invalid regex must report regexError")
+        try assertEqual(res5.totalMatchCount, 0, "Invalid regex must return 0 matches")
+
+        // Unsaved buffer overrides disk contents
+        let pumlCanon = WorkspaceScanner.canonicalPath(for: pumlURL)
+        let res6 = WorkspaceSearchEngine.search(
+            root: scan.rootNode,
+            options: WorkspaceSearchOptions(query: "UnsavedNeedle"),
+            unsavedContentsByCanonicalPath: [pumlCanon: "@startuml\nAlice -> Bob : UnsavedNeedle\n@enduml\n"]
+        )
+        try assertEqual(res6.files.count, 1, "Unsaved buffer content must be searched")
+        try assertEqual(res6.files[0].matches[0].lineNumber, 2, "Match line number mismatch")
+
+        print("  PASS testWorkspaceSearchEngine")
+    }
+
+    static func testMarkdownPlantUMLSupport() throws {
+        print("Running testMarkdownPlantUMLSupport...")
+        let md = """
+        # ADR-001
+
+        Some prose.
+
+        ```plantuml
+        Alice -> Bob : Hello
+        ```
+
+        ```sql
+        SELECT 1;
+        ```
+
+        ~~~puml
+        @startuml
+        Bob -> Carol : Done
+        @enduml
+        ~~~
+
+        ```json
+        {"ok": true}
+        ```
+        """
+        let blocks = MarkdownPlantUMLSupport.extractBlocks(from: md)
+        try assertEqual(blocks.count, 2, "Expected 2 PlantUML blocks extracted from Markdown")
+        try assertEqual(blocks[0].index, 0, "First block index must be 0")
+        try assertEqual(blocks[0].startLine, 6, "First block body should start at line 6")
+        try assertTrue(blocks[0].normalizedSource.hasPrefix("@startuml"), "Block without @startuml must be auto-wrapped")
+        try assertTrue(blocks[0].normalizedSource.hasSuffix("@enduml"), "Block without @enduml must be auto-wrapped")
+        try assertEqual(blocks[1].index, 1, "Second block index must be 1")
+        try assertEqual(blocks[1].startLine, 14, "Second block body should start at line 14")
+        try assertTrue(!blocks[1].normalizedSource.contains("@startuml\n@startuml"), "Block already having @startuml must not double-wrap")
+        let hashRepeat = MarkdownPlantUMLSupport.sha256Hex(blocks[0].normalizedSource)
+        try assertEqual(blocks[0].contentHash, hashRepeat, "Content hash must be deterministic")
+
+        print("  PASS testMarkdownPlantUMLSupport")
+    }
+
+    static func testPlantUMLSyncShutdown() async throws {
+        print("Running testPlantUMLSyncShutdown...")
+        let service = PlantUMLRenderService()
+        let result = try await service.renderSVG(source: "@startuml\nA -> B : Ping\n@enduml")
+        try assertTrue(result.syntaxError == nil, "Simple diagram should render cleanly")
+        guard let pid = service.activeServerPID else {
+            throw TestFailure.assertion("Expected activeServerPID to be recorded after PicoWeb render")
+        }
+        try assertTrue(Darwin.kill(pid, 0) == 0, "PicoWeb JVM PID \(pid) should be alive before shutdown")
+        service.terminateSynchronously()
+        try assertTrue(service.activeServerPID == nil, "activeServerPID must be cleared after terminateSynchronously")
+        try assertTrue(Darwin.kill(pid, 0) != 0, "PicoWeb JVM PID \(pid) must be terminated after terminateSynchronously")
+        print("  PASS testPlantUMLSyncShutdown")
     }
 }

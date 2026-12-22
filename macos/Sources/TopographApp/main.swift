@@ -48,6 +48,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             handleExternalOpenURL(firstURL)
         }
 
+        if !isSelfTest {
+            Task.detached(priority: .utility) {
+                PlantUMLRenderService.reapOrphanedPicoWebProcesses()
+            }
+        }
+
         if CommandLine.arguments.contains("--self-test-ui") {
             Task { @MainActor in
                 await runUISelfTest()
@@ -213,6 +219,56 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuGitPull(_ sender: Any?) { viewModel.gitPull() }
     @objc private func menuGitFetch(_ sender: Any?) { viewModel.gitFetch() }
     @objc private func menuGitNewBranch(_ sender: Any?) { viewModel.promptGitNewBranch() }
+    @objc private func menuPerformFindAction(_ sender: NSMenuItem) {
+        if let activeTV = NSApp.keyWindow?.firstResponder as? NSTextView, activeTV.usesFindBar {
+            activeTV.performFindPanelAction(sender)
+            return
+        }
+        guard viewModel.hasActiveDocument else { return }
+        if viewModel.isDiagramFullScreen {
+            viewModel.isDiagramFullScreen = false
+        }
+        if !viewModel.isTextVisible {
+            viewModel.isTextVisible = true
+        }
+        let actionTag = sender.tag
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let contentView = self.mainWindow?.contentView,
+                  let editorTV = self.findFirstSubview(of: PlantUMLTextView.self, in: contentView) else {
+                return
+            }
+            self.mainWindow?.makeFirstResponder(editorTV)
+            let forwardItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            forwardItem.tag = actionTag
+            editorTV.performFindPanelAction(forwardItem)
+        }
+    }
+    @objc private func menuJumpToSelection(_ sender: Any?) {
+        if let activeTV = NSApp.keyWindow?.firstResponder as? NSTextView {
+            activeTV.centerSelectionInVisibleArea(sender)
+            return
+        }
+        if let contentView = mainWindow?.contentView,
+           let editorTV = findFirstSubview(of: PlantUMLTextView.self, in: contentView) {
+            mainWindow?.makeFirstResponder(editorTV)
+            editorTV.centerSelectionInVisibleArea(sender)
+        }
+    }
+    @objc private func menuOpenWorkspaceSearch(_ sender: Any?) {
+        var prefill: String?
+        if let activeTV = NSApp.keyWindow?.firstResponder as? PlantUMLTextView {
+            let sel = activeTV.selectedRange()
+            let ns = activeTV.string as NSString
+            if sel.length > 0 && sel.length <= 120 && NSMaxRange(sel) <= ns.length {
+                let candidate = ns.substring(with: sel)
+                if !candidate.contains("\n") && !candidate.contains("\r") {
+                    prefill = candidate
+                }
+            }
+        }
+        viewModel.openWorkspaceSearch(prefillSelection: prefill)
+    }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
@@ -288,6 +344,18 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         case #selector(menuGitPull(_:)),
              #selector(menuGitFetch(_:)):
             return viewModel.isGitRepository && !viewModel.isRunningGitAction && viewModel.gitSnapshot.hasRemote
+        case #selector(menuPerformFindAction(_:)):
+            if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.usesFindBar {
+                return true
+            }
+            return viewModel.hasActiveDocument
+        case #selector(menuJumpToSelection(_:)):
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                return true
+            }
+            return viewModel.hasActiveDocument
+        case #selector(menuOpenWorkspaceSearch(_:)):
+            return viewModel.workspaceFolderURL != nil
         default:
             break
         }
@@ -318,19 +386,23 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "New Diagram", action: #selector(menuNewDocument(_:)), keyEquivalent: "n")
+        let blankSubmenu = NSMenu(title: "New Blank File")
+        blankSubmenu.addItem(withTitle: "PlantUML (.puml)", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "BPMN 2.0 (.bpmn)", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "SQL DDL (.sql)", action: #selector(menuNewBlankSQLDDL(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "SQL Query Console (.sql)", action: #selector(menuNewSQLConsole(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "DBML (.dbml)", action: #selector(menuNewBlankDBML(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "Markdown (.md)", action: #selector(menuNewBlankMarkdown(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "JSON (.json)", action: #selector(menuNewBlankJSON(_:)), keyEquivalent: "")
+        blankSubmenu.addItem(withTitle: "HTTP Requests (.http)", action: #selector(menuNewBlankHTTP(_:)), keyEquivalent: "")
+        let blankMenuItem = NSMenuItem(title: "New Blank File", action: nil, keyEquivalent: "")
+        blankMenuItem.submenu = blankSubmenu
+        fileMenu.addItem(blankMenuItem)
         templatesSubmenu.delegate = self
         let templatesMenuItem = NSMenuItem(title: "New From Template", action: nil, keyEquivalent: "")
         templatesMenuItem.submenu = templatesSubmenu
         fileMenu.addItem(templatesMenuItem)
-        fileMenu.addItem(withTitle: "New Blank Diagram", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank BPMN 2.0 Diagram", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank Whiteboard (.drawio)", action: #selector(menuNewBlankWhiteboard(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank SQL DDL (.sql)", action: #selector(menuNewBlankSQLDDL(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New SQL Console (.sql)", action: #selector(menuNewSQLConsole(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank DBML (.dbml)", action: #selector(menuNewBlankDBML(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank Markdown (.md)", action: #selector(menuNewBlankMarkdown(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank JSON (.json)", action: #selector(menuNewBlankJSON(_:)), keyEquivalent: "")
-        fileMenu.addItem(withTitle: "New Blank HTTP Requests (.http)", action: #selector(menuNewBlankHTTP(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Import EF Core Migrations to SQL…", action: #selector(menuImportEFMigrations(_:)), keyEquivalent: "")
         let runStmtItem = fileMenu.addItem(withTitle: "Run SQL Statement", action: #selector(menuRunSQLStatement(_:)), keyEquivalent: "\r")
@@ -377,6 +449,23 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let findItem = editMenu.addItem(withTitle: "Find…", action: #selector(menuPerformFindAction(_:)), keyEquivalent: "f")
+        findItem.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+        let replaceItem = editMenu.addItem(withTitle: "Find and Replace…", action: #selector(menuPerformFindAction(_:)), keyEquivalent: "f")
+        replaceItem.keyEquivalentModifierMask = [.command, .option]
+        replaceItem.tag = Int(NSTextFinder.Action.showReplaceInterface.rawValue)
+        let findNextItem = editMenu.addItem(withTitle: "Find Next", action: #selector(menuPerformFindAction(_:)), keyEquivalent: "g")
+        findNextItem.tag = Int(NSTextFinder.Action.nextMatch.rawValue)
+        let findPrevItem = editMenu.addItem(withTitle: "Find Previous", action: #selector(menuPerformFindAction(_:)), keyEquivalent: "g")
+        findPrevItem.keyEquivalentModifierMask = [.command, .option]
+        findPrevItem.tag = Int(NSTextFinder.Action.previousMatch.rawValue)
+        let useSelectionItem = editMenu.addItem(withTitle: "Use Selection for Find", action: #selector(menuPerformFindAction(_:)), keyEquivalent: "e")
+        useSelectionItem.tag = Int(NSTextFinder.Action.setSearchString.rawValue)
+        editMenu.addItem(withTitle: "Jump to Selection", action: #selector(menuJumpToSelection(_:)), keyEquivalent: "j")
+        editMenu.addItem(.separator())
+        let workspaceFindItem = editMenu.addItem(withTitle: "Find in Workspace…", action: #selector(menuOpenWorkspaceSearch(_:)), keyEquivalent: "f")
+        workspaceFindItem.keyEquivalentModifierMask = [.command, .shift]
         editMenuItem.submenu = editMenu
 
         // View Menu
@@ -390,7 +479,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         viewMenu.addItem(withTitle: "Toggle Diagram Pane", action: #selector(menuToggleDiagramPane(_:)), keyEquivalent: "2")
         viewMenu.addItem(withTitle: "Toggle Params Pane", action: #selector(menuToggleParamsPane(_:)), keyEquivalent: "3")
         viewMenu.addItem(withTitle: "Diagram Below Editor", action: #selector(menuToggleDiagramPlacement(_:)), keyEquivalent: "")
-        let fullDiagramItem = viewMenu.addItem(withTitle: "Whole Screen Diagram", action: #selector(menuToggleDiagramFullScreen(_:)), keyEquivalent: "f")
+        let fullDiagramItem = viewMenu.addItem(withTitle: "Whole Screen Diagram", action: #selector(menuToggleDiagramFullScreen(_:)), keyEquivalent: "m")
         fullDiagramItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(.separator())
         let themeItem = viewMenu.addItem(withTitle: "Cycle Appearance Theme", action: #selector(menuToggleAppearanceTheme(_:)), keyEquivalent: "t")
@@ -460,19 +549,36 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         guard menu === templatesSubmenu else { return }
         menu.removeAllItems()
 
-        for tpl in viewModel.builtInTemplates {
-            let item = NSMenuItem(title: tpl.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = tpl.id
-            menu.addItem(item)
-        }
-
         if !viewModel.customTemplates.isEmpty {
-            menu.addItem(.separator())
+            let customHeader = NSMenuItem(title: "Custom Templates", action: nil, keyEquivalent: "")
+            customHeader.isEnabled = false
+            menu.addItem(customHeader)
             for tpl in viewModel.customTemplates {
                 let item = NSMenuItem(title: tpl.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = tpl.id
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+
+        for category in AppFileTypeCategory.allCases {
+            let matches = viewModel.builtInTemplates.filter { category.matches($0.kind) }
+            if matches.count > 1 {
+                let sub = NSMenu(title: category.title)
+                for tpl in matches {
+                    let item = NSMenuItem(title: tpl.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = tpl.id
+                    sub.addItem(item)
+                }
+                let parentItem = NSMenuItem(title: "\(category.title) (\(category.extensionLabel))", action: nil, keyEquivalent: "")
+                parentItem.submenu = sub
+                menu.addItem(parentItem)
+            } else if let single = matches.first {
+                let item = NSMenuItem(title: single.name, action: #selector(menuCreateFromTemplate(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = single.id
                 menu.addItem(item)
             }
         }

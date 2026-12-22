@@ -70,6 +70,7 @@ public enum NavigationHistoryBehavior {
 
 public enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     case files = "Files"
+    case search = "Search"
     case git = "Git"
     case database = "Database"
 
@@ -196,6 +197,8 @@ public final class StudioViewModel: ObservableObject {
     @Published public var swaggerEndpointCount: Int = 0
     @Published public var swaggerSpecTitle: String?
     @Published public var markdownWordCount: Int = 0
+    @Published public var markdownEmbeddedDiagramsJSON: String = "[]"
+    @Published public var markdownEmbeddedDiagramsRevision: UInt64 = 0
     @Published public private(set) var lineCount: Int = 1
     @Published public var isSidebarVisible: Bool = true
     @Published public var isTextVisible: Bool = true
@@ -216,6 +219,14 @@ public final class StudioViewModel: ObservableObject {
     @Published public var workspaceScanResult: WorkspaceScanResult?
     @Published public var expandedFolderPaths: Set<String> = []
     @Published public var sidebarSearchQuery: String = ""
+    @Published public var workspaceSearchQuery: String = ""
+    @Published public var workspaceSearchCaseSensitive: Bool = false
+    @Published public var workspaceSearchWholeWord: Bool = false
+    @Published public var workspaceSearchUseRegex: Bool = false
+    @Published public var workspaceSearchFileTypeFilter: WorkspaceFileTypeFilter = .all
+    @Published public var workspaceSearchResult: WorkspaceSearchResult? = nil
+    @Published public var isSearchingWorkspace: Bool = false
+    @Published public var workspaceSearchFocusNonce: UUID = UUID()
     @Published public var explorerFileTypeFilter: WorkspaceFileTypeFilter = .all {
         didSet {
             if hasFinishedInit && oldValue != explorerFileTypeFilter {
@@ -381,6 +392,9 @@ public final class StudioViewModel: ObservableObject {
     private var whiteboardImportTask: Task<Void, Never>?
     private var sqlDDLImportTask: Task<Void, Never>?
     private var webPreviewTask: Task<Void, Never>?
+    private var markdownDiagramTask: Task<Void, Never>?
+    private var markdownPlantUMLCache: [String: (svg: String?, error: String?)] = [:]
+    private var workspaceSearchTask: Task<Void, Never>?
     private var renderRevision: UInt64 = 0
     weak var bpmnBridge: BPMNCanvasBridge?
     weak var whiteboardBridge: WhiteboardCanvasBridge?
@@ -985,6 +999,8 @@ public final class StudioViewModel: ObservableObject {
     }
 
     private func scheduleMarkdownPreviewRefresh(debounceNs: UInt64 = 150_000_000) {
+        let mdSnapshot = sourceCode
+        let fileURLSnapshot = effectiveRenderDocumentURL
         webPreviewTask?.cancel()
         webPreviewTask = Task { [weak self] in
             do {
@@ -995,7 +1011,108 @@ public final class StudioViewModel: ObservableObject {
             guard let self, !Task.isCancelled, self.documentMode == .markdown else { return }
             self.syntaxError = nil
             self.engineErrorMessage = nil
+            self.refreshMarkdownEmbeddedDiagrams(for: mdSnapshot, fileURL: fileURLSnapshot)
             self.webPreviewRevision &+= 1
+        }
+    }
+
+    private func refreshMarkdownEmbeddedDiagrams(for markdown: String, fileURL: URL?) {
+        markdownDiagramTask?.cancel()
+        let blocks = MarkdownPlantUMLSupport.extractBlocks(from: markdown)
+
+        func publish(blocks: [MarkdownPlantUMLBlock], transientErrors: [String: String] = [:], markUncachedPending: Bool) {
+            let entries: [MarkdownEmbeddedDiagramEntry] = blocks.map { block in
+                if let cached = markdownPlantUMLCache[block.contentHash] {
+                    return MarkdownEmbeddedDiagramEntry(
+                        index: block.index,
+                        hash: block.contentHash,
+                        svg: cached.svg,
+                        error: cached.error,
+                        startLine: block.startLine,
+                        pending: false
+                    )
+                }
+                if let transient = transientErrors[block.contentHash] {
+                    return MarkdownEmbeddedDiagramEntry(
+                        index: block.index,
+                        hash: block.contentHash,
+                        svg: nil,
+                        error: transient,
+                        startLine: block.startLine,
+                        pending: false
+                    )
+                }
+                return MarkdownEmbeddedDiagramEntry(
+                    index: block.index,
+                    hash: block.contentHash,
+                    svg: nil,
+                    error: nil,
+                    startLine: block.startLine,
+                    pending: markUncachedPending
+                )
+            }
+            if let data = try? JSONEncoder().encode(entries),
+               let json = String(data: data, encoding: .utf8) {
+                markdownEmbeddedDiagramsJSON = json
+            } else {
+                markdownEmbeddedDiagramsJSON = "[]"
+            }
+            markdownEmbeddedDiagramsRevision &+= 1
+        }
+
+        if blocks.isEmpty {
+            markdownEmbeddedDiagramsJSON = "[]"
+            markdownEmbeddedDiagramsRevision &+= 1
+            return
+        }
+
+        var uncachedUnique: [MarkdownPlantUMLBlock] = []
+        var seenHashes: Set<String> = []
+        for block in blocks {
+            if markdownPlantUMLCache[block.contentHash] == nil && !seenHashes.contains(block.contentHash) {
+                seenHashes.insert(block.contentHash)
+                uncachedUnique.append(block)
+            }
+        }
+
+        publish(blocks: blocks, markUncachedPending: !uncachedUnique.isEmpty)
+        guard !uncachedUnique.isEmpty else { return }
+
+        let targetMarkdown = markdown
+        markdownDiagramTask = Task { [weak self] in
+            var transientErrors: [String: String] = [:]
+            for block in uncachedUnique {
+                guard let self, !Task.isCancelled, self.documentMode == .markdown, self.sourceCode == targetMarkdown else {
+                    return
+                }
+                do {
+                    let result = try await self.renderService.renderSVG(source: block.normalizedSource, documentURL: fileURL)
+                    guard !Task.isCancelled, self.documentMode == .markdown, self.sourceCode == targetMarkdown else {
+                        return
+                    }
+                    if self.markdownPlantUMLCache.count > 200 {
+                        self.markdownPlantUMLCache.removeAll()
+                    }
+                    if let err = result.syntaxError {
+                        self.markdownPlantUMLCache[block.contentHash] = (svg: nil, error: "Line \(err.line): \(err.message)")
+                    } else {
+                        self.markdownPlantUMLCache[block.contentHash] = (svg: result.svgString, error: nil)
+                    }
+                } catch PlantUMLServiceError.syntaxError(let err) {
+                    if self.markdownPlantUMLCache.count > 200 {
+                        self.markdownPlantUMLCache.removeAll()
+                    }
+                    self.markdownPlantUMLCache[block.contentHash] = (svg: nil, error: "Line \(err.line): \(err.message)")
+                } catch is CancellationError {
+                    return
+                } catch {
+                    transientErrors[block.contentHash] = error.localizedDescription
+                }
+            }
+            guard let self, !Task.isCancelled, self.documentMode == .markdown, self.sourceCode == targetMarkdown else {
+                return
+            }
+            publish(blocks: blocks, transientErrors: transientErrors, markUncachedPending: false)
         }
     }
 
@@ -2178,6 +2295,10 @@ public final class StudioViewModel: ObservableObject {
                 initialContent = SQLDDLSupport.blankDBML
             } else if WorkspaceScanner.sqlDDLExtensions.contains(ext) {
                 initialContent = SQLDDLSupport.blankSQLDDL
+            } else if ext == "http" || ext == "rest" {
+                initialContent = JSONDataSupport.starterHTTPRequests
+            } else if JSONDataSupport.allExtensions.contains(ext) {
+                initialContent = JSONDataSupport.blankJSON
             } else {
                 initialContent = chosenTemplate.code
             }
@@ -2206,6 +2327,28 @@ public final class StudioViewModel: ObservableObject {
         } catch {
             presentErrorAlert(title: "Could Not Create File", message: error.localizedDescription)
         }
+    }
+
+    public func createNewBlankFileInFolder(targetDirectory: URL? = nil, kind: DiagramKind) {
+        let code: String
+        switch kind {
+        case .bpmn: code = TemplateStore.blankBPMNTemplateCode
+        case .whiteboard: code = WhiteboardSupport.blankWhiteboardXML
+        case .sqlDDL: code = SQLDDLSupport.blankSQLDDL
+        case .dbml: code = SQLDDLSupport.blankDBML
+        case .markdown: code = TemplateStore.blankMarkdownTemplateCode
+        case .jsonData: code = JSONDataSupport.blankJSON
+        case .httpRequest: code = JSONDataSupport.starterHTTPRequests
+        default: code = TemplateStore.blankTemplateCode
+        }
+        let blankTemplate = DiagramTemplate(
+            id: "blank-\(kind.rawValue)",
+            name: "Blank \(kind.rawValue)",
+            kind: kind,
+            code: code,
+            isBuiltIn: false
+        )
+        createNewDiagramInFolder(targetDirectory: targetDirectory, template: blankTemplate)
     }
 
     private func uniqueDefaultFileName(stem: String, fileExtension: String = "puml", in directory: URL?) -> String {
@@ -2569,6 +2712,7 @@ public final class StudioViewModel: ObservableObject {
             isSyncingFromWhiteboardCanvas = false
             isSyncingFromSQLDDLCanvas = false
             isRendering = false
+            refreshMarkdownEmbeddedDiagrams(for: sourceCode, fileURL: effectiveRenderDocumentURL)
             webPreviewRevision &+= 1
         case .swagger:
             bpmnElementCount = 0
@@ -2959,11 +3103,94 @@ public final class StudioViewModel: ObservableObject {
         persistWindowLayoutPreferences()
     }
 
+    public func openWorkspaceSearch(prefillSelection: String? = nil) {
+        guard workspaceFolderURL != nil else {
+            showTransientStatus("Open a workspace folder to search files")
+            return
+        }
+        if isDiagramFullScreen {
+            isDiagramFullScreen = false
+        }
+        sidebarTab = .search
+        isSidebarVisible = true
+        workspaceSearchFocusNonce = UUID()
+        persistWindowLayoutPreferences()
+        if let prefill = prefillSelection?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prefill.isEmpty {
+            workspaceSearchQuery = prefill
+            scheduleWorkspaceSearch(debounceNs: 0)
+        }
+    }
+
+    public func scheduleWorkspaceSearch(debounceNs: UInt64 = 160_000_000) {
+        workspaceSearchTask?.cancel()
+        let query = workspaceSearchQuery
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            isSearchingWorkspace = false
+            workspaceSearchResult = nil
+            return
+        }
+        guard let root = workspaceScanResult?.rootNode else {
+            isSearchingWorkspace = false
+            workspaceSearchResult = nil
+            return
+        }
+
+        let options = WorkspaceSearchOptions(
+            query: query,
+            isCaseSensitive: workspaceSearchCaseSensitive,
+            isWholeWord: workspaceSearchWholeWord,
+            isRegex: workspaceSearchUseRegex,
+            fileTypeFilter: workspaceSearchFileTypeFilter
+        )
+        var mutableUnsavedMap: [String: String] = [:]
+        for (path, buf) in unsavedBuffers {
+            mutableUnsavedMap[path] = buf.content
+        }
+        if let activePath = activeCanonicalFilePath {
+            mutableUnsavedMap[activePath] = sourceCode
+        }
+        let unsavedMap = mutableUnsavedMap
+
+        isSearchingWorkspace = true
+        workspaceSearchTask = Task { [weak self] in
+            if debounceNs > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: debounceNs)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                WorkspaceSearchEngine.search(
+                    root: root,
+                    options: options,
+                    unsavedContentsByCanonicalPath: unsavedMap
+                )
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.isSearchingWorkspace = false
+            self.workspaceSearchResult = result
+        }
+    }
+
+    public func openSearchMatch(fileResult: WorkspaceSearchFileResult, match: WorkspaceSearchMatch, pin: Bool = false) {
+        openFile(at: fileResult.node.url, asPreview: !pin)
+        if !isTextVisible {
+            isTextVisible = true
+            saveSessionVisibility(for: documentMode)
+        }
+        focusedTreeEntryID = fileResult.id
+        jumpToLineTrigger = (match.lineNumber, UUID())
+    }
+
     public func toggleActivityTab(_ tab: SidebarTab) {
         if isDiagramFullScreen {
             isDiagramFullScreen = false
             sidebarTab = tab
             isSidebarVisible = true
+            if tab == .search { workspaceSearchFocusNonce = UUID() }
             persistWindowLayoutPreferences()
             return
         }
@@ -2972,6 +3199,7 @@ public final class StudioViewModel: ObservableObject {
         } else {
             sidebarTab = tab
             isSidebarVisible = true
+            if tab == .search { workspaceSearchFocusNonce = UUID() }
         }
         persistWindowLayoutPreferences()
     }
@@ -3675,6 +3903,8 @@ public final class StudioViewModel: ObservableObject {
             scheduleRender(debounceNs: 0)
         case .markdown:
             syntaxError = nil
+            markdownPlantUMLCache.removeAll()
+            refreshMarkdownEmbeddedDiagrams(for: sourceCode, fileURL: effectiveRenderDocumentURL)
             webPreviewRevision &+= 1
         case .swagger:
             if sourceCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -3706,15 +3936,15 @@ public final class StudioViewModel: ObservableObject {
         whiteboardImportTask?.cancel()
         sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
+        markdownDiagramTask?.cancel()
         workspaceScanTask?.cancel()
+        workspaceSearchTask?.cancel()
         stopWatchingFolder()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
             appActiveObserver = nil
         }
-        Task {
-            await renderService.shutdown()
-        }
+        renderService.terminateSynchronously()
     }
 
     public func shutdownAsync() async {
@@ -3727,7 +3957,9 @@ public final class StudioViewModel: ObservableObject {
         whiteboardImportTask?.cancel()
         sqlDDLImportTask?.cancel()
         webPreviewTask?.cancel()
+        markdownDiagramTask?.cancel()
         workspaceScanTask?.cancel()
+        workspaceSearchTask?.cancel()
         stopWatchingFolder()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)

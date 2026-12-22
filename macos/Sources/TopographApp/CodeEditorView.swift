@@ -553,6 +553,8 @@ final class EditorHostView: NSView {
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
         tv.isGrammarCheckingEnabled = false
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
         self.textView = tv
 
         let sv = NSScrollView(frame: NSRect(x: Self.gutterWidth, y: 0, width: scrollWidth, height: initialHeight))
@@ -560,6 +562,7 @@ final class EditorHostView: NSView {
         sv.hasHorizontalScroller = false
         sv.autohidesScrollers = true
         sv.borderType = .noBorder
+        sv.findBarPosition = .aboveContent
         sv.drawsBackground = true
         sv.backgroundColor = palette.background
         sv.documentView = tv
@@ -821,6 +824,12 @@ final class LineNumberGutterView: NSView {
 
         layoutManager.ensureLayout(for: container)
 
+        // Clip and map line positions relative to contentView so toggling the Find Bar shifts numbers in lockstep.
+        let clipRect = convert(scrollView.contentView.bounds, from: scrollView.contentView)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSRect(x: 0, y: clipRect.minY, width: bounds.width - 1, height: clipRect.height).clip()
+
         let visibleRect = scrollView.contentView.bounds
         let containerRect = visibleRect.offsetBy(
             dx: -textView.textContainerInset.width,
@@ -853,7 +862,7 @@ final class LineNumberGutterView: NSView {
         ]
 
         if nsText.length == 0 {
-            let y = textView.textContainerInset.height - visibleRect.origin.y
+            let y = convert(NSPoint(x: 0, y: textView.textContainerInset.height), from: textView).y
             ("1" as NSString).draw(at: NSPoint(x: bounds.width - 16, y: y), withAttributes: normalAttrs)
             return
         }
@@ -874,10 +883,10 @@ final class LineNumberGutterView: NSView {
                     totalGlyphs - 1
                 )
                 let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
-                y = lineRect.minY + textView.textContainerInset.height - visibleRect.origin.y
+                y = convert(NSPoint(x: 0, y: lineRect.minY + textView.textContainerInset.height), from: textView).y
                 lineHeight = lineRect.height
             } else {
-                y = textView.textContainerInset.height - visibleRect.origin.y
+                y = convert(NSPoint(x: 0, y: textView.textContainerInset.height), from: textView).y
                 lineHeight = 16
             }
 

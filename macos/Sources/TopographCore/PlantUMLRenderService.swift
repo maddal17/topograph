@@ -30,9 +30,201 @@ public enum PlantUMLServiceError: LocalizedError, Sendable {
     }
 }
 
+private struct RecordedPicoWebPID: Codable, Sendable {
+    let childPID: Int32
+    let parentPID: Int32
+    let port: Int
+}
+
+private final class PicoWebProcessRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeProcess: Process?
+    private var activePID: pid_t?
+    private var activePort: Int?
+
+    var currentPID: pid_t? {
+        lock.lock()
+        let pid = activePID
+        lock.unlock()
+        return pid
+    }
+
+    static func registryFileURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("Topograph", isDirectory: true)
+            .appendingPathComponent("picoweb-pids.json", isDirectory: false)
+    }
+
+    func register(process: Process, port: Int) {
+        let pid = process.processIdentifier
+        lock.lock()
+        activeProcess = process
+        activePID = pid
+        activePort = port
+        lock.unlock()
+
+        Self.appendRecord(RecordedPicoWebPID(childPID: pid, parentPID: getpid(), port: port))
+    }
+
+    func terminateSynchronously() {
+        lock.lock()
+        let proc = activeProcess
+        let pid = activePID
+        activeProcess = nil
+        activePID = nil
+        activePort = nil
+        lock.unlock()
+
+        guard proc != nil || pid != nil else { return }
+
+        if let proc, proc.isRunning {
+            proc.terminate()
+        } else if let pid, Darwin.kill(pid, 0) == 0 {
+            Darwin.kill(pid, SIGTERM)
+        }
+
+        if let pid {
+            var waited = 0
+            while waited < 12 {
+                let alive = (proc?.isRunning == true) || (Darwin.kill(pid, 0) == 0)
+                if !alive { break }
+                usleep(20_000)
+                waited += 1
+            }
+            if (proc?.isRunning == true) || (Darwin.kill(pid, 0) == 0) {
+                Darwin.kill(pid, SIGKILL)
+                proc?.waitUntilExit()
+            }
+            Self.removeRecord(childPID: pid)
+        } else if let proc, proc.isRunning {
+            proc.waitUntilExit()
+        }
+    }
+
+    static func loadRecords() -> [RecordedPicoWebPID] {
+        let url = registryFileURL()
+        guard let data = try? Data(contentsOf: url),
+              let records = try? JSONDecoder().decode([RecordedPicoWebPID].self, from: data) else {
+            return []
+        }
+        return records
+    }
+
+    static func saveRecords(_ records: [RecordedPicoWebPID]) {
+        let url = registryFileURL()
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(records) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static let fileLock = NSLock()
+
+    private static func appendRecord(_ record: RecordedPicoWebPID) {
+        fileLock.lock()
+        defer { fileLock.unlock() }
+        var records = loadRecords().filter { $0.childPID != record.childPID && Darwin.kill($0.childPID, 0) == 0 }
+        records.append(record)
+        saveRecords(records)
+    }
+
+    private static func removeRecord(childPID: pid_t) {
+        fileLock.lock()
+        defer { fileLock.unlock() }
+        let records = loadRecords().filter { $0.childPID != childPID && Darwin.kill($0.childPID, 0) == 0 }
+        saveRecords(records)
+    }
+
+    static func terminatePIDIfMatches(_ pid: pid_t) {
+        guard pid > 1 else { return }
+        if Darwin.kill(pid, 0) != 0 { return }
+        Darwin.kill(pid, SIGTERM)
+        var waited = 0
+        while waited < 12 && Darwin.kill(pid, 0) == 0 {
+            usleep(20_000)
+            waited += 1
+        }
+        if Darwin.kill(pid, 0) == 0 {
+            Darwin.kill(pid, SIGKILL)
+        }
+    }
+
+    static func readProcessOutput(executable: String, arguments: [String]) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return "" }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static func reapOrphans() {
+        let myPID = getpid()
+
+        // 1. Reap tracked PIDs whose owning parent process no longer exists
+        fileLock.lock()
+        let records = loadRecords()
+        var kept: [RecordedPicoWebPID] = []
+        var pidsToReap: [pid_t] = []
+
+        for rec in records {
+            let childAlive = Darwin.kill(rec.childPID, 0) == 0
+            if !childAlive {
+                continue
+            }
+            if rec.parentPID == myPID {
+                kept.append(rec)
+                continue
+            }
+            let parentCheck = Darwin.kill(rec.parentPID, 0)
+            let parentDead = (parentCheck != 0 && errno == ESRCH)
+            if parentDead {
+                pidsToReap.append(rec.childPID)
+            } else {
+                kept.append(rec)
+            }
+        }
+        saveRecords(kept)
+        fileLock.unlock()
+
+        for pid in pidsToReap {
+            let cmd = readProcessOutput(executable: "/bin/ps", arguments: ["-p", "\(pid)", "-o", "command="])
+            if cmd.contains("plantuml.jar") && cmd.contains("-picoweb") {
+                terminatePIDIfMatches(pid)
+            }
+        }
+
+        // 2. Reap reparented orphans (ppid == 1) belonging to Topograph's bundled plantuml.jar
+        let psAll = readProcessOutput(executable: "/bin/ps", arguments: ["-eo", "pid=,ppid=,command="])
+        for line in psAll.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard parts.count == 3,
+                  let pid = Int32(parts[0]),
+                  let ppid = Int32(parts[1]),
+                  ppid == 1 else {
+                continue
+            }
+            let cmd = String(parts[2])
+            if cmd.contains("Topograph.app/Contents/Resources/plantuml.jar") && cmd.contains("-picoweb:") {
+                terminatePIDIfMatches(pid)
+            }
+        }
+    }
+}
+
 public actor PlantUMLRenderService {
     private var serverProcess: Process?
     private var serverPort: Int?
+    private let processRegistry = PicoWebProcessRegistry()
     private let session: URLSession
 
     public init() {
@@ -44,38 +236,31 @@ public actor PlantUMLRenderService {
     }
 
     deinit {
-        if let proc = serverProcess, proc.isRunning {
-            proc.terminate()
-        }
+        processRegistry.terminateSynchronously()
+    }
+
+    public nonisolated var activeServerPID: pid_t? {
+        processRegistry.currentPID
+    }
+
+    public nonisolated func terminateSynchronously() {
+        processRegistry.terminateSynchronously()
+    }
+
+    public static func reapOrphanedPicoWebProcesses() {
+        PicoWebProcessRegistry.reapOrphans()
     }
 
     private func terminateServerImmediately() {
-        if let proc = serverProcess, proc.isRunning {
-            proc.terminate()
-        }
         serverProcess = nil
         serverPort = nil
+        processRegistry.terminateSynchronously()
     }
 
     public func shutdown() async {
-        guard let proc = serverProcess else {
-            serverPort = nil
-            return
-        }
         serverProcess = nil
         serverPort = nil
-
-        if proc.isRunning {
-            proc.terminate()
-            let deadline = Date().addingTimeInterval(0.5)
-            while proc.isRunning && Date() < deadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            if proc.isRunning {
-                Darwin.kill(proc.processIdentifier, SIGKILL)
-                proc.waitUntilExit()
-            }
-        }
+        processRegistry.terminateSynchronously()
     }
 
     public func renderSVG(source: String, documentURL: URL? = nil) async throws -> RenderResult {
@@ -499,6 +684,7 @@ public actor PlantUMLRenderService {
         try process.run()
         self.serverProcess = process
         self.serverPort = port
+        processRegistry.register(process: process, port: port)
 
         let deadline = Date().addingTimeInterval(6.0)
         while Date() < deadline {

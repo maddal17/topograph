@@ -19,6 +19,12 @@ struct FolderSidebarView: View {
 
             if viewModel.sidebarTab == .database {
                 DatabaseNavigatorSidebarView(viewModel: viewModel)
+            } else if viewModel.sidebarTab == .search {
+                if viewModel.workspaceFolderURL != nil {
+                    WorkspaceSearchSidebarView(viewModel: viewModel)
+                } else {
+                    emptyWorkspaceState
+                }
             } else if viewModel.sidebarTab == .git {
                 if viewModel.workspaceFolderURL != nil {
                     GitSidebarView(viewModel: viewModel)
@@ -52,7 +58,7 @@ struct FolderSidebarView: View {
             Text(
                 viewModel.sidebarTab == .database
                     ? "DATABASE"
-                    : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")
+                    : (viewModel.sidebarTab == .search ? "SEARCH" : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER"))
             )
                 .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
                 .tracking(0.8)
@@ -435,6 +441,9 @@ struct FolderSidebarView: View {
                                 onNewDiagramHere: { chosenTemplate in
                                     viewModel.createNewDiagramInFolder(targetDirectory: entry.node.url, template: chosenTemplate)
                                 },
+                                onNewBlankHere: { kind in
+                                    viewModel.createNewBlankFileInFolder(targetDirectory: entry.node.url, kind: kind)
+                                },
                                 onNewFolderHere: {
                                     viewModel.promptNewFolder(in: entry.node.url)
                                 },
@@ -606,6 +615,7 @@ private struct FileTreeRowView: View {
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
     let onNewDiagramHere: (DiagramTemplate?) -> Void
+    let onNewBlankHere: (DiagramKind) -> Void
     let onNewFolderHere: () -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
@@ -818,9 +828,53 @@ private struct FileTreeRowView: View {
         .contextMenu {
             if entry.node.isDirectory {
                 Menu("New File Here…") {
-                    ForEach(templates) { template in
-                        Button(template.name) {
-                            onNewDiagramHere(template)
+                    Section("Blank File") {
+                        ForEach(AppFileTypeCategory.allCases) { category in
+                            Button {
+                                onNewBlankHere(category.defaultDiagramKind)
+                            } label: {
+                                Label(category.blankLabel, systemImage: category.systemImage)
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Menu("From Template") {
+                        let customs = templates.filter { !$0.isBuiltIn }
+                        let builtIns = templates.filter(\.isBuiltIn)
+                        if !customs.isEmpty {
+                            Section("Custom Templates") {
+                                ForEach(customs) { template in
+                                    Button {
+                                        onNewDiagramHere(template)
+                                    } label: {
+                                        Label(template.name, systemImage: template.kind.systemImage)
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
+
+                        ForEach(AppFileTypeCategory.allCases) { category in
+                            let matches = builtIns.filter { category.matches($0.kind) }
+                            if matches.count > 1 {
+                                Menu("\(category.title) (\(category.extensionLabel))") {
+                                    ForEach(matches) { template in
+                                        Button {
+                                            onNewDiagramHere(template)
+                                        } label: {
+                                            Label(template.name, systemImage: template.kind.systemImage)
+                                        }
+                                    }
+                                }
+                            } else if let single = matches.first {
+                                Button {
+                                    onNewDiagramHere(single)
+                                } label: {
+                                    Label(single.name, systemImage: single.kind.systemImage)
+                                }
+                            }
                         }
                     }
                 }

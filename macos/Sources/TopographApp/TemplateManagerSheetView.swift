@@ -5,11 +5,16 @@ import SwiftUI
 struct TemplateManagerSheetView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedTemplateID: String = ""
     @State private var draftName: String = ""
     @State private var draftKind: DiagramKind = .custom
     @State private var draftCode: String = ""
+
+    private var theme: StudioThemeColors {
+        StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
+    }
 
     private var selectedTemplate: DiagramTemplate? {
         viewModel.templates.first(where: { $0.id == selectedTemplateID })
@@ -46,7 +51,7 @@ struct TemplateManagerSheetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Templates")
                     .font(.headline)
-                Text("Edit built-in samples or create custom PlantUML, BPMN 2.0, Whiteboard, and Markdown templates.")
+                Text("Edit built-in samples or create custom PlantUML, BPMN 2.0, Whiteboard, SQL / DBML, Markdown, and JSON / HTTP templates.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -75,13 +80,18 @@ struct TemplateManagerSheetView: View {
                     }
                 }
             )) {
-                Section("Basic Diagram Types") {
-                    ForEach(viewModel.builtInTemplates) { template in
-                        TemplateSidebarRow(
-                            template: template,
-                            isCustomized: viewModel.isTemplateCustomized(template)
-                        )
-                        .tag(template.id)
+                ForEach(AppFileTypeCategory.allCases) { category in
+                    let categoryBuiltIns = viewModel.builtInTemplates.filter { category.matches($0.kind) }
+                    if !categoryBuiltIns.isEmpty {
+                        Section(category.title) {
+                            ForEach(categoryBuiltIns) { template in
+                                TemplateSidebarRow(
+                                    template: template,
+                                    isCustomized: viewModel.isTemplateCustomized(template)
+                                )
+                                .tag(template.id)
+                            }
+                        }
                     }
                 }
 
@@ -164,7 +174,7 @@ struct TemplateManagerSheetView: View {
                         }
                     }
 
-                    Text(draftKind == .bpmn ? "Sample BPMN 2.0 XML" : "Sample PlantUML Code")
+                    Text(AppFileTypeCategory.sampleLabel(for: draftKind))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -175,6 +185,8 @@ struct TemplateManagerSheetView: View {
                 PlainTemplateCodeEditor(
                     text: draftCode,
                     templateID: template.id,
+                    kind: draftKind,
+                    isDark: theme.isDark,
                     onTextEdited: { updated in
                         draftCode = updated
                         commitDraftIfValid()
@@ -267,7 +279,17 @@ struct TemplateManagerSheetView: View {
         commitDraftIfValid()
         let baseName = fromCurrentEditor ? "\(viewModel.documentBaseName) Template" : "Custom Template"
         let code = fromCurrentEditor ? viewModel.sourceCode : TemplateStore.blankTemplateCode
-        let kind: DiagramKind = (fromCurrentEditor && viewModel.documentMode == .bpmn) ? .bpmn : .custom
+        let kind: DiagramKind = {
+            guard fromCurrentEditor else { return .custom }
+            switch viewModel.documentMode {
+            case .bpmn: return .bpmn
+            case .whiteboard: return .whiteboard
+            case .sqlDDL: return viewModel.sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
+            case .markdown: return .markdown
+            case .jsonData: return viewModel.jsonDataFlavor == .http ? .httpRequest : .jsonData
+            default: return .custom
+            }
+        }()
         let created = viewModel.templateStore.createCustomTemplate(name: baseName, kind: kind, code: code)
         viewModel.reloadTemplates()
         selectedTemplateID = created.id
@@ -308,6 +330,8 @@ private struct TemplateSidebarRow: View {
 private struct PlainTemplateCodeEditor: NSViewRepresentable {
     let text: String
     let templateID: String
+    let kind: DiagramKind
+    let isDark: Bool
     var onTextEdited: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -315,11 +339,14 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
+        let palette = EditorThemePalette.palette(isDark: isDark)
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = palette.background
 
         let tv = NSTextView()
         tv.isEditable = true
@@ -328,6 +355,9 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
         tv.importsGraphics = false
         tv.allowsUndo = true
         tv.drawsBackground = true
+        tv.backgroundColor = palette.background
+        tv.textColor = palette.foreground
+        tv.insertionPointColor = palette.caret
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
@@ -339,12 +369,18 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
         tv.isGrammarCheckingEnabled = false
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
         tv.delegate = context.coordinator
 
         scroll.documentView = tv
+        context.coordinator.scrollView = scroll
         context.coordinator.textView = tv
         context.coordinator.lastTemplateID = templateID
+        context.coordinator.lastKind = kind
+        context.coordinator.lastIsDark = isDark
         tv.string = text
+        context.coordinator.applyHighlighting()
         return scroll
     }
 
@@ -352,26 +388,46 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard let tv = context.coordinator.textView else { return }
 
+        let themeChanged = context.coordinator.lastIsDark != isDark
+        let kindChanged = context.coordinator.lastKind != kind
+        if themeChanged {
+            let palette = EditorThemePalette.palette(isDark: isDark)
+            nsView.backgroundColor = palette.background
+            tv.backgroundColor = palette.background
+            tv.textColor = palette.foreground
+            tv.insertionPointColor = palette.caret
+            context.coordinator.lastIsDark = isDark
+        }
+
         if context.coordinator.lastTemplateID != templateID {
             context.coordinator.lastTemplateID = templateID
+            context.coordinator.lastKind = kind
             context.coordinator.isApplyingExternalUpdate = true
             tv.string = text
             tv.undoManager?.removeAllActions()
             tv.setSelectedRange(NSRange(location: 0, length: 0))
             context.coordinator.isApplyingExternalUpdate = false
+            context.coordinator.applyHighlighting()
         } else if tv.string != text {
+            context.coordinator.lastKind = kind
             context.coordinator.isApplyingExternalUpdate = true
             tv.string = text
             context.coordinator.isApplyingExternalUpdate = false
-            tv.setNeedsDisplay(tv.bounds)
+            context.coordinator.applyHighlighting()
+        } else if themeChanged || kindChanged {
+            context.coordinator.lastKind = kind
+            context.coordinator.applyHighlighting()
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlainTemplateCodeEditor
+        weak var scrollView: NSScrollView?
         weak var textView: NSTextView?
         var lastTemplateID: String = ""
+        var lastKind: DiagramKind = .custom
+        var lastIsDark: Bool = true
         var isApplyingExternalUpdate = false
 
         init(parent: PlainTemplateCodeEditor) {
@@ -380,8 +436,71 @@ private struct PlainTemplateCodeEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternalUpdate, let tv = textView else { return }
+            applyHighlighting()
             tv.setNeedsDisplay(tv.bounds)
             parent.onTextEdited(tv.string)
+        }
+
+        func applyHighlighting() {
+            guard let tv = textView, let storage = tv.textStorage else { return }
+            let palette = EditorThemePalette.palette(isDark: parent.isDark)
+            let text = tv.string
+            let fullRange = NSRange(location: 0, length: (text as NSString).length)
+            guard fullRange.length > 0 else { return }
+
+            let savedSelection = tv.selectedRanges
+            storage.beginEditing()
+            storage.setAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                .foregroundColor: palette.foreground
+            ], range: fullRange)
+
+            if fullRange.length <= 200_000 {
+                let tokens: [HighlightToken]
+                switch parent.kind {
+                case .bpmn, .whiteboard:
+                    tokens = XMLSyntaxHighlighter.tokenize(text)
+                case .sqlDDL, .dbml:
+                    tokens = SQLDDLSyntaxHighlighter.tokenize(text)
+                case .markdown:
+                    tokens = MarkdownSyntaxHighlighter.tokenize(text)
+                case .jsonData:
+                    tokens = StructuredDataSyntaxHighlighter.tokenize(text, flavor: .json)
+                case .httpRequest:
+                    tokens = StructuredDataSyntaxHighlighter.tokenize(text, flavor: .http)
+                default:
+                    tokens = PlantUMLSyntaxHighlighter.tokenize(text)
+                }
+
+                for token in tokens where NSMaxRange(token.range) <= fullRange.length {
+                    storage.addAttributes(attributes(for: token.kind, palette: palette), range: token.range)
+                }
+            }
+            storage.endEditing()
+            tv.selectedRanges = savedSelection
+        }
+
+        private func attributes(for kind: PlantUMLTokenKind, palette: EditorThemePalette) -> [NSAttributedString.Key: Any] {
+            switch kind {
+            case .directive:
+                return [.foregroundColor: palette.directive, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)]
+            case .preprocessor:
+                return [.foregroundColor: palette.preprocessor, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)]
+            case .typeKeyword:
+                return [.foregroundColor: palette.typeKeyword, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)]
+            case .keyword:
+                return [.foregroundColor: palette.keyword, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)]
+            case .skinparam:
+                return [.foregroundColor: palette.skinparam, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)]
+            case .arrow:
+                return [.foregroundColor: palette.arrow, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold)]
+            case .string:
+                return [.foregroundColor: palette.string]
+            case .comment:
+                return [.foregroundColor: palette.comment]
+            case .colorHex:
+                return [.foregroundColor: palette.colorHex, .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)]
+            }
         }
     }
 }

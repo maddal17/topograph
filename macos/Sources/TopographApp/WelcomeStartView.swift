@@ -1,111 +1,6 @@
 import SwiftUI
 import TopographCore
 
-private enum WelcomeFileTypeCategory: String, CaseIterable, Identifiable {
-    case plantUML
-    case bpmn
-    case whiteboard
-    case sql
-    case dbml
-    case markdown
-    case json
-    case http
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .plantUML: return "PlantUML"
-        case .bpmn: return "BPMN 2.0"
-        case .whiteboard: return "Whiteboard"
-        case .sql: return "SQL"
-        case .dbml: return "DBML"
-        case .markdown: return "Markdown"
-        case .json: return "JSON / YAML"
-        case .http: return "HTTP"
-        }
-    }
-
-    var extensionLabel: String {
-        switch self {
-        case .plantUML: return ".puml"
-        case .bpmn: return ".bpmn"
-        case .whiteboard: return ".drawio"
-        case .sql: return ".sql"
-        case .dbml: return ".dbml"
-        case .markdown: return ".md"
-        case .json: return ".json • .yaml"
-        case .http: return ".http"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .plantUML: return "point.3.connected.trianglepath.dotted"
-        case .bpmn: return "rectangle.connected.to.line.below"
-        case .whiteboard: return "square.on.circle"
-        case .sql: return "cylinder.split.1x2"
-        case .dbml: return "tablecells.badge.ellipsis"
-        case .markdown: return "doc.richtext"
-        case .json: return "curlybraces"
-        case .http: return "network"
-        }
-    }
-
-    var blankLabel: String {
-        switch self {
-        case .plantUML: return "Blank PlantUML (.puml)"
-        case .bpmn: return "Blank BPMN 2.0 (.bpmn)"
-        case .whiteboard: return "Blank Whiteboard (.drawio)"
-        case .sql: return "Blank SQL DDL (.sql)"
-        case .dbml: return "Blank DBML (.dbml)"
-        case .markdown: return "Blank Markdown (.md)"
-        case .json: return "Blank JSON (.json)"
-        case .http: return "Blank HTTP Requests (.http)"
-        }
-    }
-
-    func iconColor(theme: StudioThemeColors) -> Color {
-        switch self {
-        case .plantUML: return theme.accent
-        case .bpmn: return theme.isDark ? theme.accentAmber : .teal
-        case .whiteboard: return theme.isDark ? .orange : .indigo
-        case .sql: return theme.isDark ? .cyan : .blue
-        case .dbml: return theme.isDark ? .cyan : .blue
-        case .markdown: return theme.isDark ? .indigo : .purple
-        case .json: return theme.isDark ? .teal : .cyan
-        case .http: return theme.isDark ? .mint : .green
-        }
-    }
-
-    func matches(_ kind: DiagramKind) -> Bool {
-        switch self {
-        case .plantUML: return kind.documentMode == .plantUML
-        case .bpmn: return kind == .bpmn
-        case .whiteboard: return kind == .whiteboard
-        case .sql: return kind == .sqlDDL
-        case .dbml: return kind == .dbml
-        case .markdown: return kind == .markdown
-        case .json: return kind == .jsonData
-        case .http: return kind == .httpRequest
-        }
-    }
-
-    @MainActor
-    func createBlank(using viewModel: StudioViewModel) {
-        switch self {
-        case .plantUML: viewModel.createBlankDiagram()
-        case .bpmn: viewModel.createBlankBPMNDiagram()
-        case .whiteboard: viewModel.createBlankWhiteboardDiagram()
-        case .sql: viewModel.createBlankSQLDDLDiagram()
-        case .dbml: viewModel.createBlankDBMLDiagram()
-        case .markdown: viewModel.createBlankMarkdownDocument()
-        case .json: viewModel.createBlankJSONDocument()
-        case .http: viewModel.createBlankHTTPDocument()
-        }
-    }
-}
-
 struct WelcomeStartView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
@@ -286,7 +181,7 @@ struct WelcomeStartView: View {
                 alignment: .leading,
                 spacing: 10
             ) {
-                ForEach(WelcomeFileTypeCategory.allCases) { category in
+                ForEach(AppFileTypeCategory.allCases) { category in
                     let categoryBuiltIns = builtInTemplates.filter { category.matches($0.kind) }
                     let categoryCustoms = customTemplates.filter { category.matches($0.kind) }
 
@@ -335,7 +230,7 @@ struct WelcomeStartView: View {
                 Divider()
             }
 
-            ForEach(WelcomeFileTypeCategory.allCases) { category in
+            ForEach(AppFileTypeCategory.allCases) { category in
                 let matches = builtInTemplates.filter { category.matches($0.kind) }
                 if matches.count > 1 {
                     Menu("\(category.title) (\(category.extensionLabel))") {
@@ -493,7 +388,7 @@ private struct WelcomeActionCard: View {
 }
 
 private struct WelcomeFileTypeCard: View {
-    let category: WelcomeFileTypeCategory
+    let category: AppFileTypeCategory
     let builtInTemplates: [DiagramTemplate]
     let customTemplates: [DiagramTemplate]
     let theme: StudioThemeColors
