@@ -828,6 +828,34 @@ struct StudioMainWindowView: View {
                 ) {
                     viewModel.toggleAppearanceTheme()
                 }
+
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 2)
+
+                ModernPaneIconToggle(
+                    title: "Keyboard Shortcuts",
+                    systemImage: "keyboard",
+                    isOn: viewModel.isShortcutsSheetPresented,
+                    shortcutHint: "⌘/",
+                    theme: theme
+                ) {
+                    viewModel.isShortcutsSheetPresented.toggle()
+                }
+                .popover(isPresented: $viewModel.isShortcutsSheetPresented, arrowEdge: .bottom) {
+                    ShortcutsPopoverView(viewModel: viewModel)
+                }
+
+                ModernPaneIconToggle(
+                    title: "Topograph Manual",
+                    systemImage: "book.closed",
+                    isOn: false,
+                    shortcutHint: "⇧⌘/",
+                    theme: theme
+                ) {
+                    viewModel.onRequestOpenManual?(nil)
+                }
             }
             .padding(2)
             .background(theme.controlBackground)

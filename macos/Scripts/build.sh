@@ -132,6 +132,12 @@ if [ -d "$REPO_ROOT/shared/json" ]; then
     echo "  Bundled shared JSON & structured data inspector resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/manual" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/manual"
+    cp -R "$REPO_ROOT/shared/manual" "$DIST_APP/Contents/Resources/manual"
+    echo "  Bundled shared Topograph Manual documentation."
+fi
+
 codesign --force --deep --sign - "$DIST_APP"
 codesign --verify --deep --strict "$DIST_APP"
 

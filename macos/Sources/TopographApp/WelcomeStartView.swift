@@ -9,6 +9,11 @@ struct WelcomeStartView: View {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
+    private var filteredRecentWorkspaces: [RecentWorkspaceEntry] {
+        let currentPath = viewModel.workspaceFolderURL?.standardizedFileURL.path
+        return Array(viewModel.recentWorkspaces.filter { $0.path != currentPath }.prefix(5))
+    }
+
     private var customTemplates: [DiagramTemplate] {
         viewModel.templates.filter { !$0.isBuiltIn }
     }
@@ -23,6 +28,10 @@ struct WelcomeStartView: View {
                 headerSection
 
                 actionsSection
+
+                if !filteredRecentWorkspaces.isEmpty {
+                    recentWorkspacesSection
+                }
 
                 fileTypesSection
             }
@@ -52,6 +61,56 @@ struct WelcomeStartView: View {
                     Text("Welcome to Topograph")
                         .font(.system(size: 24, weight: .semibold))
                         .foregroundStyle(theme.primaryText)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    Button {
+                        viewModel.onRequestOpenManual?(nil)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "book.closed")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("Manual")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(theme.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(theme.controlBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .help("Open Topograph Manual (⇧⌘/)")
+
+                    Button {
+                        viewModel.isShortcutsSheetPresented = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "keyboard")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("Shortcuts")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(theme.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(theme.controlBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .help("Keyboard Shortcuts (⌘/)")
                 }
             }
 
@@ -158,6 +217,41 @@ struct WelcomeStartView: View {
                     ) {
                         viewModel.openDocumentPanel()
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: - Recent Workspaces
+
+    @ViewBuilder
+    private var recentWorkspacesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center) {
+                sectionLabel("RECENT")
+                Spacer()
+                Button("Clear") {
+                    viewModel.clearRecentWorkspaces()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.tertiaryText)
+                .pointingHandCursor()
+            }
+
+            VStack(spacing: 4) {
+                ForEach(filteredRecentWorkspaces) { entry in
+                    WelcomeRecentWorkspaceRow(
+                        entry: entry,
+                        abbreviatedPath: abbreviatedPath(entry.path),
+                        theme: theme,
+                        onOpen: {
+                            viewModel.openFolder(at: URL(fileURLWithPath: entry.path, isDirectory: true), autoSelectFirstDiagramIfCleanUntitled: false)
+                        },
+                        onOpenNewWindow: {
+                            viewModel.onRequestOpenFolderInNewWindow?(URL(fileURLWithPath: entry.path, isDirectory: true))
+                        }
+                    )
                 }
             }
         }
@@ -384,6 +478,71 @@ private struct WelcomeActionCard: View {
             return theme.accent.opacity(0.45)
         }
         return theme.hairline
+    }
+}
+
+private struct WelcomeRecentWorkspaceRow: View {
+    let entry: RecentWorkspaceEntry
+    let abbreviatedPath: String
+    let theme: StudioThemeColors
+    let onOpen: () -> Void
+    let onOpenNewWindow: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onOpen) {
+                HStack(spacing: 9) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 18)
+
+                    Text(entry.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.primaryText)
+                        .lineLimit(1)
+
+                    Text(abbreviatedPath)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(theme.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+
+            if isHovering {
+                Button(action: onOpenNewWindow) {
+                    Image(systemName: "macwindow.badge.plus")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(theme.accent.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Open in New Window")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(isHovering ? theme.cardHeaderBackground : theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                .stroke(isHovering ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+        )
+        .onHover { hovering in
+            isHovering = hovering
+        }
     }
 }
 

@@ -6,40 +6,65 @@ import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
+final class StudioWindowSession {
+    let id = UUID()
+    let viewModel: StudioViewModel
+    let window: NSWindow
+    var cancellables: Set<AnyCancellable> = []
+
+    init(viewModel: StudioViewModel, window: NSWindow) {
+        self.viewModel = viewModel
+        self.window = window
+    }
+}
+
+@MainActor
 final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
-    private let viewModel = StudioViewModel()
-    private var mainWindow: NSWindow?
+    private let sharedRenderService = PlantUMLRenderService()
+    private var sessions: [StudioWindowSession] = []
+    private var fallbackViewModel: StudioViewModel?
+    private var manualWindowController: ManualWindowController?
     private var pendingOpenURLs: [URL] = []
-    private var cancellables: Set<AnyCancellable> = []
     private let templatesSubmenu = NSMenu(title: "New From Template")
+    private let recentWorkspacesSubmenu = NSMenu(title: "Open Recent Workspace")
+    private var isSelfTest = false
+
+    private var activeSession: StudioWindowSession? {
+        if let key = NSApp.keyWindow, let match = sessions.first(where: { $0.window === key }) {
+            return match
+        }
+        if let main = NSApp.mainWindow, let match = sessions.first(where: { $0.window === main }) {
+            return match
+        }
+        return sessions.first
+    }
+
+    private var viewModel: StudioViewModel {
+        if let session = activeSession {
+            return session.viewModel
+        }
+        if let fallback = fallbackViewModel {
+            return fallback
+        }
+        let vm = StudioViewModel(renderService: sharedRenderService, shouldRestoreWorkspaceOnLaunch: false)
+        fallbackViewModel = vm
+        return vm
+    }
+
+    private var mainWindow: NSWindow? {
+        activeSession?.window
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        isSelfTest = CommandLine.arguments.contains("--self-test-ui")
         NSApp.setActivationPolicy(.regular)
         installMainMenu()
 
-        let contentView = StudioMainWindowView(viewModel: viewModel)
-        let hostingController = NSHostingController(rootView: contentView)
-
-        let isSelfTest = CommandLine.arguments.contains("--self-test-ui")
-        let window = NSWindow(contentViewController: hostingController)
-        window.title = viewModel.windowTitle
-        window.subtitle = viewModel.windowSubtitle
-        window.setContentSize(NSSize(width: 1440, height: 880))
-        window.minSize = NSSize(width: 1140, height: 680)
-        if !isSelfTest {
-            if !window.setFrameUsingName("Topograph.MainWindowFrame") {
-                window.center()
-            }
-            window.setFrameAutosaveName("Topograph.MainWindowFrame")
-        } else {
-            window.center()
-        }
-        window.delegate = self
-        applyWindowTheme(viewModel.appearanceTheme, to: window)
-        window.makeKeyAndOrderFront(nil)
-        self.mainWindow = window
-
-        observeWindowMetadata()
+        openNewWindow(
+            initialFolderURL: nil,
+            restoreLastWorkspace: !isSelfTest,
+            useAutosaveFrame: !isSelfTest
+        )
 
         NSApp.activate(ignoringOtherApps: true)
 
@@ -54,16 +79,103 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             }
         }
 
-        if CommandLine.arguments.contains("--self-test-ui") {
+        if isSelfTest {
             Task { @MainActor in
                 await runUISelfTest()
             }
         }
     }
 
+    @discardableResult
+    func openNewWindow(
+        initialFolderURL: URL? = nil,
+        restoreLastWorkspace: Bool = false,
+        useAutosaveFrame: Bool = false
+    ) -> StudioWindowSession {
+        let vm = StudioViewModel(
+            renderService: sharedRenderService,
+            shouldRestoreWorkspaceOnLaunch: restoreLastWorkspace && initialFolderURL == nil
+        )
+        let contentView = StudioMainWindowView(viewModel: vm)
+        let hostingController = NSHostingController(rootView: contentView)
+
+        let window = NSWindow(contentViewController: hostingController)
+        window.title = vm.windowTitle
+        window.subtitle = vm.windowSubtitle
+        window.setContentSize(NSSize(width: 1440, height: 880))
+        window.minSize = NSSize(width: 1140, height: 680)
+        window.isReleasedWhenClosed = false
+
+        if useAutosaveFrame && sessions.isEmpty {
+            if !window.setFrameUsingName("Topograph.MainWindowFrame") {
+                window.center()
+            }
+            window.setFrameAutosaveName("Topograph.MainWindowFrame")
+        } else if let anchor = activeSession?.window {
+            var frame = anchor.frame
+            frame.origin.x += 28
+            frame.origin.y -= 28
+            window.setFrame(frame, display: true)
+        } else {
+            window.center()
+        }
+
+        window.delegate = self
+        applyWindowTheme(vm.appearanceTheme, to: window)
+
+        let session = StudioWindowSession(viewModel: vm, window: window)
+        sessions.append(session)
+        observeWindowMetadata(for: session)
+
+        vm.onRequestNewWindow = { [weak self] in
+            self?.openNewWindow(initialFolderURL: nil, restoreLastWorkspace: false, useAutosaveFrame: false)
+        }
+        vm.onRequestOpenFolderInNewWindow = { [weak self] folderURL in
+            self?.openFolderInNewWindow(folderURL)
+        }
+        vm.onRequestOpenManual = { [weak self] chapterID in
+            self?.openManualWindow(chapterID: chapterID)
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let folder = initialFolderURL {
+            vm.openFolder(at: folder, autoSelectFirstDiagramIfCleanUntitled: false)
+        }
+        return session
+    }
+
+    private func openFolderInNewWindow(_ folderURL: URL? = nil) {
+        if let folderURL {
+            openNewWindow(initialFolderURL: folderURL, restoreLastWorkspace: false, useAutosaveFrame: false)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "Open Workspace Folder in New Window"
+        panel.prompt = "Open Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = activeSession?.viewModel.workspaceFolderURL
+        if panel.runModal() == .OK, let url = panel.url {
+            openNewWindow(initialFolderURL: url, restoreLastWorkspace: false, useAutosaveFrame: false)
+        }
+    }
+
+    private func openManualWindow(chapterID: String? = nil) {
+        if manualWindowController == nil {
+            manualWindowController = ManualWindowController(
+                renderService: sharedRenderService,
+                appearanceTheme: viewModel.appearanceTheme
+            )
+        }
+        manualWindowController?.show(chapterID: chapterID, appearanceTheme: viewModel.appearanceTheme)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
-        if mainWindow == nil {
+        if sessions.isEmpty {
             pendingOpenURLs.append(url)
             return
         }
@@ -73,60 +185,99 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     private func handleExternalOpenURL(_ url: URL) {
         let isDir = ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true) || url.hasDirectoryPath
         if isDir {
-            viewModel.openFolder(at: url)
-        } else if viewModel.confirmDiscardIfDirty() {
-            viewModel.openFile(at: url)
+            if let active = activeSession,
+               let currentWS = active.viewModel.workspaceFolderURL,
+               WorkspaceScanner.canonicalPath(for: currentWS) != WorkspaceScanner.canonicalPath(for: url) {
+                openNewWindow(initialFolderURL: url, restoreLastWorkspace: false, useAutosaveFrame: false)
+            } else if let active = activeSession {
+                active.viewModel.openFolder(at: url)
+            } else {
+                openNewWindow(initialFolderURL: url, restoreLastWorkspace: false, useAutosaveFrame: false)
+            }
+        } else if let active = activeSession, active.viewModel.confirmDiscardIfDirty() {
+            active.viewModel.openFile(at: url)
+        } else if activeSession == nil {
+            let session = openNewWindow(initialFolderURL: nil, restoreLastWorkspace: false, useAutosaveFrame: false)
+            session.viewModel.openFile(at: url)
         }
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard viewModel.confirmDiscardIfDirty() else {
-            return .terminateCancel
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            openNewWindow(initialFolderURL: nil, restoreLastWorkspace: true, useAutosaveFrame: true)
+            return true
         }
-        viewModel.shutdown()
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for session in sessions {
+            if !session.viewModel.confirmDiscardIfDirty() {
+                return .terminateCancel
+            }
+        }
+        for session in sessions {
+            session.viewModel.shutdown(terminateRenderService: false)
+        }
+        manualWindowController?.close()
+        sharedRenderService.terminateSynchronously()
         return .terminateNow
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if viewModel.confirmDiscardIfDirty() {
+        guard let idx = sessions.firstIndex(where: { $0.window === sender }) else {
+            return true
+        }
+        let session = sessions[idx]
+        guard session.viewModel.confirmDiscardIfDirty() else {
+            return false
+        }
+        if isSelfTest {
+            session.viewModel.shutdown(terminateRenderService: false)
+            sharedRenderService.terminateSynchronously()
             NSApp.terminate(nil)
             return true
         }
-        return false
+        session.viewModel.shutdown(terminateRenderService: false)
+        sessions.remove(at: idx)
+        return true
     }
 
-    private func observeWindowMetadata() {
+    private func observeWindowMetadata(for session: StudioWindowSession) {
+        let vm = session.viewModel
+        let win = session.window
+
         Publishers.CombineLatest4(
-            viewModel.$currentFileURL,
-            viewModel.$isDirty,
-            viewModel.$workspaceFolderURL,
-            viewModel.$unsavedBuffers
+            vm.$currentFileURL,
+            vm.$isDirty,
+            vm.$workspaceFolderURL,
+            vm.$unsavedBuffers
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] url, _, workspaceURL, _ in
-            guard let self, let win = self.mainWindow else { return }
-            win.title = self.viewModel.windowTitle
-            win.subtitle = self.viewModel.windowSubtitle
+        .sink { [weak vm, weak win] url, _, workspaceURL, _ in
+            guard let vm, let win else { return }
+            win.title = vm.windowTitle
+            win.subtitle = vm.windowSubtitle
             win.representedURL = url ?? workspaceURL
-            win.isDocumentEdited = self.viewModel.hasAnyUnsavedChanges
+            win.isDocumentEdited = vm.hasAnyUnsavedChanges
         }
-        .store(in: &cancellables)
+        .store(in: &session.cancellables)
 
-        Publishers.CombineLatest(viewModel.$documentMode, viewModel.$hasActiveDocument)
+        Publishers.CombineLatest(vm.$documentMode, vm.$hasActiveDocument)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _ in
-                guard let self, let win = self.mainWindow else { return }
-                win.title = self.viewModel.windowTitle
+            .sink { [weak vm, weak win] _, _ in
+                guard let vm, let win else { return }
+                win.title = vm.windowTitle
             }
-            .store(in: &cancellables)
+            .store(in: &session.cancellables)
 
-        viewModel.$appearanceTheme
+        vm.$appearanceTheme
             .receive(on: RunLoop.main)
-            .sink { [weak self] theme in
-                guard let self, let win = self.mainWindow else { return }
+            .sink { [weak self, weak win] theme in
+                guard let self, let win else { return }
                 self.applyWindowTheme(theme, to: win)
             }
-            .store(in: &cancellables)
+            .store(in: &session.cancellables)
     }
 
     private func applyWindowTheme(_ theme: StudioAppearanceTheme, to window: NSWindow) {
@@ -146,6 +297,34 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     // MARK: - Menu Actions & Validation
 
     @objc private func menuOpenSettings(_ sender: Any?) { viewModel.isSettingsPresented = true }
+    @objc private func menuNewWindow(_ sender: Any?) {
+        openNewWindow(initialFolderURL: nil, restoreLastWorkspace: false, useAutosaveFrame: false)
+    }
+    @objc private func menuOpenFolderInNewWindow(_ sender: Any?) {
+        openFolderInNewWindow(nil)
+    }
+    @objc private func menuOpenRecentWorkspace(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if let active = activeSession {
+            active.viewModel.openFolder(at: url, autoSelectFirstDiagramIfCleanUntitled: false)
+        } else {
+            openNewWindow(initialFolderURL: url, restoreLastWorkspace: false, useAutosaveFrame: false)
+        }
+    }
+    @objc private func menuClearRecentWorkspaces(_ sender: Any?) {
+        RecentWorkspacesStore.clear(userDefaults: .standard)
+    }
+    @objc private func menuOpenManual(_ sender: Any?) {
+        openManualWindow(chapterID: nil)
+    }
+    @objc private func menuShowShortcuts(_ sender: Any?) {
+        if let active = activeSession {
+            active.viewModel.isShortcutsSheetPresented.toggle()
+        } else {
+            openManualWindow(chapterID: "shortcuts-troubleshooting")
+        }
+    }
     @objc private func menuNewDocument(_ sender: Any?) { viewModel.newDocument() }
     @objc private func menuNewBlankDiagram(_ sender: Any?) { viewModel.createBlankDiagram() }
     @objc private func menuNewBlankBPMNDiagram(_ sender: Any?) { viewModel.createBlankBPMNDiagram() }
@@ -386,6 +565,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         mainMenu.addItem(fileMenuItem)
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "New Diagram", action: #selector(menuNewDocument(_:)), keyEquivalent: "n")
+        let newWindowItem = fileMenu.addItem(withTitle: "New Window", action: #selector(menuNewWindow(_:)), keyEquivalent: "n")
+        newWindowItem.keyEquivalentModifierMask = [.command, .shift]
         let blankSubmenu = NSMenu(title: "New Blank File")
         blankSubmenu.addItem(withTitle: "PlantUML (.puml)", action: #selector(menuNewBlankDiagram(_:)), keyEquivalent: "")
         blankSubmenu.addItem(withTitle: "BPMN 2.0 (.bpmn)", action: #selector(menuNewBlankBPMNDiagram(_:)), keyEquivalent: "")
@@ -418,6 +599,12 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         fileMenu.addItem(withTitle: "Quick Open…", action: #selector(menuQuickOpen(_:)), keyEquivalent: "p")
         let openFolder = fileMenu.addItem(withTitle: "Open Folder…", action: #selector(menuOpenFolder(_:)), keyEquivalent: "o")
         openFolder.keyEquivalentModifierMask = [.command, .shift]
+        let openFolderNewWin = fileMenu.addItem(withTitle: "Open Folder in New Window…", action: #selector(menuOpenFolderInNewWindow(_:)), keyEquivalent: "o")
+        openFolderNewWin.keyEquivalentModifierMask = [.command, .shift, .option]
+        recentWorkspacesSubmenu.delegate = self
+        let recentItem = NSMenuItem(title: "Open Recent Workspace", action: nil, keyEquivalent: "")
+        recentItem.submenu = recentWorkspacesSubmenu
+        fileMenu.addItem(recentItem)
         fileMenu.addItem(withTitle: "New Folder…", action: #selector(menuNewFolder(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Close Folder", action: #selector(menuCloseFolder(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
@@ -542,10 +729,47 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         NSApp.windowsMenu = windowMenu
         windowMenuItem.submenu = windowMenu
 
+        // Help Menu
+        let helpMenuItem = NSMenuItem()
+        mainMenu.addItem(helpMenuItem)
+        let helpMenu = NSMenu(title: "Help")
+        let manualItem = helpMenu.addItem(withTitle: "Topograph Manual", action: #selector(menuOpenManual(_:)), keyEquivalent: "/")
+        manualItem.keyEquivalentModifierMask = [.command, .shift]
+        let shortcutsItem = helpMenu.addItem(withTitle: "Keyboard Shortcuts", action: #selector(menuShowShortcuts(_:)), keyEquivalent: "/")
+        shortcutsItem.keyEquivalentModifierMask = [.command]
+        helpMenuItem.submenu = helpMenu
+
         NSApp.mainMenu = mainMenu
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === recentWorkspacesSubmenu {
+            menu.removeAllItems()
+            let recents = RecentWorkspacesStore.load(userDefaults: .standard)
+            if recents.isEmpty {
+                let empty = NSMenuItem(title: "No Recent Workspaces", action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                menu.addItem(empty)
+            } else {
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                for entry in recents {
+                    let displayPath = entry.path.hasPrefix(home) ? ("~" + entry.path.dropFirst(home.count)) : entry.path
+                    let item = NSMenuItem(
+                        title: "\(entry.name) — \(displayPath)",
+                        action: #selector(menuOpenRecentWorkspace(_:)),
+                        keyEquivalent: ""
+                    )
+                    item.target = self
+                    item.representedObject = entry.path
+                    menu.addItem(item)
+                }
+                menu.addItem(.separator())
+                let clearItem = NSMenuItem(title: "Clear Recent Workspaces", action: #selector(menuClearRecentWorkspaces(_:)), keyEquivalent: "")
+                clearItem.target = self
+                menu.addItem(clearItem)
+            }
+            return
+        }
         guard menu === templatesSubmenu else { return }
         menu.removeAllItems()
 

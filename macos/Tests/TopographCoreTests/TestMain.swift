@@ -51,6 +51,7 @@ struct TestRunner {
             try testWorkspaceSearchEngine()
             try testMarkdownPlantUMLSupport()
             try await testPlantUMLSyncShutdown()
+            try testManualCatalogBundle()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1851,5 +1852,36 @@ struct TestRunner {
         try assertTrue(service.activeServerPID == nil, "activeServerPID must be cleared after terminateSynchronously")
         try assertTrue(Darwin.kill(pid, 0) != 0, "PicoWeb JVM PID \(pid) must be terminated after terminateSynchronously")
         print("  PASS testPlantUMLSyncShutdown")
+    }
+
+    static func testManualCatalogBundle() throws {
+        print("Running testManualCatalogBundle...")
+        let fm = FileManager.default
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
+        let candidates = [
+            cwd.appendingPathComponent("../shared/manual", isDirectory: true),
+            cwd.appendingPathComponent("shared/manual", isDirectory: true)
+        ]
+        guard let manualDir = candidates.first(where: { fm.fileExists(atPath: $0.appendingPathComponent("manifest.json").path) }) else {
+            throw TestFailure.assertion("shared/manual/manifest.json not found from \(cwd.path)")
+        }
+        struct Entry: Codable { let id: String; let title: String; let icon: String; let file: String; let summary: String }
+        let data = try Data(contentsOf: manualDir.appendingPathComponent("manifest.json"))
+        let entries = try JSONDecoder().decode([Entry].self, from: data)
+        try assertTrue(entries.count >= 8, "Expected at least 8 manual chapters")
+        var ids = Set<String>()
+        for entry in entries {
+            try assertTrue(!ids.contains(entry.id), "Duplicate manual chapter id: \(entry.id)")
+            ids.insert(entry.id)
+            let chapterURL = manualDir.appendingPathComponent(entry.file)
+            try assertTrue(fm.fileExists(atPath: chapterURL.path), "Missing manual chapter file: \(entry.file)")
+            let text = try String(contentsOf: chapterURL, encoding: .utf8)
+            try assertTrue(text.trimmingCharacters(in: .whitespacesAndNewlines).count > 100, "Manual chapter \(entry.file) looks empty")
+        }
+        // Verify PlantUML chapter includes an extractable embedded diagram
+        let pumlChapter = try String(contentsOf: manualDir.appendingPathComponent("02-plantuml.md"), encoding: .utf8)
+        let blocks = MarkdownPlantUMLSupport.extractBlocks(from: pumlChapter)
+        try assertTrue(!blocks.isEmpty, "02-plantuml.md should contain at least one embedded PlantUML block")
+        print("  PASS testManualCatalogBundle")
     }
 }

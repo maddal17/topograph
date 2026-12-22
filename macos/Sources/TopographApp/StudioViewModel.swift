@@ -110,6 +110,60 @@ public enum GitHistoryScope: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public struct RecentWorkspaceEntry: Identifiable, Codable, Sendable, Equatable {
+    public var id: String { path }
+    public let path: String
+    public let name: String
+    public let lastOpenedAt: Date
+
+    public init(path: String, name: String, lastOpenedAt: Date = Date()) {
+        self.path = path
+        self.name = name
+        self.lastOpenedAt = lastOpenedAt
+    }
+}
+
+public enum RecentWorkspacesStore {
+    public static let defaultsKey = "Topograph.recentWorkspaceFolders"
+    public static let maxEntries = 10
+    public static let didChangeNotification = Notification.Name("Topograph.recentWorkspacesDidChange")
+
+    public static func load(userDefaults: UserDefaults = .standard) -> [RecentWorkspaceEntry] {
+        guard let data = userDefaults.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([RecentWorkspaceEntry].self, from: data) else {
+            return []
+        }
+        let fm = FileManager.default
+        return decoded.filter { entry in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: entry.path, isDirectory: &isDir) && isDir.boolValue
+        }
+    }
+
+    public static func record(url: URL, userDefaults: UserDefaults = .standard) {
+        let standardized = url.standardizedFileURL
+        let entry = RecentWorkspaceEntry(
+            path: standardized.path,
+            name: standardized.lastPathComponent.isEmpty ? standardized.path : standardized.lastPathComponent,
+            lastOpenedAt: Date()
+        )
+        var list = load(userDefaults: userDefaults).filter { $0.path != entry.path }
+        list.insert(entry, at: 0)
+        if list.count > maxEntries {
+            list = Array(list.prefix(maxEntries))
+        }
+        if let data = try? JSONEncoder().encode(list) {
+            userDefaults.set(data, forKey: defaultsKey)
+        }
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
+    public static func clear(userDefaults: UserDefaults = .standard) {
+        userDefaults.removeObject(forKey: defaultsKey)
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+}
+
 public enum CanvasBackdrop: String, CaseIterable, Identifiable, Sendable {
     case light = "Light"
     case grid = "Grid"
@@ -259,6 +313,11 @@ public final class StudioViewModel: ObservableObject {
     @Published public private(set) var templates: [DiagramTemplate] = []
     @Published public var isTemplateManagerPresented: Bool = false
     @Published public var isSettingsPresented: Bool = false
+    @Published public var isShortcutsSheetPresented: Bool = false
+    @Published public var recentWorkspaces: [RecentWorkspaceEntry] = []
+    public var onRequestNewWindow: (() -> Void)?
+    public var onRequestOpenFolderInNewWindow: ((URL?) -> Void)?
+    public var onRequestOpenManual: ((String?) -> Void)?
     @Published public var templateManagerInitialSelectionID: String?
     @Published public var isQuickOpenPresented: Bool = false
     @Published public var focusedTreeEntryID: String?
@@ -318,7 +377,7 @@ public final class StudioViewModel: ObservableObject {
     var gitFileHistoryTask: Task<Void, Never>?
     var savedPaneVisibilityBeforeCompare: (text: Bool, diagram: Bool, inspector: Bool)?
 
-    public let renderService = PlantUMLRenderService()
+    public let renderService: PlantUMLRenderService
     public let templateStore: TemplateStore
 
     private struct WindowLayoutPreferences: Codable {
@@ -405,12 +464,15 @@ public final class StudioViewModel: ObservableObject {
     private var folderWatchSource: DispatchSourceFileSystemObject?
     private var folderWatchRefreshTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
+    private var recentWorkspacesObserver: NSObjectProtocol?
 
     public init(
         templateStore: TemplateStore? = nil,
         userDefaults: UserDefaults? = nil,
+        renderService: PlantUMLRenderService = PlantUMLRenderService(),
         shouldRestoreWorkspaceOnLaunch: Bool? = nil
     ) {
+        self.renderService = renderService
         let isSelfTest = CommandLine.arguments.contains("--self-test-ui")
         let resolvedStore: TemplateStore
         if let templateStore {
@@ -474,6 +536,20 @@ public final class StudioViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.workspaceFolderURL != nil else { return }
                 self.refreshWorkspaceTree(silent: true)
+            }
+        }
+
+        if self.shouldPersistPreferences {
+            self.recentWorkspaces = RecentWorkspacesStore.load(userDefaults: resolvedDefaults)
+            self.recentWorkspacesObserver = NotificationCenter.default.addObserver(
+                forName: RecentWorkspacesStore.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.recentWorkspaces = RecentWorkspacesStore.load(userDefaults: self.userDefaults)
+                }
             }
         }
 
@@ -1685,6 +1761,10 @@ public final class StudioViewModel: ObservableObject {
         sidebarSearchQuery = ""
 
         userDefaults.set(standardizedURL.path, forKey: Self.lastWorkspaceFolderDefaultsKey)
+        if shouldPersistPreferences {
+            RecentWorkspacesStore.record(url: standardizedURL, userDefaults: userDefaults)
+            recentWorkspaces = RecentWorkspacesStore.load(userDefaults: userDefaults)
+        }
 
         let savedExpandedArray = restoreSavedExpansion
             ? (userDefaults.object(forKey: Self.lastExpandedFoldersDefaultsKey) as? [String])
@@ -3926,28 +4006,12 @@ public final class StudioViewModel: ObservableObject {
         showTransientStatus("Preview reloaded")
     }
 
-    public func shutdown() {
-        persistWindowLayoutPreferences()
-        compareTask?.cancel()
-        gitRefreshTask?.cancel()
-        gitFileHistoryTask?.cancel()
-        renderTask?.cancel()
-        bpmnImportTask?.cancel()
-        whiteboardImportTask?.cancel()
-        sqlDDLImportTask?.cancel()
-        webPreviewTask?.cancel()
-        markdownDiagramTask?.cancel()
-        workspaceScanTask?.cancel()
-        workspaceSearchTask?.cancel()
-        stopWatchingFolder()
-        if let observer = appActiveObserver {
-            NotificationCenter.default.removeObserver(observer)
-            appActiveObserver = nil
-        }
-        renderService.terminateSynchronously()
+    public func clearRecentWorkspaces() {
+        RecentWorkspacesStore.clear(userDefaults: userDefaults)
+        recentWorkspaces = []
     }
 
-    public func shutdownAsync() async {
+    public func shutdown(terminateRenderService: Bool = true) {
         persistWindowLayoutPreferences()
         compareTask?.cancel()
         gitRefreshTask?.cancel()
@@ -3965,7 +4029,40 @@ public final class StudioViewModel: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
             appActiveObserver = nil
         }
-        await renderService.shutdown()
+        if let observer = recentWorkspacesObserver {
+            NotificationCenter.default.removeObserver(observer)
+            recentWorkspacesObserver = nil
+        }
+        if terminateRenderService {
+            renderService.terminateSynchronously()
+        }
+    }
+
+    public func shutdownAsync(terminateRenderService: Bool = true) async {
+        persistWindowLayoutPreferences()
+        compareTask?.cancel()
+        gitRefreshTask?.cancel()
+        gitFileHistoryTask?.cancel()
+        renderTask?.cancel()
+        bpmnImportTask?.cancel()
+        whiteboardImportTask?.cancel()
+        sqlDDLImportTask?.cancel()
+        webPreviewTask?.cancel()
+        markdownDiagramTask?.cancel()
+        workspaceScanTask?.cancel()
+        workspaceSearchTask?.cancel()
+        stopWatchingFolder()
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appActiveObserver = nil
+        }
+        if let observer = recentWorkspacesObserver {
+            NotificationCenter.default.removeObserver(observer)
+            recentWorkspacesObserver = nil
+        }
+        if terminateRenderService {
+            await renderService.shutdown()
+        }
     }
 
     public func persistWindowLayoutPreferences() {
