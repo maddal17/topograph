@@ -28,6 +28,10 @@
 | `⌘J` | Jump to Selection |
 | `⇧⌘F` | Search in Workspace |
 | `⌃Space` | Trigger Autocomplete |
+| `⌥⌘/` | Toggle Line Comment (format-aware) |
+| `⌘D` | Duplicate Line / Selection |
+| `⌥↑` / `⌥↓` | Move Line(s) Up / Down |
+| `Tab` / `⇧Tab` | Indent / Dedent Selection |
 | `⇧⌘B` / `⌘I` | Markdown Bold / Italic |
 | `⇧⌘K` / `⌘K` | Markdown Inline Code / Link |
 

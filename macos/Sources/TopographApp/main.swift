@@ -2465,6 +2465,65 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         viewModel.isDirty = false
 
+        // Test Markdown Formatting Toolbar, Outline Parser, Embedded PlantUML, Workspace Lint, Command Palette & Shortcuts
+        do {
+            let mdTestDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TopographSelfTestPhase4-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: mdTestDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: mdTestDir) }
+
+            let mdURL = mdTestDir.appendingPathComponent("guide.md")
+            try "# Guide\n\nIntro line\n".write(to: mdURL, atomically: true, encoding: .utf8)
+            viewModel.openFile(at: mdURL)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard viewModel.documentMode == .markdown else {
+                await failSelfTest("Expected .markdown mode for guide.md")
+            }
+
+            viewModel.applyMarkdownFormat(.bold)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard viewModel.sourceCode.contains("**") else {
+                await failSelfTest("Markdown bold toolbar trigger did not apply bold markers (source=\(viewModel.sourceCode.debugDescription))")
+            }
+
+            // Toggle bold a second time to verify clean unwrap!
+            viewModel.applyMarkdownFormat(.bold)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !viewModel.sourceCode.contains("**") else {
+                await failSelfTest("Second Markdown bold trigger did not unwrap bold markers (source=\(viewModel.sourceCode.debugDescription))")
+            }
+
+            viewModel.applyMarkdownFormat(.plantUMLBlock)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let extractedBlocks = MarkdownPlantUMLSupport.extractBlocks(from: viewModel.sourceCode)
+            guard !extractedBlocks.isEmpty else {
+                await failSelfTest("Markdown PlantUML block trigger did not produce an extractable diagram block")
+            }
+            let mdOutline = MarkdownOutlineParser.parse(viewModel.sourceCode)
+            guard mdOutline.headings.first?.title == "Guide" else {
+                await failSelfTest("MarkdownOutlineParser failed to parse '# Guide'")
+            }
+
+            // Exercise Workspace Lint on temp directory with a broken include
+            let badPUML = mdTestDir.appendingPathComponent("broken.puml")
+            try "@startuml\n!include nonexistent.puml\nA -> B\n@enduml\n".write(to: badPUML, atomically: true, encoding: .utf8)
+            let lintReport = WorkspaceLintEngine.lintWorkspace(rootURL: mdTestDir, files: [badPUML])
+            guard lintReport.errorCount == 1 else {
+                await failSelfTest("Expected WorkspaceLintEngine to detect 1 broken include error, got \(lintReport.errorCount)")
+            }
+
+            // Toggle Command Palette & Shortcuts sheet cleanly
+            viewModel.openCommandPalette()
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            viewModel.isCommandPalettePresented = false
+            viewModel.isShortcutsSheetPresented = true
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            viewModel.isShortcutsSheetPresented = false
+            viewModel.isDirty = false
+        } catch {
+            await failSelfTest("Phase 4 self-test threw: \(error.localizedDescription)")
+        }
+
         print("UI_SELF_TEST_PASSED")
         await viewModel.shutdownAsync()
         exit(0)

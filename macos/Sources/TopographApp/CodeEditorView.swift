@@ -53,6 +53,33 @@ struct CodeEditorView: NSViewRepresentable {
             }
         }
 
+        if let fmt = markdownFormatTrigger {
+            context.coordinator.lastMarkdownFormatNonce = fmt.nonce
+            let action = fmt.action
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.applyMarkdownFormat(action)
+            }
+        }
+
+        if let util = editorUtilityTrigger {
+            context.coordinator.lastEditorUtilityNonce = util.nonce
+            let action = util.action
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.applyEditorUtility(action)
+            }
+        }
+
+        if let ins = insertTextTrigger {
+            context.coordinator.lastInsertNonce = ins.nonce
+            let textToInsert = ins.text
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.insertTextAtCursor(textToInsert)
+            }
+        }
+
         return host
     }
 
@@ -130,17 +157,29 @@ struct CodeEditorView: NSViewRepresentable {
 
         if let ins = insertTextTrigger, ins.nonce != context.coordinator.lastInsertNonce {
             context.coordinator.lastInsertNonce = ins.nonce
-            context.coordinator.insertTextAtCursor(ins.text)
+            let textToInsert = ins.text
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.insertTextAtCursor(textToInsert)
+            }
         }
 
         if let fmt = markdownFormatTrigger, fmt.nonce != context.coordinator.lastMarkdownFormatNonce {
             context.coordinator.lastMarkdownFormatNonce = fmt.nonce
-            context.coordinator.applyMarkdownFormat(fmt.action)
+            let action = fmt.action
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.applyMarkdownFormat(action)
+            }
         }
 
         if let util = editorUtilityTrigger, util.nonce != context.coordinator.lastEditorUtilityNonce {
             context.coordinator.lastEditorUtilityNonce = util.nonce
-            context.coordinator.applyEditorUtility(util.action)
+            let action = util.action
+            let coordinator = context.coordinator
+            DispatchQueue.main.async {
+                coordinator.applyEditorUtility(action)
+            }
         }
     }
 

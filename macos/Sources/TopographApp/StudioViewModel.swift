@@ -1532,6 +1532,9 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func openFile(at url: URL, historyBehavior: NavigationHistoryBehavior = .clear, asPreview: Bool = false) {
+        markdownFormatTrigger = nil
+        editorUtilityTrigger = nil
+        insertTextTrigger = nil
         if historyBehavior == .clear {
             clearNavigationHistory()
         } else {
@@ -3581,6 +3584,11 @@ public final class StudioViewModel: ObservableObject {
             return
         }
         isTextVisible.toggle()
+        if !isTextVisible {
+            markdownFormatTrigger = nil
+            editorUtilityTrigger = nil
+            insertTextTrigger = nil
+        }
         saveSessionVisibility(for: documentMode)
         persistWindowLayoutPreferences()
     }
