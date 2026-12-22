@@ -34,13 +34,13 @@ extension StudioViewModel {
     }
 
     public func openCompareFilePanel() {
-        guard documentMode == .plantUML || documentMode == .bpmn else {
-            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+        guard documentMode.supportsCompareMode else {
+            showTransientStatus("Compare Mode is available for PlantUML, BPMN, SQL/DBML, OpenAPI, and JSON/YAML files")
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "Compare Against Diagram File (Base)"
-        panel.message = "Choose a \(documentMode == .bpmn ? "BPMN 2.0" : "PlantUML") diagram file to overlay with your active diagram"
+        panel.title = "Compare Against \(documentMode.displayName) File (Base)"
+        panel.message = "Choose a \(documentMode.displayName) file to compare with your active document"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -53,8 +53,8 @@ extension StudioViewModel {
     }
 
     public func startCompareWithFile(_ url: URL) {
-        guard documentMode == .plantUML || documentMode == .bpmn else {
-            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+        guard documentMode.supportsCompareMode else {
+            showTransientStatus("Compare Mode is available for PlantUML, BPMN, SQL/DBML, OpenAPI, and JSON/YAML files")
             return
         }
         let standardized = url.standardizedFileURL
@@ -75,10 +75,13 @@ extension StudioViewModel {
         }
 
         let detected = BPMNSupport.detectMode(for: standardized, content: baseContent)
-        guard detected == documentMode else {
+        let isCompatible = detected == documentMode
+            || (documentMode == .jsonData && detected == .swagger)
+            || (documentMode == .swagger && detected == .swagger)
+        guard isCompatible else {
             presentErrorAlert(
-                title: "Incompatible Diagram Format",
-                message: "Cannot compare \(standardized.lastPathComponent) (\(detected == .bpmn ? "BPMN 2.0" : "PlantUML")) with the active \(documentMode == .bpmn ? "BPMN 2.0" : "PlantUML") diagram."
+                title: "Incompatible Document Format",
+                message: "Cannot compare \(standardized.lastPathComponent) (\(detected.displayName)) with the active \(documentMode.displayName) document."
             )
             return
         }
@@ -100,8 +103,8 @@ extension StudioViewModel {
     }
 
     public func startCompareWithSavedOnDisk() {
-        guard documentMode == .plantUML || documentMode == .bpmn else {
-            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+        guard documentMode.supportsCompareMode else {
+            showTransientStatus("Compare Mode is available for PlantUML, BPMN, SQL/DBML, OpenAPI, and JSON/YAML files")
             return
         }
         let diskContent: String
@@ -142,8 +145,8 @@ extension StudioViewModel {
     }
 
     public func openCompareSnapshotSheet() {
-        guard documentMode == .plantUML || documentMode == .bpmn else {
-            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+        guard documentMode.supportsCompareMode else {
+            showTransientStatus("Compare Mode is available for PlantUML, BPMN, SQL/DBML, OpenAPI, and JSON/YAML files")
             return
         }
         isCompareSnapshotSheetPresented = true
@@ -151,13 +154,15 @@ extension StudioViewModel {
 
     public func startCompareWithPastedSnapshot(source: String, label: String = "Pasted Snapshot") {
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Pasted Snapshot" : label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detected = BPMNSupport.detectMode(for: nil, content: source)
-        guard detected == documentMode else {
-            presentErrorAlert(
-                title: "Incompatible Diagram Format",
-                message: "Pasted diagram looks like \(detected == .bpmn ? "BPMN 2.0" : "PlantUML"), which does not match the active \(documentMode == .bpmn ? "BPMN 2.0" : "PlantUML") diagram."
-            )
-            return
+        if !documentMode.isStructuredCompareMode {
+            let detected = BPMNSupport.detectMode(for: nil, content: source)
+            guard detected == documentMode else {
+                presentErrorAlert(
+                    title: "Incompatible Diagram Format",
+                    message: "Pasted diagram looks like \(detected.displayName), which does not match the active \(documentMode.displayName) diagram."
+                )
+                return
+            }
         }
         enterCompareMode(
             baseDescriptor: CompareSideDescriptor(kind: .pastedSnapshot, label: cleanLabel),
@@ -170,8 +175,8 @@ extension StudioViewModel {
     }
 
     public func captureSnapshotAndCompare() {
-        guard documentMode == .plantUML || documentMode == .bpmn else {
-            showTransientStatus("Compare overlay is available for PlantUML and BPMN diagrams")
+        guard documentMode.supportsCompareMode else {
+            showTransientStatus("Compare Mode is available for PlantUML, BPMN, SQL/DBML, OpenAPI, and JSON/YAML files")
             return
         }
         let fmt = DateFormatter()
@@ -185,7 +190,7 @@ extension StudioViewModel {
             baseFileURL: currentFileURL,
             targetFileURL: currentFileURL
         )
-        showTransientStatus("Captured current diagram as Base — edit to see live overlay diff")
+        showTransientStatus("Captured current \(documentMode.displayName) as Base — edit to see live diff")
     }
 
     public func swapCompareSides() {
@@ -215,6 +220,7 @@ extension StudioViewModel {
         isCompareBlinkingBase = false
         compareErrorMessage = nil
         compareReport = nil
+        compareGeneratedMigrationSQL = nil
         comparePayloadJSON = ""
         compareLayoutDriftPx = 0
         selectedDiffItemID = nil
@@ -327,7 +333,44 @@ extension StudioViewModel {
             }
             guard let self, !Task.isCancelled else { return }
 
+            if mode == .sqlDDL {
+                let result = await Task.detached(priority: .userInitiated) {
+                    SQLSchemaDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
+                }.value
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+                self.compareGeneratedMigrationSQL = result.migrationSQL
+                self.compareReport = result.report
+                self.compareCanToggleUnifiedPlantUML = false
+                self.isCompareComputing = false
+                return
+            }
+
+            if mode == .swagger {
+                let report = await Task.detached(priority: .userInitiated) {
+                    OpenAPIDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
+                }.value
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+                self.compareGeneratedMigrationSQL = nil
+                self.compareReport = report
+                self.compareCanToggleUnifiedPlantUML = false
+                self.isCompareComputing = false
+                return
+            }
+
+            if mode == .jsonData {
+                let report = await Task.detached(priority: .userInitiated) {
+                    StructuredDataDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
+                }.value
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+                self.compareGeneratedMigrationSQL = nil
+                self.compareReport = report
+                self.compareCanToggleUnifiedPlantUML = false
+                self.isCompareComputing = false
+                return
+            }
+
             if mode == .bpmn {
+                self.compareGeneratedMigrationSQL = nil
                 let baseSrc = rawBaseSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? Self.emptyCompareBPMNXML
                     : rawBaseSrc
@@ -368,6 +411,7 @@ extension StudioViewModel {
             }
 
             // PlantUML Hybrid Compare (supporting empty base or empty target for added/deleted files)
+            self.compareGeneratedMigrationSQL = nil
             let baseIsEmpty = rawBaseSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let targetIsEmpty = rawTargetSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let baseSrc = baseIsEmpty ? Self.emptyComparePlantUMLSource : rawBaseSrc
@@ -531,6 +575,25 @@ extension StudioViewModel {
         )
     }
 
+    public func openCompareMigrationSQL() {
+        guard let sql = compareGeneratedMigrationSQL,
+              !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showTransientStatus("No migration SQL generated for this compare session", isWarning: true)
+            return
+        }
+        exitCompareMode()
+        guard confirmDiscardUntitledIfDirty() else { return }
+        sqlDDLSyntax = .sql
+        sqlDDLDialect = .postgresql
+        openGeneratedContent(
+            sql,
+            stem: "migration",
+            preferredMode: .sqlDDL,
+            status: "Opened generated ALTER TABLE migration SQL"
+        )
+        isTextVisible = true
+    }
+
     private func compareAllowedTypes(for mode: DiagramDocumentMode) -> [UTType] {
         switch mode {
         case .bpmn:
@@ -542,7 +605,23 @@ extension StudioViewModel {
             var types = exts.compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
-        case .markdown, .swagger, .whiteboard, .sqlDDL, .jsonData:
+        case .sqlDDL:
+            var types = Array(SQLDDLSupport.extensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
+            return types
+        case .swagger:
+            var types: [UTType] = [.json, .plainText]
+            for ext in ["yaml", "yml"] {
+                if let t = UTType(filenameExtension: ext) {
+                    types.append(t)
+                }
+            }
+            return types
+        case .jsonData:
+            var types = Array(JSONDataSupport.allExtensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.json, .plainText])
+            return types
+        case .markdown, .whiteboard:
             return [.plainText]
         }
     }

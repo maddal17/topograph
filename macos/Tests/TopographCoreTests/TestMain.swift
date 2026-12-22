@@ -52,6 +52,8 @@ struct TestRunner {
             try testMarkdownPlantUMLSupport()
             try await testPlantUMLSyncShutdown()
             try testManualCatalogBundle()
+            try testSQLSchemaDiffAndReverseEngineering()
+            try testOpenAPIAndStructuredDataDiff()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1883,5 +1885,207 @@ struct TestRunner {
         let blocks = MarkdownPlantUMLSupport.extractBlocks(from: pumlChapter)
         try assertTrue(!blocks.isEmpty, "02-plantuml.md should contain at least one embedded PlantUML block")
         print("  PASS testManualCatalogBundle")
+    }
+
+    static func testSQLSchemaDiffAndReverseEngineering() throws {
+        print("Running testSQLSchemaDiffAndReverseEngineering...")
+        let baseSQL = """
+        CREATE TABLE users (
+          id uuid NOT NULL PRIMARY KEY,
+          email varchar(120) NOT NULL,
+          legacy_flag boolean DEFAULT false
+        );
+
+        CREATE TABLE legacy_logs (
+          id integer PRIMARY KEY
+        );
+        """
+        let targetSQL = """
+        CREATE TABLE users (
+          id uuid NOT NULL PRIMARY KEY,
+          email varchar(255) NOT NULL,
+          display_name text
+        );
+
+        CREATE TABLE orders (
+          id uuid NOT NULL PRIMARY KEY,
+          user_id uuid NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users (id)
+        );
+
+        CREATE INDEX idx_orders_user_id ON orders (user_id);
+        """
+        let result = SQLSchemaDiffEngine.diff(baseSource: baseSQL, targetSource: targetSQL)
+        try assertEqual(result.report.strategy, .sqlSchemaDiff, "Should report sqlSchemaDiff strategy")
+        try assertTrue(result.report.items.contains(where: { $0.kind == .added && $0.label == "orders" }), "Should detect added table orders")
+        try assertTrue(result.report.items.contains(where: { $0.kind == .removed && $0.label == "legacy_logs" }), "Should detect dropped table legacy_logs")
+        try assertTrue(result.report.items.contains(where: { $0.kind == .added && $0.label == "users.display_name" }), "Should detect added column")
+        try assertTrue(result.report.items.contains(where: { $0.kind == .removed && $0.label == "users.legacy_flag" }), "Should detect dropped column")
+        try assertTrue(result.report.items.contains(where: { $0.kind == .modified && $0.label == "users.email" }), "Should detect modified column type")
+        try assertTrue(result.migrationSQL.contains("CREATE TABLE orders"), "Migration SQL should create orders")
+        try assertTrue(result.migrationSQL.contains("ALTER TABLE users ADD COLUMN"), "Migration SQL should add display_name")
+        try assertTrue(result.migrationSQL.contains("ALTER TABLE users ALTER COLUMN") && result.migrationSQL.contains("TYPE varchar(255)"), "Migration SQL should alter email type")
+        try assertTrue(result.migrationSQL.contains("DROP TABLE IF EXISTS legacy_logs"), "Migration SQL should drop legacy_logs")
+        try assertTrue(result.migrationSQL.contains("REVIEW (destructive)"), "Destructive operations must include review comment")
+        try assertTrue(result.migrationSQL.contains("CREATE INDEX IF NOT EXISTS"), "Migration SQL should create index")
+
+        // DBML parsing smoke test
+        let dbmlBase = """
+        Table accounts {
+          id int [pk]
+          name varchar(50)
+        }
+        """
+        let dbmlTarget = """
+        Table accounts {
+          id int [pk]
+          name varchar(120)
+          status varchar(20)
+        }
+        """
+        let dbmlDiff = SQLSchemaDiffEngine.diff(baseSource: dbmlBase, targetSource: dbmlTarget)
+        try assertTrue(dbmlDiff.report.items.contains(where: { $0.kind == .added && $0.label == "accounts.status" }), "DBML diff should detect added column")
+        try assertTrue(dbmlDiff.report.items.contains(where: { $0.kind == .modified && $0.label == "accounts.name" }), "DBML diff should detect modified column")
+
+        // Live PG catalog reverse-engineering round-trip
+        let catalog = PGDatabaseCatalog(
+            database: "sandbox",
+            schemas: [
+                PGSchemaNode(
+                    id: "public",
+                    name: "public",
+                    tables: [
+                        PGTableNode(
+                            id: "public.customers",
+                            schema: "public",
+                            name: "customers",
+                            tableType: "BASE TABLE",
+                            columns: [
+                                PGColumnNode(id: "c1", name: "id", dataType: "uuid", isNullable: false, isPrimaryKey: true),
+                                PGColumnNode(id: "c2", name: "name", dataType: "text", isNullable: false, isPrimaryKey: false)
+                            ]
+                        ),
+                        PGTableNode(
+                            id: "public.invoices",
+                            schema: "public",
+                            name: "invoices",
+                            tableType: "BASE TABLE",
+                            columns: [
+                                PGColumnNode(id: "i1", name: "id", dataType: "uuid", isNullable: false, isPrimaryKey: true),
+                                PGColumnNode(id: "i2", name: "customer_id", dataType: "uuid", isNullable: false, isPrimaryKey: false, foreignKeyTarget: "public.customers(id)")
+                            ]
+                        )
+                    ]
+                )
+            ]
+        )
+        let ddl = SQLSchemaDiffEngine.generateDDL(from: catalog)
+        try assertTrue(ddl.contains("CREATE TABLE customers"), "Generated DDL must include customers table")
+        try assertTrue(ddl.contains("REFERENCES public.customers (id)"), "Generated DDL must include FK constraint")
+        let parsed = SQLSchemaParser.parse(ddl)
+        try assertEqual(parsed.tables.count, 2, "Generated DDL should round-trip cleanly into 2 tables")
+        print("  PASS testSQLSchemaDiffAndReverseEngineering")
+    }
+
+    static func testOpenAPIAndStructuredDataDiff() throws {
+        print("Running testOpenAPIAndStructuredDataDiff...")
+        // OpenAPI JSON diff
+        let apiBaseJSON = """
+        {
+          "openapi": "3.0.3",
+          "paths": {
+            "/users": {
+              "get": {
+                "parameters": [{ "name": "limit", "in": "query", "required": false, "schema": { "type": "integer" } }],
+                "responses": { "200": { "description": "OK" } }
+              },
+              "delete": {
+                "responses": { "204": { "description": "Deleted" } }
+              }
+            }
+          }
+        }
+        """
+        let apiTargetJSON = """
+        {
+          "openapi": "3.0.3",
+          "paths": {
+            "/users": {
+              "get": {
+                "parameters": [
+                  { "name": "limit", "in": "query", "required": true, "schema": { "type": "integer" } },
+                  { "name": "tenantId", "in": "header", "required": true, "schema": { "type": "string" } }
+                ],
+                "responses": { "200": { "description": "OK" } }
+              },
+              "post": {
+                "responses": { "201": { "description": "Created" } }
+              }
+            }
+          }
+        }
+        """
+        let apiReport = OpenAPIDiffEngine.diff(baseSource: apiBaseJSON, targetSource: apiTargetJSON)
+        try assertEqual(apiReport.strategy, .openApiDiff, "Should report openApiDiff strategy")
+        try assertTrue(apiReport.items.contains(where: { $0.elementType.hasPrefix("BREAKING") && $0.label == "DELETE /users" }), "Removed endpoint must be BREAKING")
+        try assertTrue(apiReport.items.contains(where: { $0.elementType.hasPrefix("BREAKING") && $0.label.contains("tenantId") }), "New required param must be BREAKING")
+        try assertTrue(apiReport.items.contains(where: { $0.elementType.hasPrefix("NON-BREAKING") && $0.label == "POST /users" }), "Added endpoint must be NON-BREAKING")
+        try assertTrue(apiReport.items.first?.elementType.hasPrefix("BREAKING") == true, "Breaking changes should be sorted first")
+
+        // OpenAPI YAML diff
+        let apiBaseYAML = """
+        openapi: 3.0.3
+        paths:
+          /orders:
+            get:
+              responses:
+                '200':
+                  description: OK
+        """
+        let apiTargetYAML = """
+        openapi: 3.0.3
+        paths:
+          /orders:
+            post:
+              responses:
+                '201':
+                  description: Created
+        """
+        let yamlAPIReport = OpenAPIDiffEngine.diff(baseSource: apiBaseYAML, targetSource: apiTargetYAML)
+        try assertTrue(yamlAPIReport.items.contains(where: { $0.elementType.hasPrefix("BREAKING") && $0.label == "GET /orders" }), "YAML OpenAPI diff should flag removed GET /orders as BREAKING")
+        try assertTrue(yamlAPIReport.items.contains(where: { $0.elementType.hasPrefix("NON-BREAKING") && $0.label == "POST /orders" }), "YAML OpenAPI diff should flag added POST /orders as NON-BREAKING")
+
+        // JSON structural diff
+        let jBase = """
+        { "service": "payments", "retries": 3, "tags": ["v1", "core"] }
+        """
+        let jTarget = """
+        { "service": "payments", "retries": 5, "timeoutMs": 2000, "tags": ["v2", "core"] }
+        """
+        let jReport = StructuredDataDiffEngine.diff(baseSource: jBase, targetSource: jTarget)
+        try assertTrue(jReport.items.contains(where: { $0.kind == .modified && $0.label == "$.retries" }), "JSON diff should detect modified $.retries")
+        try assertTrue(jReport.items.contains(where: { $0.kind == .added && $0.label == "$.timeoutMs" }), "JSON diff should detect added $.timeoutMs")
+        try assertTrue(jReport.items.contains(where: { $0.kind == .modified && $0.label == "$.tags[0]" }), "JSON diff should detect array element change")
+
+        // YAML structural diff
+        let yBase = """
+        host: localhost
+        port: 5432
+        features:
+          audit: false
+        """
+        let yTarget = """
+        host: localhost
+        port: 6432
+        features:
+          audit: true
+          cache: true
+        """
+        let yReport = StructuredDataDiffEngine.diff(baseSource: yBase, targetSource: yTarget)
+        try assertTrue(yReport.warnings.isEmpty, "YAML should parse structurally without text fallback warning")
+        try assertTrue(yReport.items.contains(where: { $0.kind == .modified && $0.label == "$.port" }), "YAML diff should detect $.port change")
+        try assertTrue(yReport.items.contains(where: { $0.kind == .modified && $0.label == "$.features.audit" }), "YAML diff should detect $.features.audit change")
+        try assertTrue(yReport.items.contains(where: { $0.kind == .added && $0.label == "$.features.cache" }), "YAML diff should detect $.features.cache addition")
+        print("  PASS testOpenAPIAndStructuredDataDiff")
     }
 }

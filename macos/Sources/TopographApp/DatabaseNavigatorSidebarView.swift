@@ -134,6 +134,9 @@ struct DatabaseNavigatorSidebarView: View {
                                 Button("Open DDL in ER Diagram") {
                                     viewModel.importEFMigrationProfile(profile)
                                 }
+                                Button("Diff vs. Live PG DB (\(profile.database))") {
+                                    viewModel.diffEFProfileAgainstPGDatabase(profile)
+                                }
                             }
                         }
                     }
@@ -274,6 +277,14 @@ struct DatabaseNavigatorSidebarView: View {
                     viewModel.selectPGDatabase(db)
                     viewModel.createBlankSQLConsole()
                 }
+                Divider()
+                Button("Visualize as ER Diagram") {
+                    viewModel.visualizePGSchemaAsER(database: db)
+                }
+                Button("Diff Active SQL vs. Live DB") {
+                    viewModel.diffActiveSQLAgainstPGDatabase(database: db)
+                }
+                Divider()
                 Button("Refresh Schema") {
                     expandedDatabases.insert(db)
                     viewModel.refreshPGCatalog(for: db, force: true)
@@ -354,6 +365,14 @@ struct DatabaseNavigatorSidebarView: View {
                     expandedSchemas.remove(schema.id)
                 } else {
                     expandedSchemas.insert(schema.id)
+                }
+            }
+            .contextMenu {
+                Button("Visualize Schema as ER Diagram") {
+                    viewModel.visualizePGSchemaAsER(database: database, schema: schema.name)
+                }
+                Button("Diff Active SQL vs. Schema") {
+                    viewModel.diffActiveSQLAgainstPGDatabase(database: database, schema: schema.name)
                 }
             }
 

@@ -586,6 +586,131 @@ extension StudioViewModel {
         isPGResultsDrawerVisible = false
     }
 
+    // MARK: - Reverse-Engineer ER & Live Schema Diff (Local Docker PG)
+
+    public func visualizePGSchemaAsER(database: String, schema: String? = nil) {
+        let db = database.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !db.isEmpty else { return }
+        pgSelectedDatabase = db
+
+        let openCatalog: (PGDatabaseCatalog) -> Void = { [weak self] catalog in
+            guard let self else { return }
+            let ddl = SQLSchemaDiffEngine.generateDDL(from: catalog, schemaFilter: schema)
+            let stem = schema.map { "\(db)-\($0)-er" } ?? "\(db)-er"
+            self.sqlDDLSyntax = .sql
+            self.sqlDDLDialect = .postgresql
+            self.openGeneratedContent(
+                ddl,
+                stem: stem,
+                preferredMode: .sqlDDL,
+                status: schema.map { "Reverse-engineered \(db).\($0) into ER Diagram" } ?? "Reverse-engineered \(db) (\(catalog.tableCount) tables) into ER Diagram"
+            )
+            self.sqlWorkbenchMode = .erDiagram
+            self.isDiagramVisible = true
+            self.isTextVisible = true
+        }
+
+        if let cached = pgCatalogsByDatabase[db] {
+            openCatalog(cached)
+            return
+        }
+
+        let cfg = pgDockerConfig
+        isLoadingPGCatalog = true
+        showTransientStatus("Introspecting '\(db)' for ER diagram…")
+        Task { [weak self] in
+            let res = await PGDockerRunner.introspectDatabase(db, config: cfg)
+            guard let self else { return }
+            self.isLoadingPGCatalog = false
+            switch res {
+            case .success(let catalog):
+                self.pgCatalogsByDatabase[db] = catalog
+                openCatalog(catalog)
+            case .failure(let err):
+                self.showTransientStatus("ER reverse-engineer failed (\(db)): \(err.localizedDescription)", isWarning: true)
+            }
+        }
+    }
+
+    public func diffActiveSQLAgainstPGDatabase(database: String? = nil, schema: String? = nil) {
+        guard documentMode == .sqlDDL else {
+            showTransientStatus("Open a SQL or DBML file to diff against a live PostgreSQL database", isWarning: true)
+            return
+        }
+        let db = (database?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? pgSelectedDatabase
+        guard !db.isEmpty else {
+            showTransientStatus("Select a PostgreSQL database first", isWarning: true)
+            return
+        }
+        pgSelectedDatabase = db
+        let cfg = pgDockerConfig
+        let targetSrc = sourceCode
+        let targetURL = currentFileURL
+        let targetDesc = activeSideDescriptor()
+        let baseLabel = schema.map { "PG: \(db).\($0)" } ?? "PG: \(db)"
+
+        isLoadingPGCatalog = true
+        showTransientStatus("Introspecting live \(baseLabel) for schema diff…")
+        Task { [weak self] in
+            let res = await PGDockerRunner.introspectDatabase(db, config: cfg)
+            guard let self else { return }
+            self.isLoadingPGCatalog = false
+            switch res {
+            case .success(let catalog):
+                self.pgCatalogsByDatabase[db] = catalog
+                let baseDDL = SQLSchemaDiffEngine.generateDDL(from: catalog, schemaFilter: schema)
+                self.enterCompareMode(
+                    baseDescriptor: CompareSideDescriptor(kind: .capturedSnapshot, label: baseLabel),
+                    targetDescriptor: targetDesc,
+                    baseSource: baseDDL,
+                    targetSource: targetSrc,
+                    baseFileURL: nil,
+                    targetFileURL: targetURL,
+                    documentMode: .sqlDDL
+                )
+            case .failure(let err):
+                self.showTransientStatus("Schema diff failed (\(db)): \(err.localizedDescription)", isWarning: true)
+            }
+        }
+    }
+
+    public func diffEFProfileAgainstPGDatabase(_ profile: PGLocalMigrationProfile) {
+        let cfg = pgDockerConfig
+        pgSelectedDatabase = profile.database
+        let targetDDL: String
+        do {
+            let extracted = try EFMigrationExtractor.extract(from: profile.expandedSourceURL, idempotent: true)
+            targetDDL = extracted.sql
+        } catch {
+            presentErrorAlert(title: "Migration Extraction Failed", message: error.localizedDescription)
+            return
+        }
+
+        isLoadingPGCatalog = true
+        showTransientStatus("Diffing \(profile.name) vs. live PG '\(profile.database)'…")
+        Task { [weak self] in
+            let res = await PGDockerRunner.introspectDatabase(profile.database, config: cfg)
+            guard let self else { return }
+            self.isLoadingPGCatalog = false
+            switch res {
+            case .success(let catalog):
+                self.pgCatalogsByDatabase[profile.database] = catalog
+                let baseDDL = SQLSchemaDiffEngine.generateDDL(from: catalog)
+                self.enterCompareMode(
+                    baseDescriptor: CompareSideDescriptor(kind: .capturedSnapshot, label: "PG: \(profile.database)"),
+                    targetDescriptor: CompareSideDescriptor(kind: .capturedSnapshot, label: "EF: \(profile.name)"),
+                    baseSource: baseDDL,
+                    targetSource: targetDDL,
+                    baseFileURL: nil,
+                    targetFileURL: profile.expandedSourceURL,
+                    documentMode: .sqlDDL
+                )
+            case .failure(let err):
+                self.showTransientStatus("Live PG diff failed (\(profile.database)): \(err.localizedDescription)", isWarning: true)
+            }
+        }
+    }
+
     public func openGeneratedContent(_ code: String, stem: String, preferredMode: DiagramDocumentMode, status: String) {
         suggestedUntitledStem = stem
         if let err = { () -> DiagramSyntaxError? in

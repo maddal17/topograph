@@ -337,6 +337,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var compareBaseFileURL: URL?
     @Published public var compareTargetFileURL: URL?
     @Published public var compareReport: DiagramDiffReport?
+    @Published public var compareGeneratedMigrationSQL: String? = nil
     @Published public var comparePayloadJSON: String = ""
     @Published public var comparePayloadRevision: UInt64 = 0
     @Published public var compareSessionNonce: UUID = UUID()

@@ -395,9 +395,13 @@ struct FolderSidebarView: View {
                             let dirHasGit = entry.node.isDirectory
                                 && !entry.isExpanded
                                 && viewModel.directoryHasGitChanges(entry.node)
+                            let nodeDetectedMode = entry.node.isDirectory
+                                ? nil
+                                : BPMNSupport.detectMode(for: entry.node.url, content: "")
+                            let nodeSupportsCompare = nodeDetectedMode?.supportsCompareMode == true
                             let canCompareHead = viewModel.isGitRepository
                                 && !entry.node.isDirectory
-                                && entry.node.isDiagramFile
+                                && (entry.node.isDiagramFile || nodeSupportsCompare)
                                 && viewModel.gitSnapshot.repoRootURL.flatMap {
                                     GitService.relativePath(for: entry.node.url, repoRootURL: $0)
                                 } != nil
@@ -420,9 +424,11 @@ struct FolderSidebarView: View {
                                 showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
                                 isCompareBase: viewModel.isCompareModeActive && viewModel.compareBaseDescriptor?.canonicalPath == entry.id,
                                 canCompareWithActive: !entry.node.isDirectory
-                                    && (entry.node.isPlantUMLFile || entry.node.isBPMNFile)
+                                    && viewModel.documentMode.supportsCompareMode
                                     && entry.id != viewModel.activeCanonicalFilePath
-                                    && (entry.node.isBPMNFile ? viewModel.documentMode == .bpmn : viewModel.documentMode == .plantUML),
+                                    && (nodeDetectedMode == viewModel.documentMode
+                                        || (viewModel.documentMode == .swagger && nodeDetectedMode == .jsonData)
+                                        || (viewModel.documentMode == .jsonData && nodeDetectedMode == .swagger)),
                                 canCompareWithGitHead: canCompareHead,
                                 onSelect: {
                                     isTreeFocused = true

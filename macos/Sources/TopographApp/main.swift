@@ -495,13 +495,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             menuItem.state = (viewModel.isSidebarVisible && viewModel.sidebarTab == .database) ? .on : .off
             return true
         case #selector(menuCompareSavedOnDisk(_:)):
-            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn) && viewModel.canCompareSavedOnDisk
+            return viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode && viewModel.canCompareSavedOnDisk
         case #selector(menuCompareWithGitHead(_:)):
-            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn) && viewModel.canCompareActiveWithGitHead
+            return viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode && viewModel.canCompareActiveWithGitHead
         case #selector(menuCompareWithFile(_:)),
              #selector(menuComparePastedCode(_:)),
              #selector(menuCaptureCompareSnapshot(_:)):
-            return viewModel.hasActiveDocument && (viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn)
+            return viewModel.hasActiveDocument && viewModel.documentMode.supportsCompareMode
         case #selector(menuCopyJPEG(_:)),
              #selector(menuExportJPEG(_:)),
              #selector(menuExportPNG(_:)),

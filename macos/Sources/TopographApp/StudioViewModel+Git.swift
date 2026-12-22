@@ -14,7 +14,7 @@ extension StudioViewModel {
 
     public var canCompareActiveWithGitHead: Bool {
         hasActiveDocument
-            && (documentMode == .plantUML || documentMode == .bpmn)
+            && documentMode.supportsCompareMode
             && isGitRepository
             && currentFileURL != nil
             && gitRelativePathForActiveFile != nil
@@ -306,24 +306,24 @@ extension StudioViewModel {
 
     public func compareWorkingChangeWithGitHead(_ change: GitChangedFile) {
         guard gitSnapshot.isGitRepo, let repoRoot = gitSnapshot.repoRootURL else { return }
-        if !change.isDiagramFile {
-            if FileManager.default.fileExists(atPath: change.fullURL.path) {
-                openFile(at: change.fullURL)
-                showTransientStatus("Opened \(change.fileName) (visual diff overlay supports PlantUML & BPMN)")
-            } else {
-                showTransientStatus("\(change.fileName) was deleted in the working tree", isWarning: true)
-            }
-            return
-        }
 
         if change.effectiveStatus == .deleted || !FileManager.default.fileExists(atPath: change.fullURL.path) {
             let relLookup = change.originalRelativePath ?? change.relativePath
+            let urlMode = BPMNSupport.detectMode(for: change.fullURL, content: "")
+            guard change.isDiagramFile || urlMode.supportsCompareMode else {
+                showTransientStatus("\(change.fileName) was deleted in the working tree", isWarning: true)
+                return
+            }
             Task { [weak self] in
                 let headContent = await Task.detached(priority: .userInitiated) {
                     GitService.fileContentAtRevision(revision: "HEAD", relativePath: relLookup, repoRootURL: repoRoot)
                 }.value
                 guard let self else { return }
-                let mode: DiagramDocumentMode = change.isBPMNFile ? .bpmn : .plantUML
+                let mode = change.isBPMNFile ? DiagramDocumentMode.bpmn : (change.isPlantUMLFile ? .plantUML : BPMNSupport.detectMode(for: change.fullURL, content: headContent ?? ""))
+                guard mode.supportsCompareMode else {
+                    self.showTransientStatus("\(change.fileName) was deleted in the working tree", isWarning: true)
+                    return
+                }
                 self.enterCompareMode(
                     baseDescriptor: CompareSideDescriptor(kind: .gitRevision, label: "\(change.fileName) (HEAD)"),
                     targetDescriptor: CompareSideDescriptor(kind: .gitRevision, label: "\(change.fileName) (Deleted)"),
@@ -337,7 +337,15 @@ extension StudioViewModel {
             return
         }
 
-        // Existing / modified / added / untracked diagram file
+        // Existing / modified / added / untracked file
+        let diskSample = (try? String(contentsOf: change.fullURL, encoding: .utf8)) ?? ""
+        let detectedMode = BPMNSupport.detectMode(for: change.fullURL, content: diskSample)
+        guard detectedMode.supportsCompareMode else {
+            openFile(at: change.fullURL)
+            showTransientStatus("Opened \(change.fileName) (Compare Mode supports PlantUML, BPMN, SQL/DBML, OpenAPI & JSON/YAML)")
+            return
+        }
+
         if change.canonicalPath != activeCanonicalFilePath {
             openFile(at: change.fullURL)
         }

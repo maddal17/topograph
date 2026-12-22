@@ -12,6 +12,26 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     public var isDiagramFormat: Bool {
         self == .plantUML || self == .bpmn || self == .whiteboard || self == .sqlDDL
     }
+
+    public var supportsCompareMode: Bool {
+        self == .plantUML || self == .bpmn || self == .sqlDDL || self == .swagger || self == .jsonData
+    }
+
+    public var isStructuredCompareMode: Bool {
+        self == .sqlDDL || self == .swagger || self == .jsonData
+    }
+
+    public var displayName: String {
+        switch self {
+        case .plantUML: return "PlantUML"
+        case .bpmn: return "BPMN 2.0"
+        case .whiteboard: return "Whiteboard"
+        case .sqlDDL: return "SQL / DBML"
+        case .markdown: return "Markdown"
+        case .swagger: return "OpenAPI / Swagger"
+        case .jsonData: return "JSON / Data"
+        }
+    }
 }
 
 public enum LayoutDirection: String, CaseIterable, Sendable, Equatable, Identifiable {

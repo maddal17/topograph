@@ -1384,43 +1384,52 @@ struct StudioMainWindowView: View {
                 VStack(spacing: 0) {
                     compareControlStrip
                     Rectangle().fill(theme.hairline).frame(height: 1)
-                    ComparePreviewWebView(
-                        payloadJSON: viewModel.comparePayloadJSON,
-                        payloadRevision: viewModel.comparePayloadRevision,
-                        sessionNonce: viewModel.compareSessionNonce,
-                        lens: viewModel.compareLens,
-                        onionOpacity: viewModel.compareOnionOpacity,
-                        contextOpacity: viewModel.compareContextOpacity,
-                        autoAlign: viewModel.compareAutoAlign,
-                        showAdded: viewModel.compareShowAdded,
-                        showRemoved: viewModel.compareShowRemoved,
-                        showModified: viewModel.compareShowModified,
-                        showMoved: viewModel.compareShowMoved,
-                        selectedItemID: viewModel.selectedDiffItemID,
-                        focusItemRequest: viewModel.focusDiffItemRequest,
-                        isBlinkingBase: viewModel.isCompareBlinkingBase,
-                        backdrop: viewModel.canvasBackdrop,
-                        zoomPercent: viewModel.zoomPercent,
-                        zoomFitNonce: viewModel.zoomFitNonce,
-                        onCompareReady: { strategy, drift in
-                            viewModel.handleCompareReady(strategy: strategy, layoutDriftPx: drift)
-                        },
-                        onCompareError: { err in
-                            viewModel.handleCompareError(err)
-                        },
-                        onItemSelected: { itemId in
-                            viewModel.selectedDiffItemID = itemId
-                        },
-                        onLensRequested: { lens in
-                            viewModel.compareLens = lens
-                        },
-                        onZoomChangedFromViewport: { newZoom in
-                            viewModel.zoomPercent = newZoom
-                        }
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if viewModel.isDiagramFullScreen {
-                            diagramFullScreenOverlayButton
+                    if viewModel.compareDocumentMode.isStructuredCompareMode {
+                        StructuredCompareView(viewModel: viewModel)
+                            .overlay(alignment: .topTrailing) {
+                                if viewModel.isDiagramFullScreen {
+                                    diagramFullScreenOverlayButton
+                                }
+                            }
+                    } else {
+                        ComparePreviewWebView(
+                            payloadJSON: viewModel.comparePayloadJSON,
+                            payloadRevision: viewModel.comparePayloadRevision,
+                            sessionNonce: viewModel.compareSessionNonce,
+                            lens: viewModel.compareLens,
+                            onionOpacity: viewModel.compareOnionOpacity,
+                            contextOpacity: viewModel.compareContextOpacity,
+                            autoAlign: viewModel.compareAutoAlign,
+                            showAdded: viewModel.compareShowAdded,
+                            showRemoved: viewModel.compareShowRemoved,
+                            showModified: viewModel.compareShowModified,
+                            showMoved: viewModel.compareShowMoved,
+                            selectedItemID: viewModel.selectedDiffItemID,
+                            focusItemRequest: viewModel.focusDiffItemRequest,
+                            isBlinkingBase: viewModel.isCompareBlinkingBase,
+                            backdrop: viewModel.canvasBackdrop,
+                            zoomPercent: viewModel.zoomPercent,
+                            zoomFitNonce: viewModel.zoomFitNonce,
+                            onCompareReady: { strategy, drift in
+                                viewModel.handleCompareReady(strategy: strategy, layoutDriftPx: drift)
+                            },
+                            onCompareError: { err in
+                                viewModel.handleCompareError(err)
+                            },
+                            onItemSelected: { itemId in
+                                viewModel.selectedDiffItemID = itemId
+                            },
+                            onLensRequested: { lens in
+                                viewModel.compareLens = lens
+                            },
+                            onZoomChangedFromViewport: { newZoom in
+                                viewModel.zoomPercent = newZoom
+                            }
+                        )
+                        .overlay(alignment: .topTrailing) {
+                            if viewModel.isDiagramFullScreen {
+                                diagramFullScreenOverlayButton
+                            }
                         }
                     }
                 }
@@ -1548,6 +1557,18 @@ struct StudioMainWindowView: View {
                         .controlSize(.small)
                         .pointingHandCursor()
                         .help("Extract PostgreSQL DDL copy-image from EF Core *ModelSnapshot.cs or Migrations folder")
+
+                        Button {
+                            viewModel.diffActiveSQLAgainstPGDatabase()
+                        } label: {
+                            Label("Diff vs. PG", systemImage: "arrow.left.arrow.right")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isLoadingPGCatalog)
+                        .pointingHandCursor()
+                        .help("Diff active SQL/DBML against the selected live local PostgreSQL Docker database")
                     }
                     .fixedSize()
 
@@ -1601,38 +1622,38 @@ struct StudioMainWindowView: View {
                 }
                 .fixedSize()
 
-                if viewModel.documentMode.isDiagramFormat {
-                    if viewModel.documentMode == .plantUML || viewModel.documentMode == .bpmn {
-                        Divider()
-                            .frame(height: 14)
+                if viewModel.documentMode.supportsCompareMode {
+                    Divider()
+                        .frame(height: 14)
 
-                        // Compare Mode Menu
-                        NativePopupMenuButton(
-                            actions: compareToolbarMenuActions,
-                            accessibilityLabel: "Compare Mode Options"
-                        ) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "square.on.square.dashed")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
-                            .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
-                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: theme.cornerRadius)
-                                    .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
-                            )
+                    // Compare Mode Menu (PlantUML, BPMN, SQL/DBML, OpenAPI, JSON/YAML)
+                    NativePopupMenuButton(
+                        actions: compareToolbarMenuActions,
+                        accessibilityLabel: "Compare Mode Options"
+                    ) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.on.square.dashed")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(viewModel.isCompareModeActive ? "Comparing" : "Compare")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .pointingHandCursor()
-                        .help("Compare two diagrams with overlay diff highlighting (⇧⌘D)")
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(viewModel.isCompareModeActive ? theme.accent.opacity(0.22) : theme.controlBackground)
+                        .foregroundStyle(viewModel.isCompareModeActive ? theme.accent : theme.primaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(viewModel.isCompareModeActive ? theme.accent.opacity(0.55) : theme.hairline, lineWidth: 1)
+                        )
                     }
+                    .pointingHandCursor()
+                    .help("Compare \(viewModel.documentMode.displayName) documents (⇧⌘D)")
+                }
 
+                if viewModel.documentMode.isDiagramFormat {
                     Divider()
                         .frame(height: 14)
 
@@ -1919,48 +1940,50 @@ struct StudioMainWindowView: View {
                         )
                     }
 
-                    Divider().frame(height: 16)
+                    if !viewModel.compareDocumentMode.isStructuredCompareMode {
+                        Divider().frame(height: 16)
 
-                    Picker("Lens", selection: $viewModel.compareLens) {
-                        ForEach(CompareLens.allCases) { lens in
-                            Text(lens.displayName).tag(lens)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 210)
-
-                    if viewModel.compareLens == .onion {
-                        HStack(spacing: 5) {
-                            Text("Target")
-                                .font(.caption2)
-                                .foregroundStyle(theme.secondaryText)
-                            Slider(value: $viewModel.compareOnionOpacity, in: 0...1)
-                                .frame(width: 78)
-                            Button(viewModel.isCompareBlinkingBase ? "Base ON" : "Blink") {
-                                viewModel.isCompareBlinkingBase.toggle()
+                        Picker("Lens", selection: $viewModel.compareLens) {
+                            ForEach(CompareLens.allCases) { lens in
+                                Text(lens.displayName).tag(lens)
                             }
-                            .controlSize(.small)
-                            .tint(viewModel.isCompareBlinkingBase ? .red : theme.accent)
                         }
-                    } else if viewModel.compareLens == .diff {
-                        HStack(spacing: 6) {
-                            if viewModel.compareDocumentMode == .bpmn || !viewModel.comparePreferUnifiedPlantUML || viewModel.compareReport?.strategy == .plantUmlSvgOverlay {
-                                Text("Dim")
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+
+                        if viewModel.compareLens == .onion {
+                            HStack(spacing: 5) {
+                                Text("Target")
                                     .font(.caption2)
                                     .foregroundStyle(theme.secondaryText)
-                                Slider(value: $viewModel.compareContextOpacity, in: 0.1...0.85)
-                                    .frame(width: 64)
-                                Toggle("Align", isOn: $viewModel.compareAutoAlign)
-                                    .toggleStyle(.checkbox)
-                                    .font(.caption2)
-                            }
-                            if viewModel.compareDocumentMode == .plantUML && viewModel.compareCanToggleUnifiedPlantUML {
-                                Button(viewModel.comparePreferUnifiedPlantUML ? "Unified" : "SVG Overlay") {
-                                    viewModel.setComparePreferUnifiedPlantUML(!viewModel.comparePreferUnifiedPlantUML)
+                                Slider(value: $viewModel.compareOnionOpacity, in: 0...1)
+                                    .frame(width: 78)
+                                Button(viewModel.isCompareBlinkingBase ? "Base ON" : "Blink") {
+                                    viewModel.isCompareBlinkingBase.toggle()
                                 }
                                 .controlSize(.small)
-                                .help("Toggle between Unified Diff Graph and Aligned SVG Overlay")
+                                .tint(viewModel.isCompareBlinkingBase ? .red : theme.accent)
+                            }
+                        } else if viewModel.compareLens == .diff {
+                            HStack(spacing: 6) {
+                                if viewModel.compareDocumentMode == .bpmn || !viewModel.comparePreferUnifiedPlantUML || viewModel.compareReport?.strategy == .plantUmlSvgOverlay {
+                                    Text("Dim")
+                                        .font(.caption2)
+                                        .foregroundStyle(theme.secondaryText)
+                                    Slider(value: $viewModel.compareContextOpacity, in: 0.1...0.85)
+                                        .frame(width: 64)
+                                    Toggle("Align", isOn: $viewModel.compareAutoAlign)
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption2)
+                                }
+                                if viewModel.compareDocumentMode == .plantUML && viewModel.compareCanToggleUnifiedPlantUML {
+                                    Button(viewModel.comparePreferUnifiedPlantUML ? "Unified" : "SVG Overlay") {
+                                        viewModel.setComparePreferUnifiedPlantUML(!viewModel.comparePreferUnifiedPlantUML)
+                                    }
+                                    .controlSize(.small)
+                                    .help("Toggle between Unified Diff Graph and Aligned SVG Overlay")
+                                }
                             }
                         }
                     }

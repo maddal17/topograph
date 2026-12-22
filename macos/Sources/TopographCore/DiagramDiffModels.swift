@@ -22,12 +22,18 @@ public enum CompareStrategy: String, Sendable, Codable, Equatable {
     case bpmnSemanticOverlay = "bpmnSemanticOverlay"
     case plantUmlUnifiedGraph = "plantUmlUnifiedGraph"
     case plantUmlSvgOverlay = "plantUmlSvgOverlay"
+    case sqlSchemaDiff = "sqlSchemaDiff"
+    case openApiDiff = "openApiDiff"
+    case jsonDataDiff = "jsonDataDiff"
 
     public var displayName: String {
         switch self {
         case .bpmnSemanticOverlay: return "BPMN Coordinate Overlay"
         case .plantUmlUnifiedGraph: return "Unified Diff Graph"
         case .plantUmlSvgOverlay: return "Aligned SVG Overlay"
+        case .sqlSchemaDiff: return "SQL / DBML Schema Diff"
+        case .openApiDiff: return "OpenAPI Contract Diff"
+        case .jsonDataDiff: return "Structured Data Diff"
         }
     }
 }

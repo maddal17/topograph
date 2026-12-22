@@ -230,6 +230,20 @@ struct CompareDiffInspectorView: View {
                     .font(.caption2)
                     .foregroundStyle(theme.secondaryText)
             }
+
+            if viewModel.compareDocumentMode == .sqlDDL,
+               viewModel.compareGeneratedMigrationSQL != nil {
+                Button {
+                    viewModel.openCompareMigrationSQL()
+                } label: {
+                    Label("Open Migration SQL", systemImage: "arrow.up.right.square")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .padding(.top, 2)
+            }
         }
         .padding(10)
         .background(theme.cardBackground)
