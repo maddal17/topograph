@@ -120,6 +120,12 @@ if [ -d "$REPO_ROOT/shared/mermaid" ]; then
     echo "  Bundled shared offline Mermaid renderer resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/impact" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/impact"
+    cp -R "$REPO_ROOT/shared/impact" "$DIST_APP/Contents/Resources/impact"
+    echo "  Bundled shared Workspace Impact Map resources."
+fi
+
 if [ -d "$REPO_ROOT/shared/drawio" ]; then
     rm -rf "$DIST_APP/Contents/Resources/drawio"
     cp -R "$REPO_ROOT/shared/drawio" "$DIST_APP/Contents/Resources/drawio"

@@ -61,6 +61,7 @@ struct TestRunner {
             try await testPhase1TopologyProvenanceAndMCP()
             try testPhase2DesignCodeAndPinnedFiles()
             try testPhase3MermaidSupport()
+            try testPhase4BridgesAndImpactMap()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2616,5 +2617,57 @@ struct TestRunner {
         let mmdTemplates = store.loadTemplates().filter { $0.kind == .mermaid }
         try assertTrue(mmdTemplates.count >= 4, "Expected at least 4 built-in Mermaid templates, got \(mmdTemplates.count)")
         print("  PASS testPhase3MermaidSupport")
+    }
+
+    static func testPhase4BridgesAndImpactMap() throws {
+        print("Running testPhase4BridgesAndImpactMap...")
+        let fm = FileManager.default
+        let ws = fm.temporaryDirectory.appendingPathComponent("TopographImpact-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: ws.appendingPathComponent("modA/sandbox"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: ws.appendingPathComponent("modB"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: ws) }
+
+        try "# Mod A\nSee [Mod B](../modB/README.md)\n".write(to: ws.appendingPathComponent("modA/README.md"), atomically: true, encoding: .utf8)
+        try "# Mod B\nBack to [Mod A](../modA/README.md)\n".write(to: ws.appendingPathComponent("modB/README.md"), atomically: true, encoding: .utf8)
+        try "@startuml\nparticipant A\n@enduml\n".write(to: ws.appendingPathComponent("modA/flow.puml"), atomically: true, encoding: .utf8)
+        try "@startuml\nparticipant A\nparticipant B\n@enduml\n".write(to: ws.appendingPathComponent("modA/sandbox/flow.puml"), atomically: true, encoding: .utf8)
+
+        let graph = WorkspaceImpactEngine.buildGraph(workspaceURL: ws)
+        try assertTrue(graph.edges.contains(where: { $0.kind == .markdownLink && $0.from == "modA/README.md" && $0.to == "modB/README.md" }), "Impact graph must include markdown links")
+        try assertTrue(graph.edges.contains(where: { $0.kind == .sandboxOverride && $0.from == "modA/sandbox/flow.puml" && $0.to == "modA/flow.puml" }), "Impact graph must include sandbox override edges")
+        let sub = graph.neighborhood(around: "modA/README.md", maxHops: 2)
+        try assertTrue(sub.nodes.count >= 2, "Cycle-safe neighborhood traversal must terminate cleanly")
+
+        let openapi = """
+        openapi: "3.0.3"
+        info:
+          title: Orders API
+          version: "2.0"
+        paths:
+          /v2/orders:
+            post:
+              tags: [Orders]
+              summary: Create order
+        components:
+          schemas:
+            Order:
+              type: object
+              required: [id]
+              properties:
+                id:
+                  type: string
+        """
+        let puml = try OpenAPIToPlantUMLConverter.convert(specSource: openapi)
+        try assertTrue(puml.contains("!pragma layout smetana"), "Generated PlantUML must include smetana pragma")
+        try assertTrue(puml.contains("POST /v2/orders"), "Generated PlantUML must include endpoint")
+        try assertTrue(puml.contains("* id : string"), "Generated PlantUML must include required schema field")
+
+        let diffReport = MermaidDiffEngine.diff(baseSource: "flowchart LR\nA-->B\n", targetSource: "flowchart LR\nA-->B\nB-->C\n")
+        let md = CompareReportExporter.toMarkdown(report: diffReport, baseLabel: "v1.mmd", targetLabel: "v2.mmd")
+        let html = CompareReportExporter.toHTML(report: diffReport, baseLabel: "v1.mmd", targetLabel: "v2.mmd")
+        try assertTrue(md.contains("# Compare Report: v1.mmd → v2.mmd"), "Markdown compare report header mismatch")
+        try assertTrue(html.contains("<table>"), "HTML compare report table missing")
+
+        print("  PASS testPhase4BridgesAndImpactMap")
     }
 }

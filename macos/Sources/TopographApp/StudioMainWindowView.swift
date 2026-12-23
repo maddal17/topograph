@@ -71,6 +71,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isPromoteSheetPresented) {
             PromoteSandboxSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isImpactMapPresented) {
+            WorkspaceImpactMapView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Dynamic 4-Pane Split Layout

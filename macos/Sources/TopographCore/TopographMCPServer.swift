@@ -51,38 +51,12 @@ public struct TopographStructuredDiffResult: Sendable, Equatable {
     }
 
     public func toMarkdown() -> String {
-        var lines: [String] = []
-        lines.append("## Compare Report: \(baseLabel) → \(targetLabel)")
-        lines.append("")
-        lines.append("- **Format:** \(mode.displayName)")
-        lines.append("- **Added:** \(report.counts.added) · **Removed:** \(report.counts.removed) · **Modified:** \(report.counts.modified) · **Moved:** \(report.counts.moved) · **Unchanged:** \(report.counts.unchanged)")
-        if !report.warnings.isEmpty {
-            lines.append("")
-            lines.append("### Warnings")
-            for w in report.warnings {
-                lines.append("- \(w)")
-            }
-        }
-        lines.append("")
-        if report.items.isEmpty {
-            lines.append("_No structural differences detected._")
-        } else {
-            lines.append("| Change | Type | Element | Summary |")
-            lines.append("|---|---|---|---|")
-            for item in report.items {
-                let escLabel = item.label.replacingOccurrences(of: "|", with: "\\|")
-                let escSummary = item.summary.replacingOccurrences(of: "|", with: "\\|")
-                lines.append("| `\(item.kind.badgeSymbol)` \(item.kind.displayTitle) | \(item.elementType) | \(escLabel) | \(escSummary) |")
-            }
-        }
-        if let migrationSQL, !migrationSQL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            lines.append("")
-            lines.append("### Suggested SQL Migration")
-            lines.append("```sql")
-            lines.append(migrationSQL.trimmingCharacters(in: .whitespacesAndNewlines))
-            lines.append("```")
-        }
-        return lines.joined(separator: "\n") + "\n"
+        CompareReportExporter.toMarkdown(
+            report: report,
+            baseLabel: baseLabel,
+            targetLabel: targetLabel,
+            migrationSQL: migrationSQL
+        )
     }
 }
 
@@ -402,6 +376,19 @@ public final class TopographMCPServer: @unchecked Sendable {
                 ]
             ],
             [
+                "name": "topograph_openapi_to_puml",
+                "description": "Convert an OpenAPI 3.x / Swagger 2.0 JSON or YAML specification into a standalone PlantUML overview diagram (endpoints grouped by tag + schema entities).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "input_path": ["type": "string", "description": "Absolute path to OpenAPI JSON or YAML file."],
+                        "workspace_path": ["type": "string", "description": "Optional workspace root to apply matching design-code template."],
+                        "include_smetana": ["type": "boolean", "description": "Include !pragma layout smetana (default true)."]
+                    ],
+                    "required": ["input_path"]
+                ]
+            ],
+            [
                 "name": "topograph_templates",
                 "description": "List all built-in and custom Topograph starter templates.",
                 "inputSchema": [
@@ -706,25 +693,44 @@ public final class TopographMCPServer: @unchecked Sendable {
                     return toolError("Missing required argument 'workspace_path'.")
                 }
                 let wsURL = expandURL(wsPath)
-                let focusPath = arguments["file_path"] as? String
-                let catalog = WorkspaceTopology.catalog(workspaceURL: wsURL, includeGit: false)
-                var edges: [[String: String]] = []
-                for mod in catalog.modules {
-                    for s in mod.sandboxFiles where s.counterpartExists {
-                        if let cp = s.counterpartPath {
-                            edges.append(["from": s.relativePath, "to": cp, "kind": "sandboxOverride"])
-                        }
+                let graph = WorkspaceImpactEngine.buildGraph(workspaceURL: wsURL)
+                if let focusPath = arguments["file_path"] as? String, !focusPath.isEmpty {
+                    let trimmedFocus = focusPath.trimmingCharacters(in: .whitespaces)
+                    let wsPrefix = wsURL.path.hasSuffix("/") ? wsURL.path : wsURL.path + "/"
+                    let relFocus = trimmedFocus.hasPrefix(wsPrefix) ? String(trimmedFocus.dropFirst(wsPrefix.count)) : trimmedFocus
+                    let sub = graph.neighborhood(around: relFocus, maxHops: 2)
+                    var dict = sub.toDictionary()
+                    dict["ok"] = true
+                    dict["focusFile"] = relFocus
+                    dict["upstreamCount"] = graph.upstreamDependents(of: relFocus).count
+                    dict["downstreamCount"] = graph.downstreamDependencies(of: relFocus).count
+                    return toolJSON(dict)
+                }
+                var dict = graph.toDictionary()
+                dict["ok"] = true
+                return toolJSON(dict)
+
+            case "topograph_openapi_to_puml":
+                guard let inputPath = arguments["input_path"] as? String, !inputPath.isEmpty else {
+                    return toolError("Missing required argument 'input_path'.")
+                }
+                let inputURL = expandURL(inputPath)
+                let specSource = try String(contentsOf: inputURL, encoding: .utf8)
+                let includeSmetana = (arguments["include_smetana"] as? Bool) ?? true
+                var designTpl: String?
+                if let wsPath = arguments["workspace_path"] as? String, !wsPath.isEmpty {
+                    let wsURL = expandURL(wsPath)
+                    let (cfg, _) = TopographLintConfig.load(workspaceURL: wsURL)
+                    if let tplURL = WorkspaceTopology.resolveDesignCodeTemplate(forPlantUMLSource: "class Endpoint", workspaceURL: wsURL, config: cfg) {
+                        designTpl = try? String(contentsOf: tplURL, encoding: .utf8)
                     }
                 }
-                let filtered = focusPath.map { fp in
-                    edges.filter { $0["from"]?.contains(fp) == true || $0["to"]?.contains(fp) == true }
-                } ?? edges
-                return toolJSON([
-                    "ok": true,
-                    "workspacePath": wsURL.path,
-                    "edgeCount": filtered.count,
-                    "edges": filtered
-                ])
+                let puml = try OpenAPIToPlantUMLConverter.convert(
+                    specSource: specSource,
+                    designCodeTemplateSource: designTpl,
+                    includeSmetana: includeSmetana
+                )
+                return toolText(puml)
 
             case "topograph_extract_ddl":
                 guard let inputPath = arguments["input_path"] as? String, !inputPath.isEmpty else {

@@ -274,4 +274,70 @@ extension StudioViewModel {
             showTransientStatus("Copied PlantUML (warning: \(warnings.joined(separator: ", ")))", isWarning: true)
         }
     }
+
+    // MARK: - Phase 4: Impact Map, OpenAPI → PlantUML, Compare Report Export
+
+    public func openImpactMap() {
+        guard workspaceFolderURL != nil else {
+            showTransientStatus("Open a workspace folder to view the Impact Map", isWarning: true)
+            return
+        }
+        isImpactMapPresented = true
+        refreshImpactMap()
+    }
+
+    public func refreshImpactMap() {
+        guard let wsURL = workspaceFolderURL else { return }
+        let cfg = workspaceLintConfig
+        Task { [weak self] in
+            let json = await Task.detached(priority: .userInitiated) {
+                WorkspaceImpactEngine.buildGraph(workspaceURL: wsURL, config: cfg).toJSONString()
+            }.value
+            guard let self else { return }
+            self.impactGraphJSON = json
+        }
+    }
+
+    public func convertActiveOpenAPIToPlantUML() {
+        guard documentMode == .swagger else { return }
+        var designTpl: String?
+        if let tplURL = WorkspaceTopology.resolveDesignCodeTemplate(
+            forPlantUMLSource: "class Endpoint",
+            workspaceURL: workspaceFolderURL,
+            config: workspaceLintConfig
+        ) {
+            designTpl = try? String(contentsOf: tplURL, encoding: .utf8)
+        }
+        do {
+            let puml = try OpenAPIToPlantUMLConverter.convert(
+                specSource: sourceCode,
+                designCodeTemplateSource: designTpl,
+                includeSmetana: true
+            )
+            suggestedUntitledStem = "\(documentBaseName)-overview"
+            loadFreshContent(puml, url: nil, savedBaseline: nil, dirty: true, preferredMode: .plantUML)
+            showTransientStatus("Generated PlantUML overview from OpenAPI")
+        } catch {
+            presentErrorAlert(title: "Could Not Convert OpenAPI", message: error.localizedDescription)
+        }
+    }
+
+    public func exportCompareReportPanel(asHTML: Bool) {
+        guard let report = compareReport else { return }
+        let baseLabel = compareBaseDescriptor?.label ?? "Base"
+        let targetLabel = compareTargetDescriptor?.label ?? "Target"
+        let panel = NSSavePanel()
+        panel.title = asHTML ? "Export Compare Report (HTML)" : "Export Compare Report (Markdown)"
+        panel.nameFieldStringValue = asHTML ? "compare-report.html" : "compare-report.md"
+        guard panel.runModal() == .OK, let outURL = panel.url else { return }
+        let content = asHTML
+            ? CompareReportExporter.toHTML(report: report, baseLabel: baseLabel, targetLabel: targetLabel, migrationSQL: compareGeneratedMigrationSQL)
+            : CompareReportExporter.toMarkdown(report: report, baseLabel: baseLabel, targetLabel: targetLabel, migrationSQL: compareGeneratedMigrationSQL)
+        do {
+            try content.write(to: outURL, atomically: true, encoding: .utf8)
+            showTransientStatus("Exported \(outURL.lastPathComponent)")
+        } catch {
+            presentErrorAlert(title: "Export Failed", message: error.localizedDescription)
+        }
+    }
 }

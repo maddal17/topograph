@@ -167,6 +167,16 @@ struct CommandPaletteSheetView: View {
         if viewModel.isGitRepository, viewModel.currentFileURL != nil {
             cmds.append(StudioPaletteCommand(id: "git.provenance", title: "Git: Inspect Exact File Provenance", category: "Git", systemImage: "clock.arrow.circlepath") { viewModel.openProvenancePopover() })
         }
+        if viewModel.workspaceFolderURL != nil {
+            cmds.append(StudioPaletteCommand(id: "workbench.impactMap", title: "Workspace: Open Impact Map…", category: "Workbench", systemImage: "point.3.filled.connected.trianglepath.dotted") { viewModel.openImpactMap() })
+        }
+        if viewModel.hasActiveDocument && viewModel.documentMode == .swagger {
+            cmds.append(StudioPaletteCommand(id: "bridge.openapiToPuml", title: "OpenAPI: Generate PlantUML Overview", category: "Bridge", systemImage: "arrow.triangle.2.circlepath") { viewModel.convertActiveOpenAPIToPlantUML() })
+        }
+        if viewModel.isCompareModeActive {
+            cmds.append(StudioPaletteCommand(id: "compare.exportMD", title: "Compare: Export Report as Markdown…", category: "Compare", systemImage: "square.and.arrow.up") { viewModel.exportCompareReportPanel(asHTML: false) })
+            cmds.append(StudioPaletteCommand(id: "compare.exportHTML", title: "Compare: Export Report as HTML…", category: "Compare", systemImage: "globe") { viewModel.exportCompareReportPanel(asHTML: true) })
+        }
 
         // Diagnostics & Lint
         cmds.append(contentsOf: [

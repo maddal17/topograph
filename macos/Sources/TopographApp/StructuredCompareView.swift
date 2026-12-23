@@ -176,6 +176,22 @@ struct StructuredCompareView: View {
 
             Spacer(minLength: 8)
 
+            Menu {
+                Button("Export as Markdown…") {
+                    viewModel.exportCompareReportPanel(asHTML: false)
+                }
+                Button("Export as HTML…") {
+                    viewModel.exportCompareReportPanel(asHTML: true)
+                }
+            } label: {
+                Label("Report", systemImage: "square.and.arrow.up")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .menuStyle(.borderedButton)
+            .controlSize(.small)
+            .fixedSize()
+            .help("Export Compare Report as Markdown or HTML")
+
             if viewModel.compareDocumentMode == .sqlDDL,
                let migrationSQL = viewModel.compareGeneratedMigrationSQL,
                !migrationSQL.isEmpty {

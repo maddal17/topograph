@@ -197,6 +197,15 @@ struct FolderSidebarView: View {
                 .help(viewModel.explorerViewMode == .extended ? "Switch to Compact File View" : "Switch to Extended File View (Last Changed Date & Commit)")
 
                 Button {
+                    viewModel.openImpactMap()
+                } label: {
+                    Image(systemName: "point.3.filled.connected.trianglepath.dotted")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Open Workspace Impact Map")
+
+                Button {
                     viewModel.locateActiveFileInSidebar()
                 } label: {
                     Image(systemName: "scope")

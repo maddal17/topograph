@@ -4,7 +4,7 @@ public enum TopographCLI {
     public static let version = "2.0.0"
 
     private static let handledSubcommands: Set<String> = [
-        "render", "validate", "encode", "templates", "extract-ddl", "diff", "promote", "provenance", "mcp", "help", "--help", "-h", "--version", "-v"
+        "render", "validate", "encode", "templates", "extract-ddl", "diff", "promote", "provenance", "impact", "mcp", "help", "--help", "-h", "--version", "-v"
     ]
 
     public static func shouldHandle(arguments: [String]) -> Bool {
@@ -156,6 +156,12 @@ public enum TopographCLI {
         public var jsonOutput: Bool
     }
 
+    public struct ImpactCommandOptions: Sendable, Equatable {
+        public var workspacePath: String
+        public var focusFile: String?
+        public var jsonOutput: Bool
+    }
+
     public enum CLICommand: Sendable, Equatable {
         case render(RenderCommandOptions)
         case validate(ValidateCommandOptions)
@@ -165,6 +171,7 @@ public enum TopographCLI {
         case diff(DiffCommandOptions)
         case promote(PromoteCommandOptions)
         case provenance(ProvenanceCommandOptions)
+        case impact(ImpactCommandOptions)
         case mcp
         case help
         case version
@@ -222,6 +229,8 @@ public enum TopographCLI {
             return try parsePromote(tail)
         case "provenance":
             return try parseProvenance(tail)
+        case "impact":
+            return try parseImpact(tail)
         case "mcp":
             return .mcp
         default:
@@ -609,6 +618,31 @@ public enum TopographCLI {
         return .provenance(ProvenanceCommandOptions(path: path, workspacePath: workspacePath, limit: limit, jsonOutput: jsonOutput))
     }
 
+    private static func parseImpact(_ args: [String]) throws -> CLICommand {
+        var workspacePath: String?
+        var focusFile: String?
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--file", "-f":
+                focusFile = try requireValue(for: arg, args: args, idx: &idx)
+            case "--json":
+                jsonOutput = true
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `impact`.") }
+                workspacePath = arg
+            }
+            idx += 1
+        }
+        guard let workspacePath else {
+            throw CLIParseError.invalidArguments("Usage: topograph impact <workspace-dir> [--file <rel-path>] [--json]")
+        }
+        return .impact(ImpactCommandOptions(workspacePath: workspacePath, focusFile: focusFile, jsonOutput: jsonOutput))
+    }
+
     private static func requireValue(for flag: String, args: [String], idx: inout Int) throws -> String {
         let nextIdx = idx + 1
         guard nextIdx < args.count else {
@@ -701,6 +735,8 @@ public enum TopographCLI {
                 return executePromote(opts)
             case .provenance(let opts):
                 return executeProvenance(opts)
+            case .impact(let opts):
+                return executeImpact(opts)
             case .mcp:
                 let server = TopographMCPServer()
                 return await server.runStdio()
@@ -1094,6 +1130,23 @@ public enum TopographCLI {
         return 0
     }
 
+    private static func executeImpact(_ opts: ImpactCommandOptions) -> Int32 {
+        let wsURL = URL(fileURLWithPath: (opts.workspacePath as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        let graph = WorkspaceImpactEngine.buildGraph(workspaceURL: wsURL)
+        let activeGraph = opts.focusFile.map { graph.neighborhood(around: $0, maxHops: 2) } ?? graph
+        if opts.jsonOutput {
+            var payload = activeGraph.toDictionary()
+            payload["ok"] = true
+            printJSON(payload)
+        } else {
+            print("Impact Graph: \(activeGraph.nodes.count) file(s), \(activeGraph.edges.count) link(s)\(activeGraph.truncated ? " (truncated)" : "")")
+            for edge in activeGraph.edges {
+                print("  \(edge.from) --[\(edge.kind.rawValue)]--> \(edge.to)")
+            }
+        }
+        return 0
+    }
+
     private static func executeRender(_ opts: RenderCommandOptions, stdinData: Data?) async -> Int32 {
         let service = PlantUMLRenderService()
         do {
@@ -1319,6 +1372,7 @@ public enum TopographCLI {
       topograph diff <base> <target> [--format json|markdown] [--json]
       topograph promote <sandbox-file-or-dir>... [--workspace <dir>] [--message <msg>] [--no-commit] [--json]
       topograph provenance <file-or-dir> [--workspace <dir>] [--limit N] [--json]
+      topograph impact <workspace-dir> [--file <rel-path>] [--json]
       topograph mcp
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]

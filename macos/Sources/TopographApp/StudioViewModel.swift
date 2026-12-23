@@ -391,6 +391,8 @@ public final class StudioViewModel: ObservableObject {
     @Published public var activeFileProvenance: GitFileProvenance? = nil
     @Published public var isLoadingFileProvenance: Bool = false
     @Published public var workspaceLintConfig: TopographLintConfig = TopographLintConfig()
+    @Published public var isImpactMapPresented: Bool = false
+    @Published public var impactGraphJSON: String = "{\"nodes\":[],\"edges\":[]}"
 
     var mermaidExportBridge: MermaidExportBridge?
     var compareRevision: UInt64 = 0
