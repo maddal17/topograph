@@ -513,6 +513,8 @@ struct CodeEditorView: NSViewRepresentable {
                 switch parent.documentMode {
                 case .bpmn, .whiteboard:
                     tokens = XMLSyntaxHighlighter.tokenize(text)
+                case .mermaid:
+                    tokens = MermaidSyntaxHighlighter.tokenize(text)
                 case .sqlDDL:
                     tokens = SQLDDLSyntaxHighlighter.tokenize(text)
                 case .plantUML:

@@ -114,6 +114,12 @@ if [ -d "$REPO_ROOT/shared/markdown" ]; then
     echo "  Bundled shared Markdown preview resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/mermaid" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/mermaid"
+    cp -R "$REPO_ROOT/shared/mermaid" "$DIST_APP/Contents/Resources/mermaid"
+    echo "  Bundled shared offline Mermaid renderer resources."
+fi
+
 if [ -d "$REPO_ROOT/shared/drawio" ]; then
     rm -rf "$DIST_APP/Contents/Resources/drawio"
     cp -R "$REPO_ROOT/shared/drawio" "$DIST_APP/Contents/Resources/drawio"

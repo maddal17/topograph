@@ -19,6 +19,7 @@ struct StructuredCompareView: View {
     private var formatBadgeTitle: String {
         switch viewModel.compareDocumentMode {
         case .sqlDDL: return "SQL / DBML Schema"
+        case .mermaid: return "Mermaid Diagram"
         case .swagger: return "OpenAPI Contract"
         case .jsonData: return "Structured Data"
         default: return viewModel.compareDocumentMode.displayName
@@ -258,6 +259,7 @@ struct StructuredCompareView: View {
     private var iconForMode: String {
         switch viewModel.compareDocumentMode {
         case .sqlDDL: return "tablecells.badge.ellipsis"
+        case .mermaid: return "waveform.path.ecg"
         case .swagger: return "arrow.left.arrow.right.square"
         case .jsonData: return "curlybraces"
         default: return "square.on.square.dashed"

@@ -25,6 +25,7 @@ public enum CompareStrategy: String, Sendable, Codable, Equatable {
     case sqlSchemaDiff = "sqlSchemaDiff"
     case openApiDiff = "openApiDiff"
     case jsonDataDiff = "jsonDataDiff"
+    case mermaidStructuralDiff = "mermaidStructuralDiff"
 
     public var displayName: String {
         switch self {
@@ -34,6 +35,7 @@ public enum CompareStrategy: String, Sendable, Codable, Equatable {
         case .sqlSchemaDiff: return "SQL / DBML Schema Diff"
         case .openApiDiff: return "OpenAPI Contract Diff"
         case .jsonDataDiff: return "Structured Data Diff"
+        case .mermaidStructuralDiff: return "Mermaid Structural Diff"
         }
     }
 }

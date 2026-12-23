@@ -2401,6 +2401,25 @@ struct StudioMainWindowView: View {
                 }
             )
 
+        case .mermaid:
+            MermaidPreviewWebView(
+                source: viewModel.sourceCode,
+                revision: viewModel.webPreviewRevision,
+                backdrop: viewModel.canvasBackdrop,
+                zoomPercent: viewModel.zoomPercent,
+                fitNonce: viewModel.zoomFitNonce,
+                resetNonce: viewModel.previewReloadNonce,
+                onRendered: { ok, w, h, ms, err, svg in
+                    viewModel.handleMermaidRendered(ok: ok, width: w, height: h, durationMs: ms, error: err, svg: svg)
+                },
+                onZoomChanged: { newZoom in
+                    viewModel.zoomPercent = newZoom
+                },
+                onAttachExportBridge: { bridge in
+                    viewModel.attachMermaidBridge(bridge)
+                }
+            )
+
         case .markdown:
             MarkdownPreviewWebView(
                 markdownSource: viewModel.sourceCode,
@@ -2500,6 +2519,7 @@ struct StudioMainWindowView: View {
         case .plantUML: return "MODE:PLANTUML"
         case .bpmn: return "MODE:BPMN-2.0"
         case .whiteboard: return "MODE:DRAW.IO"
+        case .mermaid: return "MODE:MERMAID"
         case .sqlDDL:
             return viewModel.sqlDDLSyntax == .dbml
                 ? "MODE:DBML"
@@ -2551,6 +2571,7 @@ private func documentModeIconName(_ mode: DiagramDocumentMode) -> String {
     switch mode {
     case .bpmn: return "rectangle.connected.to.line.below"
     case .whiteboard: return "square.on.circle"
+    case .mermaid: return "waveform.path.ecg"
     case .sqlDDL: return "cylinder.split.1x2"
     case .markdown: return "doc.richtext"
     case .swagger: return "curlybraces.square"
@@ -2563,6 +2584,7 @@ private func documentModeIconColor(_ mode: DiagramDocumentMode, theme: StudioThe
     switch mode {
     case .bpmn: return theme.isDark ? theme.accentAmber : .teal
     case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
+    case .mermaid: return Color.pink
     case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
     case .markdown: return theme.isDark ? Color.indigo : Color.purple
     case .swagger: return theme.isDark ? Color.mint : Color.green

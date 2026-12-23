@@ -12,6 +12,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case mindmap = "MindMap"
     case wbs = "WBS"
     case bpmn = "BPMN 2.0"
+    case mermaid = "Mermaid"
     case whiteboard = "Whiteboard"
     case sqlDDL = "SQL DDL"
     case dbml = "DBML"
@@ -25,6 +26,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     public var documentMode: DiagramDocumentMode {
         switch self {
         case .bpmn: return .bpmn
+        case .mermaid: return .mermaid
         case .whiteboard: return .whiteboard
         case .sqlDDL, .dbml: return .sqlDDL
         case .markdown: return .markdown
@@ -36,6 +38,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     public var fileExtension: String {
         switch self {
         case .bpmn: return "bpmn"
+        case .mermaid: return "mmd"
         case .whiteboard: return "drawio"
         case .sqlDDL: return "sql"
         case .dbml: return "dbml"
@@ -59,6 +62,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .mindmap: return "list.bullet.indent"
         case .wbs: return "rectangle.3.group"
         case .bpmn: return "rectangle.connected.to.line.below"
+        case .mermaid: return "waveform.path.ecg"
         case .whiteboard: return "square.on.circle"
         case .sqlDDL: return "cylinder.split.1x2"
         case .dbml: return "tablecells.badge.ellipsis"
@@ -82,6 +86,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .mindmap: return "mindmap"
         case .wbs: return "wbs"
         case .bpmn: return "bpmn-process"
+        case .mermaid: return "flowchart"
         case .whiteboard: return "whiteboard"
         case .sqlDDL: return "schema"
         case .dbml: return "schema"
@@ -822,6 +827,34 @@ public final class TemplateStore: Sendable {
             name: "JSON Document",
             kind: .jsonData,
             code: JSONDataSupport.starterJSON,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "mermaid-flowchart",
+            name: "Mermaid Flowchart",
+            kind: .mermaid,
+            code: MermaidSupport.blankFlowchart,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "mermaid-sequence",
+            name: "Mermaid Sequence",
+            kind: .mermaid,
+            code: MermaidSupport.sequenceTemplate,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "mermaid-state",
+            name: "Mermaid State Diagram",
+            kind: .mermaid,
+            code: MermaidSupport.stateTemplate,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "mermaid-er",
+            name: "Mermaid ER Diagram",
+            kind: .mermaid,
+            code: MermaidSupport.erTemplate,
             isBuiltIn: true
         ),
         DiagramTemplate(

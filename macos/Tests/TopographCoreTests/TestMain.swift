@@ -60,6 +60,7 @@ struct TestRunner {
             try testEditorUtilitiesAndMarkdownOutline()
             try await testPhase1TopologyProvenanceAndMCP()
             try testPhase2DesignCodeAndPinnedFiles()
+            try testPhase3MermaidSupport()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2592,5 +2593,28 @@ struct TestRunner {
         suite.removePersistentDomain(forName: suite.description)
 
         print("  PASS testPhase2DesignCodeAndPinnedFiles")
+    }
+
+    static func testPhase3MermaidSupport() throws {
+        print("Running testPhase3MermaidSupport...")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/arch.mmd"), content: ""), .mermaid, ".mmd must detect as mermaid")
+        try assertEqual(BPMNSupport.detectMode(for: nil, content: MermaidSupport.sequenceTemplate), .mermaid, "sequenceDiagram content must detect as mermaid")
+        try assertTrue(MermaidValidator.validate(MermaidSupport.blankFlowchart) == nil, "Valid flowchart must pass validation")
+        try assertTrue(MermaidValidator.validate(MermaidSupport.sequenceTemplate) == nil, "Valid sequenceDiagram must pass validation")
+        try assertTrue(MermaidValidator.validate(MermaidSupport.stateTemplate) == nil, "Valid stateDiagram-v2 must pass validation")
+        try assertTrue(MermaidValidator.validate(MermaidSupport.erTemplate) == nil, "Valid erDiagram must pass validation")
+        try assertTrue(MermaidValidator.validate("notadiagram\nA --> B") != nil, "Invalid header must fail validation")
+        try assertTrue(MermaidValidator.validate("flowchart LR\nsubgraph G\nA --> B") != nil, "Unclosed subgraph must fail validation")
+
+        let base = "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: Old\n"
+        let target = "sequenceDiagram\nparticipant A\nparticipant B\nparticipant C\nA->>B: New\nB->>C: Notify\n"
+        let report = MermaidDiffEngine.diff(baseSource: base, targetSource: target)
+        try assertEqual(report.counts.added, 2, "Expected 2 added Mermaid elements (node C + edge B->C)")
+        try assertEqual(report.counts.modified, 1, "Expected 1 modified Mermaid edge label")
+
+        let store = TemplateStore(storageURL: FileManager.default.temporaryDirectory.appendingPathComponent("tpl-mmd-\(UUID().uuidString).json"))
+        let mmdTemplates = store.loadTemplates().filter { $0.kind == .mermaid }
+        try assertTrue(mmdTemplates.count >= 4, "Expected at least 4 built-in Mermaid templates, got \(mmdTemplates.count)")
+        print("  PASS testPhase3MermaidSupport")
     }
 }

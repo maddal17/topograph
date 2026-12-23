@@ -134,6 +134,8 @@ public enum EditorTextUtilities {
         switch mode {
         case .plantUML:
             prefix = "' "
+        case .mermaid:
+            prefix = "%% "
         case .sqlDDL:
             prefix = "-- "
         case .jsonData:

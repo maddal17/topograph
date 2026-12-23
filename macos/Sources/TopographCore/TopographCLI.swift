@@ -825,6 +825,24 @@ public enum TopographCLI {
                     ],
                     humanMessage: "Valid BPMN 2.0 XML document"
                 )
+            case .mermaid:
+                await service.shutdown()
+                if let err = MermaidValidator.validate(loaded.source) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                let diagType = MermaidSupport.detectDiagramType(loaded.source) ?? "mermaid"
+                return finishWithOptionalLint(
+                    basePayload: [
+                        "ok": true,
+                        "valid": true,
+                        "mode": "mermaid",
+                        "diagramType": diagType,
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ],
+                    humanMessage: "Valid Mermaid diagram (\(diagType))"
+                )
             case .whiteboard:
                 await service.shutdown()
                 if let err = WhiteboardXMLValidator.validate(loaded.source) {

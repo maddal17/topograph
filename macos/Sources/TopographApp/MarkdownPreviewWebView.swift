@@ -96,6 +96,22 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
             relPath = "markdown.html"
         }
 
+        if relPath == "mermaid.min.js" {
+            if let mmdDir = MermaidResourceLocator.mermaidDirectoryURL(),
+               let data = try? Data(contentsOf: mmdDir.appendingPathComponent("mermaid.min.js")) {
+                let response = URLResponse(
+                    url: url,
+                    mimeType: "application/javascript",
+                    expectedContentLength: data.count,
+                    textEncodingName: "utf-8"
+                )
+                urlSchemeTask.didReceive(response)
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+                return
+            }
+        }
+
         if relPath == "content.md" {
             let snap = contentStore.snapshot()
             let response = HTTPURLResponse(

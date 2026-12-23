@@ -283,6 +283,7 @@ struct TemplateManagerSheetView: View {
             guard fromCurrentEditor else { return .custom }
             switch viewModel.documentMode {
             case .bpmn: return .bpmn
+            case .mermaid: return .mermaid
             case .whiteboard: return .whiteboard
             case .sqlDDL: return viewModel.sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown

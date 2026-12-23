@@ -231,6 +231,7 @@
 <body data-backdrop="grid">
 <article id="md-root"></article>
 <script src="./marked.min.js"></script>
+<script src="./mermaid.min.js"></script>
 <script>
 (function () {
   let currentZoom = 100;
@@ -361,6 +362,74 @@
     });
   }
 
+  async function renderEmbeddedMermaidBlocks(root) {
+    if (!window.mermaid) return;
+    const isDark = document.body.getAttribute('data-backdrop') === 'dark';
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: isDark ? 'dark' : 'default'
+    });
+    const codeBlocks = Array.from(root.querySelectorAll('pre > code')).filter(function (el) {
+      return /(?:^|\s)language-mermaid(?:\s|$)/i.test(el.className || '');
+    });
+    for (let i = 0; i < codeBlocks.length; i++) {
+      const codeEl = codeBlocks[i];
+      const pre = codeEl.parentElement;
+      if (!pre || !pre.parentNode) continue;
+      const src = codeEl.textContent || '';
+      const wrapper = document.createElement('div');
+      wrapper.className = 'puml-embed';
+      pre.classList.add('puml-embed-source');
+      pre.parentNode.insertBefore(wrapper, pre);
+      wrapper.appendChild(pre);
+
+      const bar = document.createElement('div');
+      bar.className = 'puml-embed-bar';
+      const badge = document.createElement('span');
+      badge.className = 'puml-embed-badge';
+      badge.textContent = 'Mermaid';
+      bar.appendChild(badge);
+      const spacer = document.createElement('span');
+      spacer.className = 'puml-embed-spacer';
+      bar.appendChild(spacer);
+
+      try {
+        const res = await window.mermaid.render('md-mmd-' + Date.now() + '-' + i, src.trim());
+        const canvas = document.createElement('div');
+        canvas.className = 'puml-embed-canvas';
+        canvas.innerHTML = res.svg;
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'puml-embed-btn';
+        toggleBtn.textContent = 'Code';
+        toggleBtn.addEventListener('click', function () {
+          const showDiag = !wrapper.classList.contains('show-diagram');
+          wrapper.classList.toggle('show-diagram', showDiag);
+          toggleBtn.textContent = showDiag ? 'Code' : 'Diagram';
+        });
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'puml-embed-btn';
+        copyBtn.textContent = 'Copy SVG';
+        copyBtn.addEventListener('click', function () {
+          postHostMessage('copyText', { text: res.svg, label: 'Mermaid SVG' });
+        });
+        bar.appendChild(toggleBtn);
+        bar.appendChild(copyBtn);
+        wrapper.classList.add('show-diagram');
+        wrapper.insertBefore(bar, pre);
+        wrapper.insertBefore(canvas, pre);
+      } catch (err) {
+        const errBox = document.createElement('div');
+        errBox.className = 'puml-embed-error';
+        errBox.textContent = err && err.message ? err.message : String(err);
+        wrapper.insertBefore(bar, pre);
+        wrapper.insertBefore(errBox, pre);
+      }
+    }
+  }
+
   window.loadEmbeddedPlantUMLFromURL = async function (embedUrl) {
     if (!embedUrl) return;
     let entries;
@@ -478,6 +547,7 @@
         html += renderMarkdownText(extracted.body);
         root.innerHTML = html;
         wrapEmbeddedPlantUMLBlocks(root);
+        renderEmbeddedMermaidBlocks(root);
 
       // Assign stable heading slugs for in-document #anchor navigation.
       const usedSlugs = Object.create(null);

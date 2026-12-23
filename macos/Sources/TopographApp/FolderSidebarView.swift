@@ -1128,6 +1128,8 @@ private struct FileTreeRowView: View {
             return "point.3.connected.trianglepath.dotted"
         case .bpmn:
             return "rectangle.connected.to.line.below"
+        case .mermaid:
+            return "waveform.path.ecg"
         case .whiteboard:
             return "square.on.circle"
         case .sqlDDL:
@@ -1153,6 +1155,8 @@ private struct FileTreeRowView: View {
             return theme.accent
         case .bpmn:
             return theme.isDark ? theme.accentAmber : .teal
+        case .mermaid:
+            return Color.pink
         case .whiteboard:
             return theme.isDark ? Color.orange : Color.indigo
         case .sqlDDL:
@@ -1309,6 +1313,7 @@ private struct OpenEditorSidebarRow: View {
     private func openEditorIconName(for mode: DiagramDocumentMode) -> String {
         switch mode {
         case .bpmn: return "rectangle.connected.to.line.below"
+    case .mermaid: return "waveform.path.ecg"
         case .whiteboard: return "square.on.circle"
         case .sqlDDL: return "cylinder.split.1x2"
         case .markdown: return "doc.richtext"
@@ -1321,6 +1326,7 @@ private struct OpenEditorSidebarRow: View {
     private func openEditorIconColor(for mode: DiagramDocumentMode) -> Color {
         switch mode {
         case .bpmn: return theme.isDark ? theme.accentAmber : .teal
+    case .mermaid: return Color.pink
         case .whiteboard: return theme.isDark ? Color.orange : Color.indigo
         case .sqlDDL: return theme.isDark ? Color.cyan : Color.blue
         case .markdown: return theme.isDark ? Color.indigo : Color.purple

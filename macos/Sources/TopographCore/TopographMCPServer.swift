@@ -114,6 +114,9 @@ public enum TopographDiffRunner {
         case .bpmn:
             let report = BPMNDiffEngine.diff(baseXML: baseSource, targetXML: targetSource)
             return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: report, migrationSQL: nil)
+        case .mermaid:
+            let report = MermaidDiffEngine.diff(baseSource: baseSource, targetSource: targetSource)
+            return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: report, migrationSQL: nil)
         case .sqlDDL:
             let res = SQLSchemaDiffEngine.diff(baseSource: baseSource, targetSource: targetSource)
             return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: res.report, migrationSQL: res.migrationSQL)
@@ -517,6 +520,8 @@ public final class TopographMCPServer: @unchecked Sendable {
                     height = res.diagramHeight
                 case .bpmn:
                     syntaxError = BPMNXMLValidator.validate(content)
+                case .mermaid:
+                    syntaxError = MermaidValidator.validate(content)
                 case .whiteboard:
                     syntaxError = WhiteboardXMLValidator.validate(content)
                 case .sqlDDL:

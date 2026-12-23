@@ -72,7 +72,7 @@ struct InspectorPanelView: View {
                     plantUMLInspectorView
                 case .markdown:
                     MarkdownOutlineInspectorView(viewModel: viewModel)
-                case .swagger:
+                case .swagger, .mermaid:
                     documentSummaryInspectorView
                 }
             }

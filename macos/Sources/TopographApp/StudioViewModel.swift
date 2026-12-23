@@ -392,6 +392,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isLoadingFileProvenance: Bool = false
     @Published public var workspaceLintConfig: TopographLintConfig = TopographLintConfig()
 
+    var mermaidExportBridge: MermaidExportBridge?
     var compareRevision: UInt64 = 0
     var compareTask: Task<Void, Never>?
     var gitRefreshTask: Task<Void, Never>?
@@ -471,7 +472,7 @@ public final class StudioViewModel: ObservableObject {
     private var bpmnImportTask: Task<Void, Never>?
     private var whiteboardImportTask: Task<Void, Never>?
     private var sqlDDLImportTask: Task<Void, Never>?
-    private var webPreviewTask: Task<Void, Never>?
+    var webPreviewTask: Task<Void, Never>?
     private var markdownDiagramTask: Task<Void, Never>?
     private var markdownPlantUMLCache: [String: (svg: String?, error: String?)] = [:]
     private var workspaceSearchTask: Task<Void, Never>?
@@ -609,6 +610,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: return "Untitled.bpmn"
         case .whiteboard: return "Untitled.drawio"
+        case .mermaid: return "Untitled.mmd"
         case .sqlDDL: return sqlDDLSyntax == .dbml ? "Untitled.dbml" : "Untitled.sql"
         case .markdown: return "Untitled.md"
         case .swagger: return "swagger.json"
@@ -776,6 +778,8 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn:
             scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
+        case .mermaid:
+            scheduleMermaidPreviewRefresh(debounceNs: 160_000_000)
         case .whiteboard:
             scheduleWhiteboardImportFromEditor(debounceNs: 220_000_000)
         case .sqlDDL:
@@ -1512,6 +1516,7 @@ public final class StudioViewModel: ObservableObject {
             guard fromCurrentEditor else { return .custom }
             switch documentMode {
             case .bpmn: return .bpmn
+            case .mermaid: return .mermaid
             case .whiteboard: return .whiteboard
             case .sqlDDL: return sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown
@@ -1611,6 +1616,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: panel.title = "Save BPMN 2.0 File"
         case .whiteboard: panel.title = "Save Whiteboard File"
+        case .mermaid: panel.title = "Save Mermaid Diagram"
         case .sqlDDL: panel.title = sqlDDLSyntax == .dbml ? "Save DBML Schema File" : "Save SQL DDL File"
         case .markdown: panel.title = "Save Markdown File"
         case .swagger: panel.title = "Save Swagger / OpenAPI File"
@@ -1624,6 +1630,7 @@ public final class StudioViewModel: ObservableObject {
         switch documentMode {
         case .bpmn: defaultExt = "bpmn"
         case .whiteboard: defaultExt = "drawio"
+        case .mermaid: defaultExt = "mmd"
         case .sqlDDL: defaultExt = sqlDDLSyntax.fileExtension
         case .markdown: defaultExt = "md"
         case .swagger: defaultExt = "json"
@@ -2464,6 +2471,7 @@ public final class StudioViewModel: ObservableObject {
         let code: String
         switch kind {
         case .bpmn: code = TemplateStore.blankBPMNTemplateCode
+        case .mermaid: code = MermaidSupport.blankFlowchart
         case .whiteboard: code = WhiteboardSupport.blankWhiteboardXML
         case .sqlDDL: code = SQLDDLSupport.blankSQLDDL
         case .dbml: code = SQLDDLSupport.blankDBML
@@ -2652,6 +2660,9 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             bpmnSessionTextVisible = isTextVisible
             bpmnSessionInspectorVisible = isInspectorVisible
+        case .mermaid:
+            plantUMLSessionTextVisible = isTextVisible
+            plantUMLSessionInspectorVisible = isInspectorVisible
         case .whiteboard:
             whiteboardSessionTextVisible = isTextVisible
             whiteboardSessionInspectorVisible = isInspectorVisible
@@ -2691,6 +2702,9 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             isTextVisible = bpmnSessionTextVisible
             isInspectorVisible = bpmnSessionInspectorVisible
+        case .mermaid:
+            isTextVisible = true
+            isInspectorVisible = false
         case .whiteboard:
             isTextVisible = whiteboardSessionTextVisible
             isInspectorVisible = whiteboardSessionInspectorVisible
@@ -2716,7 +2730,7 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool, asPreview: Bool = false, preferredMode: DiagramDocumentMode? = nil) {
+    func loadFreshContent(_ code: String, url: URL?, savedBaseline: String?, dirty: Bool, asPreview: Bool = false, preferredMode: DiagramDocumentMode? = nil) {
         if isCompareModeActive {
             exitCompareMode()
         }
@@ -2768,6 +2782,13 @@ public final class StudioViewModel: ObservableObject {
             isSyncingFromWhiteboardCanvas = false
             isSyncingFromSQLDDLCanvas = false
             scheduleRender(debounceNs: 10_000_000)
+        case .mermaid:
+            bpmnElementCount = 0
+            whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
+            params = DiagramParameters()
+            scheduleMermaidPreviewRefresh(debounceNs: 10_000_000)
         case .bpmn:
             whiteboardElementCount = 0
             sqlDDLTableCount = 0
@@ -2903,6 +2924,27 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramJPEG(options: JPEGExportOptions) async throws -> JPEGExportResult {
+        if documentMode == .mermaid {
+            guard let bridge = mermaidExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this Mermaid diagram.")
+            }
+            let scale: Double = {
+                if case .scaleMultiplier(let s) = options.sizingMode { return s }
+                return 2.0
+            }()
+            let pngData = try await bridge.exportPNGData(scale: scale)
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: max(1, Int(diagramPixelSize.width)),
+                baseHeight: max(1, Int(diagramPixelSize.height)),
+                sizingMode: options.sizingMode
+            )
+            return try PlantUMLRenderService.compositePNGToJPEG(
+                pngData: pngData,
+                quality: options.quality,
+                backgroundColorHex: options.backgroundColorHex,
+                dpi: metrics.effectiveDPI
+            )
+        }
         if documentMode == .sqlDDL {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
@@ -2991,6 +3033,12 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramPNG(scaleMultiplier: Double = 2.0) async throws -> Data {
+        if documentMode == .mermaid {
+            guard let bridge = mermaidExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this Mermaid diagram.")
+            }
+            return try await bridge.exportPNGData(scale: scaleMultiplier)
+        }
         if documentMode == .sqlDDL {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
@@ -3061,6 +3109,13 @@ public final class StudioViewModel: ObservableObject {
     }
 
     public func exportCurrentDiagramSVG() async throws -> Data {
+        if documentMode == .mermaid {
+            guard let bridge = mermaidExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this Mermaid diagram.")
+            }
+            let svg = try await bridge.exportSVG()
+            return Data(svg.utf8)
+        }
         if documentMode == .sqlDDL {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
@@ -4027,6 +4082,8 @@ public final class StudioViewModel: ObservableObject {
                 bpmnCanvasXML = sourceCode
                 bpmnImportRevision &+= 1
             }
+        case .mermaid:
+            scheduleMermaidPreviewRefresh(debounceNs: 0)
         case .whiteboard:
             if let err = WhiteboardXMLValidator.validate(sourceCode) {
                 syntaxError = err
@@ -4324,6 +4381,10 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn:
             var types = Array(WorkspaceScanner.bpmnExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .mermaid:
+            var types = Array(MermaidSupport.extensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
             return types
         case .whiteboard:
             var types = Array(WorkspaceScanner.whiteboardExtensions).compactMap { UTType(filenameExtension: $0) }

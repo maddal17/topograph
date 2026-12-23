@@ -3,6 +3,7 @@ import Foundation
 public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case plantUML
     case bpmn
+    case mermaid
     case whiteboard
     case sqlDDL
     case markdown
@@ -10,21 +11,22 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case jsonData
 
     public var isDiagramFormat: Bool {
-        self == .plantUML || self == .bpmn || self == .whiteboard || self == .sqlDDL
+        self == .plantUML || self == .bpmn || self == .mermaid || self == .whiteboard || self == .sqlDDL
     }
 
     public var supportsCompareMode: Bool {
-        self == .plantUML || self == .bpmn || self == .sqlDDL || self == .swagger || self == .jsonData
+        self == .plantUML || self == .bpmn || self == .mermaid || self == .sqlDDL || self == .swagger || self == .jsonData
     }
 
     public var isStructuredCompareMode: Bool {
-        self == .sqlDDL || self == .swagger || self == .jsonData
+        self == .sqlDDL || self == .swagger || self == .jsonData || self == .mermaid
     }
 
     public var displayName: String {
         switch self {
         case .plantUML: return "PlantUML"
         case .bpmn: return "BPMN 2.0"
+        case .mermaid: return "Mermaid"
         case .whiteboard: return "Whiteboard"
         case .sqlDDL: return "SQL / DBML"
         case .markdown: return "Markdown"

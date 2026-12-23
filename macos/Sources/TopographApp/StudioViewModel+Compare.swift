@@ -357,6 +357,18 @@ extension StudioViewModel {
                 return
             }
 
+            if mode == .mermaid {
+                let report = await Task.detached(priority: .userInitiated) {
+                    MermaidDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
+                }.value
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+                self.compareGeneratedMigrationSQL = nil
+                self.compareReport = report
+                self.compareCanToggleUnifiedPlantUML = false
+                self.isCompareComputing = false
+                return
+            }
+
             if mode == .jsonData {
                 let report = await Task.detached(priority: .userInitiated) {
                     StructuredDataDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
@@ -603,6 +615,10 @@ extension StudioViewModel {
         case .plantUML:
             let exts = Array(WorkspaceScanner.plantUMLExtensions)
             var types = exts.compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
+            return types
+        case .mermaid:
+            var types = Array(MermaidSupport.extensions).compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
         case .sqlDDL:
