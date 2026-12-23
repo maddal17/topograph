@@ -899,9 +899,20 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         return nil
     }
 
+    private func shutdownAllSessionsAndRenderService() async {
+        for session in sessions {
+            session.viewModel.shutdown(terminateRenderService: false)
+        }
+        if let fallback = fallbackViewModel {
+            fallback.shutdown(terminateRenderService: false)
+        }
+        await sharedRenderService.shutdown()
+        PlantUMLRenderService.terminateAllOwnedPicoWebProcesses()
+    }
+
     private func failSelfTest(_ message: String) async -> Never {
         fputs("UI_SELF_TEST_FAILED: \(message)\n", stderr)
-        await viewModel.shutdownAsync()
+        await shutdownAllSessionsAndRenderService()
         exit(1)
     }
 
@@ -1155,6 +1166,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let vm1 = StudioViewModel(
             templateStore: persistStore,
             userDefaults: persistDefaults,
+            renderService: sharedRenderService,
             shouldRestoreWorkspaceOnLaunch: false
         )
         vm1.openFolder(at: tempWorkspace, autoSelectFirstDiagramIfCleanUntitled: false)
@@ -1167,16 +1179,17 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         vm1.toggleSidebarPane()
         vm1.persistWindowLayoutPreferences()
         try? await Task.sleep(nanoseconds: 350_000_000)
-        await vm1.shutdownAsync()
+        await vm1.shutdownAsync(terminateRenderService: false)
 
         let vm2 = StudioViewModel(
             templateStore: persistStore,
             userDefaults: persistDefaults,
+            renderService: sharedRenderService,
             shouldRestoreWorkspaceOnLaunch: true
         )
         try? await Task.sleep(nanoseconds: 450_000_000)
         guard vm2.workspaceFolderURL == tempWorkspace.standardizedFileURL else {
-            await vm2.shutdownAsync()
+            await vm2.shutdownAsync(terminateRenderService: false)
             persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
             await failSelfTest("Workspace folder failed to restore on launch: got \(String(describing: vm2.workspaceFolderURL))")
         }
@@ -1187,11 +1200,11 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
               vm2.explorerViewMode == .extended,
               vm2.explorerFileTypeFilter == .diagrams,
               !vm2.isSidebarVisible else {
-            await vm2.shutdownAsync()
+            await vm2.shutdownAsync(terminateRenderService: false)
             persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
             await failSelfTest("Window layout preferences failed to restore across relaunch")
         }
-        await vm2.shutdownAsync()
+        await vm2.shutdownAsync(terminateRenderService: false)
         persistDefaults.removePersistentDomain(forName: persistenceSuiteName)
 
         // 8b. Verify Light vs Dark theme updates CodeEditorView background luminance
@@ -1509,12 +1522,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let restartVM = StudioViewModel(
             templateStore: persistStore,
             userDefaults: restartDefaults,
+            renderService: sharedRenderService,
             shouldRestoreWorkspaceOnLaunch: false
         )
         restartVM.openFile(at: bpmnFileURL)
         let restartText = restartVM.isTextVisible
         let restartInspector = restartVM.isInspectorVisible
-        await restartVM.shutdownAsync()
+        await restartVM.shutdownAsync(terminateRenderService: false)
         restartDefaults.removePersistentDomain(forName: restartDefaults.description)
         guard !restartText && !restartInspector else {
             await failSelfTest("Fresh StudioViewModel did not reset BPMN panes to closed defaults on restart")
@@ -2525,7 +2539,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
 
         print("UI_SELF_TEST_PASSED")
-        await viewModel.shutdownAsync()
+        await shutdownAllSessionsAndRenderService()
         exit(0)
     }
 }

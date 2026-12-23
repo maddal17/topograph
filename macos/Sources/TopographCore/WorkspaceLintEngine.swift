@@ -33,9 +33,15 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
     public var checkSQLPrimaryKeys: Bool
     public var checkSQLForeignKeyIndexes: Bool
     public var checkOpenAPIRefs: Bool
+    public var checkMarkdownLinks: Bool
     public var plantUMLRequiredFont: String?
     public var plantUMLRequireTitle: Bool
     public var plantUMLDisallowHandwritten: Bool
+    public var plantUMLRequireStandalone: Bool
+    public var plantUMLRequireSmetanaForGraphvizDiagrams: Bool
+    public var sandboxFolderName: String
+    public var commonFolderName: String
+    public var designCodePath: String?
     public var ignoredPaths: [String]
 
     public init(
@@ -45,9 +51,15 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         checkSQLPrimaryKeys: Bool = true,
         checkSQLForeignKeyIndexes: Bool = true,
         checkOpenAPIRefs: Bool = true,
+        checkMarkdownLinks: Bool = true,
         plantUMLRequiredFont: String? = nil,
         plantUMLRequireTitle: Bool = false,
         plantUMLDisallowHandwritten: Bool = false,
+        plantUMLRequireStandalone: Bool = false,
+        plantUMLRequireSmetanaForGraphvizDiagrams: Bool = false,
+        sandboxFolderName: String = "sandbox",
+        commonFolderName: String = "common",
+        designCodePath: String? = nil,
         ignoredPaths: [String] = [".git", "node_modules", ".build", "dist", "bin", "obj"]
     ) {
         self.enabled = enabled
@@ -56,9 +68,15 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.checkSQLPrimaryKeys = checkSQLPrimaryKeys
         self.checkSQLForeignKeyIndexes = checkSQLForeignKeyIndexes
         self.checkOpenAPIRefs = checkOpenAPIRefs
+        self.checkMarkdownLinks = checkMarkdownLinks
         self.plantUMLRequiredFont = plantUMLRequiredFont
         self.plantUMLRequireTitle = plantUMLRequireTitle
         self.plantUMLDisallowHandwritten = plantUMLDisallowHandwritten
+        self.plantUMLRequireStandalone = plantUMLRequireStandalone
+        self.plantUMLRequireSmetanaForGraphvizDiagrams = plantUMLRequireSmetanaForGraphvizDiagrams
+        self.sandboxFolderName = sandboxFolderName
+        self.commonFolderName = commonFolderName
+        self.designCodePath = designCodePath
         self.ignoredPaths = ignoredPaths
     }
 
@@ -69,9 +87,15 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         case checkSQLPrimaryKeys
         case checkSQLForeignKeyIndexes
         case checkOpenAPIRefs
+        case checkMarkdownLinks
         case plantUMLRequiredFont
         case plantUMLRequireTitle
         case plantUMLDisallowHandwritten
+        case plantUMLRequireStandalone
+        case plantUMLRequireSmetanaForGraphvizDiagrams
+        case sandboxFolderName
+        case commonFolderName
+        case designCodePath
         case ignoredPaths
     }
 
@@ -83,9 +107,18 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.checkSQLPrimaryKeys = try c.decodeIfPresent(Bool.self, forKey: .checkSQLPrimaryKeys) ?? true
         self.checkSQLForeignKeyIndexes = try c.decodeIfPresent(Bool.self, forKey: .checkSQLForeignKeyIndexes) ?? true
         self.checkOpenAPIRefs = try c.decodeIfPresent(Bool.self, forKey: .checkOpenAPIRefs) ?? true
+        self.checkMarkdownLinks = try c.decodeIfPresent(Bool.self, forKey: .checkMarkdownLinks) ?? true
         self.plantUMLRequiredFont = try c.decodeIfPresent(String.self, forKey: .plantUMLRequiredFont)
         self.plantUMLRequireTitle = try c.decodeIfPresent(Bool.self, forKey: .plantUMLRequireTitle) ?? false
         self.plantUMLDisallowHandwritten = try c.decodeIfPresent(Bool.self, forKey: .plantUMLDisallowHandwritten) ?? false
+        self.plantUMLRequireStandalone = try c.decodeIfPresent(Bool.self, forKey: .plantUMLRequireStandalone) ?? false
+        self.plantUMLRequireSmetanaForGraphvizDiagrams = try c.decodeIfPresent(Bool.self, forKey: .plantUMLRequireSmetanaForGraphvizDiagrams) ?? false
+        let rawSandbox = try c.decodeIfPresent(String.self, forKey: .sandboxFolderName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.sandboxFolderName = rawSandbox.isEmpty ? "sandbox" : rawSandbox
+        let rawCommon = try c.decodeIfPresent(String.self, forKey: .commonFolderName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.commonFolderName = rawCommon.isEmpty ? "common" : rawCommon
+        let rawDC = try c.decodeIfPresent(String.self, forKey: .designCodePath)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.designCodePath = (rawDC?.isEmpty == false) ? rawDC : nil
         self.ignoredPaths = try c.decodeIfPresent([String].self, forKey: .ignoredPaths)
             ?? [".git", "node_modules", ".build", "dist", "bin", "obj"]
     }
@@ -108,14 +141,20 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
     public static let sampleConfigJSON = """
     {
       "enabled": true,
+      "sandboxFolderName": "sandbox",
+      "commonFolderName": "common",
+      "designCodePath": "common/design-code",
       "checkPlantUMLIncludes": true,
       "checkBPMNCallActivities": true,
       "checkSQLPrimaryKeys": true,
       "checkSQLForeignKeyIndexes": true,
       "checkOpenAPIRefs": true,
+      "checkMarkdownLinks": true,
       "plantUMLRequiredFont": null,
       "plantUMLRequireTitle": false,
       "plantUMLDisallowHandwritten": false,
+      "plantUMLRequireStandalone": false,
+      "plantUMLRequireSmetanaForGraphvizDiagrams": false,
       "ignoredPaths": [".git", "node_modules", ".build", "dist", "bin", "obj"]
     }
     """
@@ -202,6 +241,62 @@ public enum WorkspaceLintEngine {
     private static let plantUMLHandwrittenRegex = try! NSRegularExpression(
         pattern: #"(?im)^\s*skinparam\s+handwritten\s+true\b"#
     )
+    private static let plantUMLSmetanaRegex = try! NSRegularExpression(
+        pattern: #"(?im)^\s*!pragma\s+layout\s+smetana\b"#
+    )
+    private static let plantUMLGraphvizTypeRegex = try! NSRegularExpression(
+        pattern: #"(?im)^\s*(?:state|entity|class|abstract\s+class|interface|enum|object|component|package|rectangle|node|cloud|database|folder|frame)\s+"#
+    )
+    private static let plantUMLC4MacroRegex = try! NSRegularExpression(
+        pattern: #"(?m)^\s*(?:Person|Person_Ext|System|System_Ext|SystemDb|SystemQueue|Container|ContainerDb|ContainerQueue|Component|ComponentDb|ComponentQueue)\s*\("#
+    )
+    private static let plantUMLSequenceHintRegex = try! NSRegularExpression(
+        pattern: #"(?im)^\s*(?:participant|actor|autonumber|activate|deactivate|boundary|control|collections)\b|\s*->>?\s*|\s*-->\s*"#
+    )
+    private static let plantUMLActivityHintRegex = try! NSRegularExpression(
+        pattern: #"(?im)^\s*(?:start|stop|end)\s*$|^\s*:[^;]+;"#
+    )
+    private static let markdownLinkRegex = try! NSRegularExpression(
+        pattern: #"!?\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)"#
+    )
+
+    public static func requiresSmetanaLayout(_ content: String) -> Bool {
+        let stripped = stripPlantUMLCommentsAndStyle(content)
+        let full = NSRange(location: 0, length: (stripped as NSString).length)
+        if plantUMLC4MacroRegex.firstMatch(in: stripped, range: full) != nil {
+            return true
+        }
+        if plantUMLGraphvizTypeRegex.firstMatch(in: stripped, range: full) != nil {
+            return true
+        }
+        // Pure sequence/activity diagrams do not require Graphviz dot
+        let hasSeq = plantUMLSequenceHintRegex.firstMatch(in: stripped, range: full) != nil
+        let hasAct = plantUMLActivityHintRegex.firstMatch(in: stripped, range: full) != nil
+        if hasSeq || hasAct {
+            return false
+        }
+        return false
+    }
+
+    public static func hasSmetanaPragma(_ content: String) -> Bool {
+        let full = NSRange(location: 0, length: (content as NSString).length)
+        return plantUMLSmetanaRegex.firstMatch(in: content, range: full) != nil
+    }
+
+    private static func stripPlantUMLCommentsAndStyle(_ content: String) -> String {
+        let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
+        var out: [String] = []
+        var inStyle = false
+        for line in normalized.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("<style>") { inStyle = true; continue }
+            if lower.hasPrefix("</style>") { inStyle = false; continue }
+            if inStyle || trimmed.hasPrefix("'") { continue }
+            out.append(line)
+        }
+        return out.joined(separator: "\n")
+    }
 
     public static func collectFiles(from rootNode: FileTreeNode, ignoredPaths: [String] = []) -> [URL] {
         var urls: [URL] = []
@@ -252,6 +347,11 @@ public enum WorkspaceLintEngine {
             let rel = relativePath(for: standardized, rootPath: rootPath)
             let parts = rel.split(separator: "/").map(String.init)
             if parts.contains(where: { ignoredSet.contains($0) }) { continue }
+            // Also support multi-segment ignoredPaths like "db/generated"
+            if config.ignoredPaths.contains(where: { pattern in
+                let norm = pattern.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                return norm.contains("/") && (rel == norm || rel.hasPrefix(norm + "/"))
+            }) { continue }
 
             let canonical = WorkspaceScanner.canonicalPath(for: standardized)
             let content: String
@@ -264,7 +364,7 @@ public enum WorkspaceLintEngine {
             }
 
             let mode = BPMNSupport.detectMode(for: standardized, content: content)
-            guard mode == .plantUML || mode == .bpmn || mode == .sqlDDL || mode == .swagger else {
+            guard mode == .plantUML || mode == .bpmn || mode == .sqlDDL || mode == .swagger || mode == .markdown else {
                 continue
             }
             if mode == .bpmn {
@@ -332,6 +432,9 @@ public enum WorkspaceLintEngine {
         case .swagger:
             guard config.checkOpenAPIRefs else { return [] }
             return lintOpenAPI(url: standardized, rel: rel, content: content)
+        case .markdown:
+            guard config.checkMarkdownLinks else { return [] }
+            return lintMarkdownLinks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot)
         default:
             return []
         }
@@ -454,6 +557,109 @@ public enum WorkspaceLintEngine {
             }
         }
 
+        if config.plantUMLRequireStandalone {
+            for (idx, line) in lines.enumerated() {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("'") { continue }
+                let ns = line as NSString
+                let range = NSRange(location: 0, length: ns.length)
+                if let m = includeDirectiveRegex.firstMatch(in: line, range: range), m.numberOfRanges >= 2 {
+                    let target = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                    if target.hasPrefix("<") && target.contains(">") { continue }
+                    issues.append(WorkspaceLintIssue(
+                        id: "puml-standalone:\(rel):\(idx + 1):\(target)",
+                        ruleID: "puml-standalone",
+                        severity: .warning,
+                        filePath: url.path,
+                        relativePath: rel,
+                        line: idx + 1,
+                        message: "External !include '\(target)' breaks standalone diagram portability.",
+                        suggestion: "Inline the required styling or definitions so this diagram renders identically everywhere."
+                    ))
+                }
+            }
+        }
+
+        if config.plantUMLRequireSmetanaForGraphvizDiagrams {
+            if requiresSmetanaLayout(content) && !hasSmetanaPragma(content) {
+                issues.append(WorkspaceLintIssue(
+                    id: "puml-smetana:\(rel)",
+                    ruleID: "puml-smetana-required",
+                    severity: .warning,
+                    filePath: url.path,
+                    relativePath: rel,
+                    line: 1,
+                    message: "Non-sequence/non-activity diagram is missing '!pragma layout smetana'.",
+                    suggestion: "Add `!pragma layout smetana` inside `' === Design Code Overrides ===` for Graphviz-free rendering."
+                ))
+            }
+        }
+
+        return issues
+    }
+
+    // MARK: - Markdown Links Rules
+
+    private static func lintMarkdownLinks(
+        url: URL,
+        rel: String,
+        content: String,
+        workspaceRoot: URL?
+    ) -> [WorkspaceLintIssue] {
+        var issues: [WorkspaceLintIssue] = []
+        let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let fileDir = url.deletingLastPathComponent()
+        var inCodeFence = false
+
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            if inCodeFence { continue }
+
+            let ns = line as NSString
+            let matches = markdownLinkRegex.matches(in: line, range: NSRange(location: 0, length: ns.length))
+            for m in matches where m.numberOfRanges >= 2 {
+                var rawTarget = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                if rawTarget.isEmpty || rawTarget.hasPrefix("#") { continue }
+                let lower = rawTarget.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://")
+                    || lower.hasPrefix("mailto:") || lower.hasPrefix("file://")
+                    || lower.hasPrefix("tel:") || lower.hasPrefix("data:")
+                    || lower.hasPrefix("conversation://") {
+                    continue
+                }
+                if rawTarget.hasPrefix("<") && rawTarget.hasSuffix(">") {
+                    rawTarget = String(rawTarget.dropFirst().dropLast())
+                }
+                if let hashIdx = rawTarget.firstIndex(of: "#") {
+                    rawTarget = String(rawTarget[..<hashIdx])
+                }
+                if let qIdx = rawTarget.firstIndex(of: "?") {
+                    rawTarget = String(rawTarget[..<qIdx])
+                }
+                if rawTarget.isEmpty { continue }
+                let decoded = rawTarget.removingPercentEncoding ?? rawTarget
+                let candidate = decoded.hasPrefix("/")
+                    ? (workspaceRoot?.appendingPathComponent(String(decoded.dropFirst())).standardizedFileURL ?? URL(fileURLWithPath: decoded))
+                    : fileDir.appendingPathComponent(decoded).standardizedFileURL
+
+                if !FileManager.default.fileExists(atPath: candidate.path) {
+                    issues.append(WorkspaceLintIssue(
+                        id: "md-link:\(rel):\(idx + 1):\(rawTarget)",
+                        ruleID: "md-broken-link",
+                        severity: .warning,
+                        filePath: url.path,
+                        relativePath: rel,
+                        line: idx + 1,
+                        message: "Broken relative Markdown link '\(rawTarget)'.",
+                        suggestion: "Update the path or create the referenced file relative to \(fileDir.lastPathComponent)/."
+                    ))
+                }
+            }
+        }
         return issues
     }
 

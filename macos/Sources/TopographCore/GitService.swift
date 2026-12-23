@@ -90,6 +90,17 @@ public struct GitCommitEntry: Identifiable, Sendable, Equatable {
     public let subject: String
     public let refs: [String]
 
+    public var isPromoteCommit: Bool {
+        subject.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("promote(")
+    }
+
+    public var isoDate: String {
+        guard timestamp > 0 else { return "" }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+    }
+
     public init(
         hash: String,
         shortHash: String,
@@ -171,14 +182,181 @@ public struct GitCommandResult: Sendable, Equatable {
 }
 
 public struct GitFileLastCommit: Sendable, Equatable {
+    public let hash: String
+    public let shortHash: String
+    public let authorName: String
     public let timestamp: Int64
     public let relativeDate: String
     public let subject: String
+    public let isPromoteCommit: Bool
 
-    public init(timestamp: Int64, relativeDate: String, subject: String) {
+    public var isoDate: String {
+        guard timestamp > 0 else { return "" }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+    }
+
+    public init(
+        hash: String = "",
+        shortHash: String = "",
+        authorName: String = "",
+        timestamp: Int64,
+        relativeDate: String,
+        subject: String
+    ) {
+        self.hash = hash
+        self.shortHash = shortHash.isEmpty ? String(hash.prefix(7)) : shortHash
+        self.authorName = authorName
         self.timestamp = timestamp
         self.relativeDate = relativeDate
         self.subject = subject
+        self.isPromoteCommit = subject.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("promote(")
+    }
+}
+
+public struct GitDetailedCommit: Sendable, Equatable {
+    public let hash: String
+    public let shortHash: String
+    public let authorName: String
+    public let timestamp: Int64
+    public let isoDate: String
+    public let relativeDate: String
+    public let subject: String
+    public let body: String
+    public let promotedFrom: String?
+    public let isPromoteCommit: Bool
+
+    public init(
+        hash: String,
+        shortHash: String,
+        authorName: String,
+        timestamp: Int64,
+        relativeDate: String,
+        subject: String,
+        body: String
+    ) {
+        self.hash = hash
+        self.shortHash = shortHash
+        self.authorName = authorName
+        self.timestamp = timestamp
+        if timestamp > 0 {
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime]
+            self.isoDate = fmt.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+        } else {
+            self.isoDate = ""
+        }
+        self.relativeDate = relativeDate
+        self.subject = subject
+        self.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        var detectedFrom: String?
+        for line in self.body.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.lowercased().hasPrefix("promoted-from:") {
+                let val = String(trimmed.dropFirst("promoted-from:".count)).trimmingCharacters(in: .whitespaces)
+                if !val.isEmpty {
+                    detectedFrom = val
+                    break
+                }
+            }
+        }
+        self.promotedFrom = detectedFrom
+        self.isPromoteCommit = subject.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("promote(") || detectedFrom != nil
+    }
+}
+
+public struct GitFileProvenance: Sendable, Equatable {
+    public let relativePath: String
+    public let workingStatus: GitChangeStatus?
+    public let latestCommit: GitDetailedCommit?
+    public let latestPromoteCommit: GitDetailedCommit?
+    public let isPromotedAhead: Bool
+    public let recentCommits: [GitDetailedCommit]
+
+    public init(
+        relativePath: String,
+        workingStatus: GitChangeStatus?,
+        latestCommit: GitDetailedCommit?,
+        latestPromoteCommit: GitDetailedCommit?,
+        recentCommits: [GitDetailedCommit]
+    ) {
+        self.relativePath = relativePath
+        self.workingStatus = workingStatus
+        self.latestCommit = latestCommit
+        self.latestPromoteCommit = latestPromoteCommit
+        self.isPromotedAhead = latestCommit?.isPromoteCommit == true
+        self.recentCommits = recentCommits
+    }
+}
+
+public struct GitPromotedFilePair: Sendable, Equatable {
+    public let sourceRelativePath: String
+    public let destinationRelativePath: String
+    public let sourceURL: URL
+    public let destinationURL: URL
+    public let moduleName: String
+    public let replacedExistingBaseline: Bool
+
+    public init(
+        sourceRelativePath: String,
+        destinationRelativePath: String,
+        sourceURL: URL,
+        destinationURL: URL,
+        moduleName: String,
+        replacedExistingBaseline: Bool
+    ) {
+        self.sourceRelativePath = sourceRelativePath
+        self.destinationRelativePath = destinationRelativePath
+        self.sourceURL = sourceURL
+        self.destinationURL = destinationURL
+        self.moduleName = moduleName
+        self.replacedExistingBaseline = replacedExistingBaseline
+    }
+}
+
+public struct GitPromotionResult: Sendable, Equatable {
+    public let promotedFiles: [GitPromotedFilePair]
+    public let commitHash: String?
+    public let commitShortHash: String?
+    public let commitSubject: String?
+    public let commitTimestamp: Int64?
+    public let warnings: [String]
+
+    public init(
+        promotedFiles: [GitPromotedFilePair],
+        commitHash: String?,
+        commitShortHash: String?,
+        commitSubject: String?,
+        commitTimestamp: Int64?,
+        warnings: [String] = []
+    ) {
+        self.promotedFiles = promotedFiles
+        self.commitHash = commitHash
+        self.commitShortHash = commitShortHash
+        self.commitSubject = commitSubject
+        self.commitTimestamp = commitTimestamp
+        self.warnings = warnings
+    }
+}
+
+public enum GitPromotionError: LocalizedError, Sendable {
+    case emptySelection
+    case invalidSandboxPath(String)
+    case fileOperationFailed(String)
+    case gitCommitFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptySelection:
+            return "No sandbox files were selected to promote."
+        case .invalidSandboxPath(let path):
+            return "'\(path)' is not inside a module sandbox folder (<module>/<sandbox>/<file>)."
+        case .fileOperationFailed(let detail):
+            return "Failed to promote file: \(detail)"
+        case .gitCommitFailed(let detail):
+            return "Files were promoted, but creating the Git commit failed: \(detail)"
+        }
     }
 }
 
@@ -342,10 +520,10 @@ public enum GitService {
         )
     }
 
-    /// Fetches the most recent commit date & subject for every tracked file using a single `git log` pass.
+    /// Fetches the most recent commit hash, author, date & subject for every tracked file using a single `git log` pass.
     public static func fetchFileLastCommits(repoRootURL: URL, maxCommits: Int = 500) -> [String: GitFileLastCommit] {
         let logRes = runGit(
-            ["log", "-m", "--first-parent", "-n", "\(maxCommits)", "--name-only", "-z", "--format=%x1e%at%x1f%ar%x1f%s%x1f"],
+            ["log", "-m", "--first-parent", "-n", "\(maxCommits)", "--name-only", "-z", "--format=%x1e%H%x1f%h%x1f%an%x1f%at%x1f%ar%x1f%s%x1f"],
             workingDirectory: repoRootURL
         )
         guard logRes.exitCode == 0, !logRes.stdout.isEmpty else { return [:] }
@@ -360,11 +538,21 @@ public enum GitService {
             guard let headerData = tokens.first,
                   let headerStr = String(data: Data(headerData), encoding: .utf8) else { continue }
             let fields = headerStr.split(separator: "\u{001F}", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 3 else { continue }
-            let timestamp = Int64(fields[0]) ?? 0
-            let relativeDate = fields[1]
-            let subject = fields[2]
-            let commitInfo = GitFileLastCommit(timestamp: timestamp, relativeDate: relativeDate, subject: subject)
+            guard fields.count >= 6 else { continue }
+            let hash = fields[0]
+            let shortHash = fields[1]
+            let authorName = fields[2]
+            let timestamp = Int64(fields[3]) ?? 0
+            let relativeDate = fields[4]
+            let subject = fields[5]
+            let commitInfo = GitFileLastCommit(
+                hash: hash,
+                shortHash: shortHash,
+                authorName: authorName,
+                timestamp: timestamp,
+                relativeDate: relativeDate,
+                subject: subject
+            )
 
             for pathSlice in tokens.dropFirst() where !pathSlice.isEmpty {
                 guard let rawPath = String(data: Data(pathSlice), encoding: .utf8) else { continue }
@@ -377,6 +565,224 @@ public enum GitService {
             }
         }
         return result
+    }
+
+    public static func fileProvenance(fileURL: URL, repoRootURL: URL, maxCommits: Int = 20) -> GitFileProvenance? {
+        guard let relPath = relativePath(for: fileURL, repoRootURL: repoRootURL), !relPath.isEmpty else {
+            return nil
+        }
+
+        let statusRes = runGit(["status", "--porcelain=v1", "-z", "--", relPath], workingDirectory: repoRootURL)
+        let workingStatus = parsePorcelainStatus(statusRes.stdout, repoRootURL: repoRootURL).first?.effectiveStatus
+
+        let detailedFormat = "%x1e%H%x1f%h%x1f%an%x1f%at%x1f%ar%x1f%s%x1f%b"
+        let logRes = runGit(
+            ["log", "--follow", "-n", "\(max(1, maxCommits))", "--format=\(detailedFormat)", "--", relPath],
+            workingDirectory: repoRootURL
+        )
+        let recent = logRes.exitCode == 0 ? parseDetailedCommitLog(logRes.stdout) : []
+        var latestPromote = recent.first(where: { $0.isPromoteCommit })
+
+        if latestPromote == nil {
+            let promoteRes = runGit(
+                ["log", "--follow", "--grep=^promote(\\|Promoted-From:", "-i", "-n", "1", "--format=\(detailedFormat)", "--", relPath],
+                workingDirectory: repoRootURL
+            )
+            if promoteRes.exitCode == 0 {
+                latestPromote = parseDetailedCommitLog(promoteRes.stdout).first
+            }
+        }
+
+        return GitFileProvenance(
+            relativePath: relPath,
+            workingStatus: workingStatus,
+            latestCommit: recent.first,
+            latestPromoteCommit: latestPromote,
+            recentCommits: recent
+        )
+    }
+
+    /// Promotes files from `<module>/<sandboxFolderName>/<subpath>` to `<module>/<subpath>`,
+    /// removing the sandbox source copy while preserving the sandbox folder itself,
+    /// and optionally creates an atomic Git `promote(<module>): ...` commit with `Promoted-From:` trailers.
+    public static func promoteSandboxFiles(
+        sandboxFileURLs: [URL],
+        workspaceRoot: URL,
+        sandboxFolderName: String = "sandbox",
+        summary: String? = nil,
+        createCommit: Bool = true
+    ) throws -> GitPromotionResult {
+        guard !sandboxFileURLs.isEmpty else {
+            throw GitPromotionError.emptySelection
+        }
+
+        let cleanSandboxName = sandboxFolderName.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let effectiveSandboxName = cleanSandboxName.isEmpty ? "sandbox" : cleanSandboxName
+        let wsRoot = workspaceRoot.standardizedFileURL
+        let wsCanonical = WorkspaceScanner.canonicalPath(for: wsRoot)
+        let wsPrefix = wsCanonical.hasSuffix("/") ? wsCanonical : wsCanonical + "/"
+        let fm = FileManager.default
+
+        // Expand directories if any were passed
+        var expandedFiles: [URL] = []
+        var seenCanon = Set<String>()
+        for rawURL in sandboxFileURLs {
+            let std = rawURL.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: std.path, isDirectory: &isDir) else {
+                throw GitPromotionError.fileOperationFailed("File does not exist: \(std.path)")
+            }
+            if isDir.boolValue {
+                if let enumerator = fm.enumerator(at: std, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+                    for case let child as URL in enumerator {
+                        var childIsDir: ObjCBool = false
+                        if fm.fileExists(atPath: child.path, isDirectory: &childIsDir), !childIsDir.boolValue {
+                            let c = WorkspaceScanner.canonicalPath(for: child)
+                            if seenCanon.insert(c).inserted {
+                                expandedFiles.append(child.standardizedFileURL)
+                            }
+                        }
+                    }
+                }
+            } else {
+                let c = WorkspaceScanner.canonicalPath(for: std)
+                if seenCanon.insert(c).inserted {
+                    expandedFiles.append(std)
+                }
+            }
+        }
+
+        guard !expandedFiles.isEmpty else {
+            throw GitPromotionError.emptySelection
+        }
+
+        var pairs: [GitPromotedFilePair] = []
+        for srcURL in expandedFiles {
+            let srcCanonical = WorkspaceScanner.canonicalPath(for: srcURL)
+            guard srcCanonical.hasPrefix(wsPrefix) else {
+                throw GitPromotionError.invalidSandboxPath(srcURL.path)
+            }
+            let rel = String(srcCanonical.dropFirst(wsPrefix.count))
+            let parts = rel.split(separator: "/").map(String.init)
+            // Must be <module>/<sandbox>/<subpath...> (at least 3 segments; top-level sandbox/<file> has no module)
+            guard parts.count >= 3, parts[1] == effectiveSandboxName else {
+                throw GitPromotionError.invalidSandboxPath(rel)
+            }
+            let moduleName = parts[0]
+            let subParts = Array(parts.dropFirst(2))
+            let dstRel = ([moduleName] + subParts).joined(separator: "/")
+            let dstURL = wsRoot.appendingPathComponent(dstRel).standardizedFileURL
+            let replaced = fm.fileExists(atPath: dstURL.path)
+            pairs.append(GitPromotedFilePair(
+                sourceRelativePath: rel,
+                destinationRelativePath: dstRel,
+                sourceURL: srcURL,
+                destinationURL: dstURL,
+                moduleName: moduleName,
+                replacedExistingBaseline: replaced
+            ))
+        }
+
+        // Perform atomic write to destination and remove source sandbox file
+        for pair in pairs {
+            do {
+                let data = try Data(contentsOf: pair.sourceURL)
+                try fm.createDirectory(at: pair.destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: pair.destinationURL, options: .atomic)
+                try fm.removeItem(at: pair.sourceURL)
+            } catch {
+                throw GitPromotionError.fileOperationFailed("\(pair.sourceRelativePath) → \(pair.destinationRelativePath): \(error.localizedDescription)")
+            }
+        }
+
+        // Optional atomic Git commit
+        guard createCommit else {
+            return GitPromotionResult(
+                promotedFiles: pairs,
+                commitHash: nil,
+                commitShortHash: nil,
+                commitSubject: nil,
+                commitTimestamp: nil
+            )
+        }
+
+        let topRes = runGit(["rev-parse", "--show-toplevel"], workingDirectory: wsRoot)
+        guard topRes.exitCode == 0,
+              let rootStr = String(data: topRes.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rootStr.isEmpty else {
+            return GitPromotionResult(
+                promotedFiles: pairs,
+                commitHash: nil,
+                commitShortHash: nil,
+                commitSubject: nil,
+                commitTimestamp: nil,
+                warnings: ["Workspace is not a Git repository; files promoted without creating a commit."]
+            )
+        }
+        let repoRoot = URL(fileURLWithPath: rootStr, isDirectory: true).standardizedFileURL
+
+        let uniqueModules = Array(Set(pairs.map(\.moduleName))).sorted()
+        let scope = uniqueModules.count == 1 ? uniqueModules[0] : "workspace"
+        let trimmedSummary = summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subjectText: String
+        if !trimmedSummary.isEmpty {
+            if trimmedSummary.lowercased().hasPrefix("promote(") {
+                subjectText = trimmedSummary
+            } else {
+                subjectText = "promote(\(scope)): \(trimmedSummary)"
+            }
+        } else if pairs.count == 1 {
+            let action = pairs[0].replacedExistingBaseline ? "update" : "add"
+            let fileName = pairs[0].destinationURL.lastPathComponent
+            subjectText = "promote(\(scope)): \(action) \(fileName)"
+        } else {
+            subjectText = "promote(\(scope)): promote \(pairs.count) file(s) from \(effectiveSandboxName)"
+        }
+
+        var pathArgs: [String] = []
+        for pair in pairs {
+            if let dstRepoRel = relativePath(for: pair.destinationURL, repoRootURL: repoRoot) {
+                pathArgs.append(dstRepoRel)
+            }
+            // Source was already removed; compute relative path directly from repo root
+            let srcCanonical = WorkspaceScanner.canonicalPath(for: pair.sourceURL)
+            let repoCanonical = WorkspaceScanner.canonicalPath(for: repoRoot)
+            let repoPrefix = repoCanonical.hasSuffix("/") ? repoCanonical : repoCanonical + "/"
+            if srcCanonical.hasPrefix(repoPrefix) {
+                pathArgs.append(String(srcCanonical.dropFirst(repoPrefix.count)))
+            }
+        }
+
+        let stageRes = runGit(["add", "-A", "--"] + pathArgs, workingDirectory: repoRoot)
+        guard stageRes.exitCode == 0 else {
+            let err = String(data: stageRes.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "git add failed"
+            throw GitPromotionError.gitCommitFailed(err)
+        }
+
+        let trailerLines = pairs.map { "Promoted-From: \($0.sourceRelativePath)" }.joined(separator: "\n")
+        let fullMessage = "\(subjectText)\n\n\(trailerLines)"
+        let commitRes = runGit(["commit", "-m", fullMessage, "--"] + pathArgs, workingDirectory: repoRoot)
+        guard commitRes.exitCode == 0 else {
+            let err = String(data: commitRes.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? String(data: commitRes.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? "git commit failed"
+            throw GitPromotionError.gitCommitFailed(err)
+        }
+
+        let hashRes = runGit(["rev-parse", "HEAD"], workingDirectory: repoRoot)
+        let shortRes = runGit(["rev-parse", "--short", "HEAD"], workingDirectory: repoRoot)
+        let tsRes = runGit(["log", "-1", "--format=%at"], workingDirectory: repoRoot)
+        let fullHash = (String(data: hashRes.stdout, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let shortHash = (String(data: shortRes.stdout, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ts = Int64((String(data: tsRes.stdout, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+
+        return GitPromotionResult(
+            promotedFiles: pairs,
+            commitHash: fullHash.isEmpty ? nil : fullHash,
+            commitShortHash: shortHash.isEmpty ? nil : shortHash,
+            commitSubject: subjectText,
+            commitTimestamp: ts
+        )
     }
 
     public static func fileCommits(fileURL: URL, repoRootURL: URL, maxCommits: Int = 30) -> [GitCommitEntry] {
@@ -736,6 +1142,28 @@ public enum GitService {
                 relativeDate: fields[4],
                 subject: fields[6],
                 refs: refs
+            ))
+        }
+        return entries
+    }
+
+    private static func parseDetailedCommitLog(_ data: Data) -> [GitDetailedCommit] {
+        guard !data.isEmpty else { return [] }
+        var entries: [GitDetailedCommit] = []
+        let records = data.split(separator: 0x1e, omittingEmptySubsequences: true)
+        for slice in records {
+            guard let raw = String(data: Data(slice), encoding: .utf8) else { continue }
+            let fields = raw.split(separator: "\u{001F}", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 6 else { continue }
+            let body = fields.count >= 7 ? fields.dropFirst(6).joined(separator: "\u{001F}") : ""
+            entries.append(GitDetailedCommit(
+                hash: fields[0],
+                shortHash: fields[1],
+                authorName: fields[2],
+                timestamp: Int64(fields[3]) ?? 0,
+                relativeDate: fields[4],
+                subject: fields[5],
+                body: body
             ))
         }
         return entries

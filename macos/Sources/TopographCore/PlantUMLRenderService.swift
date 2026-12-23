@@ -165,6 +165,27 @@ private final class PicoWebProcessRegistry: @unchecked Sendable {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
+    static func terminateAllOwnedByCurrentProcess() {
+        let myPID = getpid()
+        fileLock.lock()
+        let records = loadRecords()
+        var kept: [RecordedPicoWebPID] = []
+        var owned: [pid_t] = []
+        for rec in records {
+            if rec.parentPID == myPID {
+                owned.append(rec.childPID)
+            } else if Darwin.kill(rec.childPID, 0) == 0 {
+                kept.append(rec)
+            }
+        }
+        saveRecords(kept)
+        fileLock.unlock()
+
+        for pid in owned {
+            terminatePIDIfMatches(pid)
+        }
+    }
+
     static func reapOrphans() {
         let myPID = getpid()
 
@@ -224,6 +245,8 @@ private final class PicoWebProcessRegistry: @unchecked Sendable {
 public actor PlantUMLRenderService {
     private var serverProcess: Process?
     private var serverPort: Int?
+    private var launchGeneration: UInt64 = 0
+    private var launchTask: Task<Int, Error>?
     private let processRegistry = PicoWebProcessRegistry()
     private let session: URLSession
 
@@ -251,13 +274,23 @@ public actor PlantUMLRenderService {
         PicoWebProcessRegistry.reapOrphans()
     }
 
+    public static func terminateAllOwnedPicoWebProcesses() {
+        PicoWebProcessRegistry.terminateAllOwnedByCurrentProcess()
+    }
+
     private func terminateServerImmediately() {
+        launchGeneration &+= 1
+        launchTask?.cancel()
+        launchTask = nil
         serverProcess = nil
         serverPort = nil
         processRegistry.terminateSynchronously()
     }
 
     public func shutdown() async {
+        launchGeneration &+= 1
+        launchTask?.cancel()
+        launchTask = nil
         serverProcess = nil
         serverPort = nil
         processRegistry.terminateSynchronously()
@@ -642,8 +675,32 @@ public actor PlantUMLRenderService {
         if let proc = serverProcess, proc.isRunning, let port = serverPort {
             return port
         }
+        if let existing = launchTask {
+            return try await existing.value
+        }
 
-        terminateServerImmediately()
+        let gen = launchGeneration
+        let task = Task<Int, Error> {
+            defer { self.clearLaunchTask(forGeneration: gen) }
+            return try await self.startServerProcessInternal(generation: gen)
+        }
+        launchTask = task
+        return try await task.value
+    }
+
+    private func clearLaunchTask(forGeneration gen: UInt64) {
+        if launchGeneration == gen {
+            launchTask = nil
+        }
+    }
+
+    private func startServerProcessInternal(generation gen: UInt64) async throws -> Int {
+        guard launchGeneration == gen && !Task.isCancelled else {
+            throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
+        }
+        processRegistry.terminateSynchronously()
+        serverProcess = nil
+        serverPort = nil
         let paths = try resolveRuntimePaths()
         let port = try allocateEphemeralPort()
 
@@ -654,11 +711,17 @@ public actor PlantUMLRenderService {
                 "-Xmx1024m",
                 "-jar", paths.jarPath,
                 "-picoweb:\(port):127.0.0.1"
-            ], port: port)
+            ], port: port, generation: gen)
             return port
         } catch {
+            if launchGeneration != gen || Task.isCancelled {
+                processRegistry.terminateSynchronously()
+                throw error
+            }
             // Fallback for older PlantUML builds that only accept `-picoweb:<port>`
-            terminateServerImmediately()
+            processRegistry.terminateSynchronously()
+            serverProcess = nil
+            serverPort = nil
             let fallbackPort = try allocateEphemeralPort()
             try await launchPicoWeb(paths: paths, arguments: [
                 "-Djava.awt.headless=true",
@@ -666,12 +729,15 @@ public actor PlantUMLRenderService {
                 "-Xmx1024m",
                 "-jar", paths.jarPath,
                 "-picoweb:\(fallbackPort)"
-            ], port: fallbackPort)
+            ], port: fallbackPort, generation: gen)
             return fallbackPort
         }
     }
 
-    private func launchPicoWeb(paths: RuntimePaths, arguments: [String], port: Int) async throws {
+    private func launchPicoWeb(paths: RuntimePaths, arguments: [String], port: Int, generation gen: UInt64) async throws {
+        if launchGeneration != gen || Task.isCancelled {
+            throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: paths.javaPath)
         process.arguments = arguments
@@ -682,12 +748,22 @@ public actor PlantUMLRenderService {
         process.standardError = stderrPipe
 
         try process.run()
+        guard launchGeneration == gen && !Task.isCancelled else {
+            process.terminate()
+            throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
+        }
         self.serverProcess = process
         self.serverPort = port
         processRegistry.register(process: process, port: port)
 
         let deadline = Date().addingTimeInterval(6.0)
         while Date() < deadline {
+            if launchGeneration != gen || Task.isCancelled {
+                processRegistry.terminateSynchronously()
+                self.serverProcess = nil
+                self.serverPort = nil
+                throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
+            }
             if !process.isRunning {
                 let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
                 let errText = String(data: errData, encoding: .utf8) ?? "Process terminated unexpectedly."

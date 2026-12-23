@@ -4,7 +4,7 @@ public enum TopographCLI {
     public static let version = "2.0.0"
 
     private static let handledSubcommands: Set<String> = [
-        "render", "validate", "encode", "templates", "extract-ddl", "help", "--help", "-h", "--version", "-v"
+        "render", "validate", "encode", "templates", "extract-ddl", "diff", "promote", "provenance", "mcp", "help", "--help", "-h", "--version", "-v"
     ]
 
     public static func shouldHandle(arguments: [String]) -> Bool {
@@ -134,12 +134,38 @@ public enum TopographCLI {
         }
     }
 
+    public struct DiffCommandOptions: Sendable, Equatable {
+        public var basePath: String
+        public var targetPath: String
+        public var outputFormat: String
+        public var jsonOutput: Bool
+    }
+
+    public struct PromoteCommandOptions: Sendable, Equatable {
+        public var paths: [String]
+        public var workspacePath: String?
+        public var message: String?
+        public var createCommit: Bool
+        public var jsonOutput: Bool
+    }
+
+    public struct ProvenanceCommandOptions: Sendable, Equatable {
+        public var path: String
+        public var workspacePath: String?
+        public var limit: Int
+        public var jsonOutput: Bool
+    }
+
     public enum CLICommand: Sendable, Equatable {
         case render(RenderCommandOptions)
         case validate(ValidateCommandOptions)
         case encode(EncodeCommandOptions)
         case templates(TemplatesCommandOptions)
         case extractDDL(ExtractDDLCommandOptions)
+        case diff(DiffCommandOptions)
+        case promote(PromoteCommandOptions)
+        case provenance(ProvenanceCommandOptions)
+        case mcp
         case help
         case version
     }
@@ -190,6 +216,14 @@ public enum TopographCLI {
             return try parseTemplates(tail)
         case "extract-ddl":
             return try parseExtractDDL(tail)
+        case "diff":
+            return try parseDiff(tail)
+        case "promote":
+            return try parsePromote(tail)
+        case "provenance":
+            return try parseProvenance(tail)
+        case "mcp":
+            return .mcp
         default:
             throw CLIParseError.invalidArguments("Unknown subcommand '\(arguments[1])'. Run `topograph --help` for usage.")
         }
@@ -489,6 +523,92 @@ public enum TopographCLI {
         return .extractDDL(ExtractDDLCommandOptions(inputPath: inputPath, outputPath: outputPath, idempotent: idempotent, jsonOutput: jsonOutput))
     }
 
+    private static func parseDiff(_ args: [String]) throws -> CLICommand {
+        var positionals: [String] = []
+        var format = "markdown"
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--format", "-f":
+                format = try requireValue(for: arg, args: args, idx: &idx).lowercased()
+            case "--json":
+                jsonOutput = true
+                format = "json"
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `diff`.") }
+                positionals.append(arg)
+            }
+            idx += 1
+        }
+        guard positionals.count == 2 else {
+            throw CLIParseError.invalidArguments("Usage: topograph diff <base> <target> [--format json|markdown] [--json]")
+        }
+        return .diff(DiffCommandOptions(basePath: positionals[0], targetPath: positionals[1], outputFormat: format, jsonOutput: jsonOutput))
+    }
+
+    private static func parsePromote(_ args: [String]) throws -> CLICommand {
+        var paths: [String] = []
+        var workspacePath: String?
+        var message: String?
+        var createCommit = true
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--workspace", "-w":
+                workspacePath = try requireValue(for: arg, args: args, idx: &idx)
+            case "--message", "-m":
+                message = try requireValue(for: arg, args: args, idx: &idx)
+            case "--no-commit":
+                createCommit = false
+            case "--json":
+                jsonOutput = true
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `promote`.") }
+                paths.append(arg)
+            }
+            idx += 1
+        }
+        guard !paths.isEmpty else {
+            throw CLIParseError.invalidArguments("Usage: topograph promote <sandbox-file-or-dir>... [--workspace <dir>] [--message <msg>] [--no-commit] [--json]")
+        }
+        return .promote(PromoteCommandOptions(paths: paths, workspacePath: workspacePath, message: message, createCommit: createCommit, jsonOutput: jsonOutput))
+    }
+
+    private static func parseProvenance(_ args: [String]) throws -> CLICommand {
+        var path: String?
+        var workspacePath: String?
+        var limit = 15
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--workspace", "-w":
+                workspacePath = try requireValue(for: arg, args: args, idx: &idx)
+            case "--limit", "-n":
+                let val = try requireValue(for: arg, args: args, idx: &idx)
+                limit = max(1, Int(val) ?? 15)
+            case "--json":
+                jsonOutput = true
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `provenance`.") }
+                path = arg
+            }
+            idx += 1
+        }
+        guard let path else {
+            throw CLIParseError.invalidArguments("Usage: topograph provenance <file-or-dir> [--workspace <dir>] [--limit N] [--json]")
+        }
+        return .provenance(ProvenanceCommandOptions(path: path, workspacePath: workspacePath, limit: limit, jsonOutput: jsonOutput))
+    }
+
     private static func requireValue(for flag: String, args: [String], idx: inout Int) throws -> String {
         let nextIdx = idx + 1
         guard nextIdx < args.count else {
@@ -575,6 +695,15 @@ public enum TopographCLI {
                 return await executeRender(opts, stdinData: stdinData)
             case .extractDDL(let opts):
                 return executeExtractDDL(opts)
+            case .diff(let opts):
+                return executeDiff(opts)
+            case .promote(let opts):
+                return executePromote(opts)
+            case .provenance(let opts):
+                return executeProvenance(opts)
+            case .mcp:
+                let server = TopographMCPServer()
+                return await server.runStdio()
             }
         } catch {
             return handleError(error, jsonOutput: wantsJSON)
@@ -849,6 +978,104 @@ public enum TopographCLI {
         }
     }
 
+    private static func executeDiff(_ opts: DiffCommandOptions) -> Int32 {
+        do {
+            let baseURL = URL(fileURLWithPath: (opts.basePath as NSString).expandingTildeInPath).standardizedFileURL
+            let targetURL = URL(fileURLWithPath: (opts.targetPath as NSString).expandingTildeInPath).standardizedFileURL
+            let res = try TopographDiffRunner.diffFiles(baseURL: baseURL, targetURL: targetURL)
+            if opts.jsonOutput || opts.outputFormat == "json" {
+                var payload = res.toDictionary()
+                payload["ok"] = true
+                printJSON(payload)
+            } else {
+                print(res.toMarkdown(), terminator: "")
+            }
+            return 0
+        } catch {
+            return handleError(error, jsonOutput: opts.jsonOutput)
+        }
+    }
+
+    private static func executePromote(_ opts: PromoteCommandOptions) -> Int32 {
+        do {
+            let cwdURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
+            let wsURL = opts.workspacePath.map {
+                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+            } ?? cwdURL
+            let (cfg, _) = TopographLintConfig.load(workspaceURL: wsURL)
+            let urls = opts.paths.map { raw -> URL in
+                let exp = (raw as NSString).expandingTildeInPath
+                return exp.hasPrefix("/") ? URL(fileURLWithPath: exp).standardizedFileURL : wsURL.appendingPathComponent(exp).standardizedFileURL
+            }
+            let result = try GitService.promoteSandboxFiles(
+                sandboxFileURLs: urls,
+                workspaceRoot: wsURL,
+                sandboxFolderName: cfg.sandboxFolderName,
+                summary: opts.message,
+                createCommit: opts.createCommit
+            )
+            if opts.jsonOutput {
+                var payload: [String: Any] = [
+                    "ok": true,
+                    "promotedCount": result.promotedFiles.count,
+                    "promotedFiles": result.promotedFiles.map { ["from": $0.sourceRelativePath, "to": $0.destinationRelativePath, "module": $0.moduleName, "replacedExistingBaseline": $0.replacedExistingBaseline] },
+                    "warnings": result.warnings
+                ]
+                if let h = result.commitHash { payload["commitHash"] = h }
+                if let sh = result.commitShortHash { payload["commitShortHash"] = sh }
+                if let s = result.commitSubject { payload["commitSubject"] = s }
+                printJSON(payload)
+            } else {
+                for p in result.promotedFiles {
+                    print("Promoted \(p.sourceRelativePath) → \(p.destinationRelativePath)")
+                }
+                if let sh = result.commitShortHash, let s = result.commitSubject {
+                    print("Committed \(sh): \(s)")
+                }
+            }
+            return 0
+        } catch {
+            return handleError(error, jsonOutput: opts.jsonOutput)
+        }
+    }
+
+    private static func executeProvenance(_ opts: ProvenanceCommandOptions) -> Int32 {
+        let targetURL = URL(fileURLWithPath: (opts.path as NSString).expandingTildeInPath).standardizedFileURL
+        let wsURL = opts.workspacePath.map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        } ?? targetURL.deletingLastPathComponent()
+        let snap = GitService.inspectRepository(workspaceURL: wsURL, maxCommits: 5)
+        guard snap.isGitRepo, let repoRoot = snap.repoRootURL else {
+            return handleError(CLIExecutionError.ioError("Not inside a Git repository: \(wsURL.path)"), jsonOutput: opts.jsonOutput)
+        }
+        guard let prov = GitService.fileProvenance(fileURL: targetURL, repoRootURL: repoRoot, maxCommits: opts.limit) else {
+            return handleError(CLIExecutionError.ioError("Could not resolve Git provenance for \(targetURL.path)"), jsonOutput: opts.jsonOutput)
+        }
+        if opts.jsonOutput {
+            let mapC: (GitDetailedCommit) -> [String: Any] = { c in
+                ["hash": c.hash, "shortHash": c.shortHash, "authorName": c.authorName, "isoDate": c.isoDate, "relativeDate": c.relativeDate, "subject": c.subject, "body": c.body, "isPromoteCommit": c.isPromoteCommit]
+            }
+            var payload: [String: Any] = [
+                "ok": true,
+                "relativePath": prov.relativePath,
+                "isPromotedAhead": prov.isPromotedAhead,
+                "recentCommits": prov.recentCommits.map(mapC)
+            ]
+            if let l = prov.latestCommit { payload["latestCommit"] = mapC(l) }
+            if let p = prov.latestPromoteCommit { payload["latestPromoteCommit"] = mapC(p) }
+            printJSON(payload)
+        } else {
+            print("File: \(prov.relativePath)\(prov.isPromotedAhead ? " [PROMOTED AHEAD]" : "")")
+            if let l = prov.latestCommit {
+                print("Latest: \(l.shortHash) (\(l.isoDate)) — \(l.subject)")
+            }
+            if let p = prov.latestPromoteCommit {
+                print("Last Promote: \(p.shortHash) (\(p.isoDate)) — \(p.subject)")
+            }
+        }
+        return 0
+    }
+
     private static func executeRender(_ opts: RenderCommandOptions, stdinData: Data?) async -> Int32 {
         let service = PlantUMLRenderService()
         do {
@@ -1071,6 +1298,10 @@ public enum TopographCLI {
       topograph render [<file.puml> | -i <path|-> | --code <text>] [options]
       topograph validate [<file-or-dir> | -i <path|-> | --code <text>] [--base-dir <dir>] [--lint] [--strict] [--json]
       topograph extract-ddl <snapshot-or-dir> [-o <out.sql>] [--idempotent|--no-idempotent] [--json]
+      topograph diff <base> <target> [--format json|markdown] [--json]
+      topograph promote <sandbox-file-or-dir>... [--workspace <dir>] [--message <msg>] [--no-commit] [--json]
+      topograph provenance <file-or-dir> [--workspace <dir>] [--limit N] [--json]
+      topograph mcp
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]
       topograph --version | --help

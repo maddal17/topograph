@@ -58,6 +58,7 @@ struct TestRunner {
             try await testWorkspaceLintEngineAndCLI()
             try testIteration1EdgeCases()
             try testEditorUtilitiesAndMarkdownOutline()
+            try await testPhase1TopologyProvenanceAndMCP()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2372,5 +2373,162 @@ struct TestRunner {
         try assertTrue(outline.wordCount > 0 && outline.readingMinutes >= 1, "Word count & reading time must be computed")
 
         print("  PASS testEditorUtilitiesAndMarkdownOutline")
+    }
+
+    static func testPhase1TopologyProvenanceAndMCP() async throws {
+        print("Running testPhase1TopologyProvenanceAndMCP...")
+        // 1. Optional Markdown Frontmatter parsing
+        let fmDoc = """
+        ---
+        module: merchant-payments
+        repos: [mfb-merchant-payments, mfb-gateway]
+        notes:
+          - Draft flow
+          - Check timeout
+        ---
+        # Merchant Payments
+        Overview body.
+        """
+        let parsed = MarkdownFrontmatterParser.parse(fmDoc)
+        try assertTrue(parsed.hasFrontmatter, "Frontmatter must be detected")
+        try assertEqual(parsed.dictionary["module"], "merchant-payments", "module key mismatch")
+        try assertEqual(parsed.dictionary["repos"], "mfb-merchant-payments, mfb-gateway", "array value mismatch")
+        try assertTrue(parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# Merchant Payments"), "Body must strip frontmatter")
+
+        let noFM = MarkdownFrontmatterParser.parse("# Plain Doc\nNo header.")
+        try assertTrue(!noFM.hasFrontmatter, "Plain markdown has no frontmatter")
+
+        // 2. Workspace topology, lint rules, Git promote & provenance
+        let fm = FileManager.default
+        let ws = fm.temporaryDirectory.appendingPathComponent("TopographPhase1-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: ws.appendingPathComponent("common/design-code"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: ws.appendingPathComponent("sandbox"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: ws.appendingPathComponent("billing/sandbox"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: ws) }
+
+        func runGit(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = args
+            p.currentDirectoryURL = ws
+            try p.run()
+            p.waitUntilExit()
+            try assertEqual(p.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+        }
+
+        try runGit(["init"])
+        try runGit(["config", "user.name", "Topograph Test"])
+        try runGit(["config", "user.email", "test@topograph.local"])
+
+        let cfgJSON = """
+        {
+          "enabled": true,
+          "sandboxFolderName": "sandbox",
+          "commonFolderName": "common",
+          "designCodePath": "common/design-code",
+          "checkMarkdownLinks": true,
+          "plantUMLRequireStandalone": true,
+          "plantUMLRequireSmetanaForGraphvizDiagrams": true
+        }
+        """
+        try cfgJSON.write(to: ws.appendingPathComponent(".topograph.json"), atomically: true, encoding: .utf8)
+        let baselineURL = ws.appendingPathComponent("billing/pay.puml")
+        try "@startuml\nparticipant A\nparticipant B\nA -> B : Old\n@enduml\n".write(to: baselineURL, atomically: true, encoding: .utf8)
+        let readmeURL = ws.appendingPathComponent("billing/README.md")
+        try "---\nmodule: billing\n---\n# Billing\nSee [Pay](pay.puml) and [Missing](nope.md)\n".write(to: readmeURL, atomically: true, encoding: .utf8)
+        try "@startuml\nstate Idle\nstate Done\nIdle --> Done\n@enduml\n".write(to: ws.appendingPathComponent("billing/state.puml"), atomically: true, encoding: .utf8)
+        try "@startuml\n!include other.puml\nA -> B : hi\n@enduml\n".write(to: ws.appendingPathComponent("billing/inc.puml"), atomically: true, encoding: .utf8)
+
+        let sandboxURL = ws.appendingPathComponent("billing/sandbox/pay.puml")
+        try "@startuml\nparticipant A\nparticipant B\nA -> B : New Promoted\n@enduml\n".write(to: sandboxURL, atomically: true, encoding: .utf8)
+
+        try runGit(["add", "."])
+        try runGit(["commit", "-m", "initial baseline"])
+
+        // Topology role & pairing
+        let (cfg, _) = TopographLintConfig.load(workspaceURL: ws)
+        try assertEqual(WorkspaceTopology.role(for: sandboxURL, workspaceURL: ws, config: cfg), .moduleSandbox(module: "billing"), "Sandbox role mismatch")
+        let cp = WorkspaceTopology.counterpartURL(for: sandboxURL, workspaceURL: ws, config: cfg)
+        try assertTrue(cp?.exists == true && cp?.relativePath == "billing/pay.puml", "Counterpart pairing mismatch")
+
+        // New lint rules
+        let stateIssues = WorkspaceLintEngine.lintFile(url: ws.appendingPathComponent("billing/state.puml"), content: try String(contentsOf: ws.appendingPathComponent("billing/state.puml"), encoding: .utf8), workspaceRoot: ws, config: cfg)
+        try assertTrue(stateIssues.contains(where: { $0.ruleID == "puml-smetana-required" }), "Must flag missing smetana pragma on state diagram")
+
+        let incIssues = WorkspaceLintEngine.lintFile(url: ws.appendingPathComponent("billing/inc.puml"), content: try String(contentsOf: ws.appendingPathComponent("billing/inc.puml"), encoding: .utf8), workspaceRoot: ws, config: cfg)
+        try assertTrue(incIssues.contains(where: { $0.ruleID == "puml-standalone" }), "Must flag !include under standalone rule")
+
+        let mdIssues = WorkspaceLintEngine.lintFile(url: readmeURL, content: try String(contentsOf: readmeURL, encoding: .utf8), workspaceRoot: ws, config: cfg)
+        try assertTrue(mdIssues.contains(where: { $0.ruleID == "md-broken-link" && $0.message.contains("nope.md") }), "Must flag broken relative markdown link")
+        try assertTrue(!mdIssues.contains(where: { $0.message.contains("pay.puml") }), "Valid relative markdown link must pass")
+
+        // Catalog before promote
+        let preCatalog = WorkspaceTopology.catalog(workspaceURL: ws, includeGit: true)
+        try assertEqual(preCatalog.modules.first?.name, "billing", "Catalog must include billing module")
+        try assertEqual(preCatalog.modules.first?.sandboxFiles.count, 1, "Catalog must list 1 sandbox file")
+
+        // MCP server JSON-RPC dispatch tests
+        let mcp = TopographMCPServer()
+        let initReq = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#
+        let initRespData = await mcp.handleJSONLine(Data(initReq.utf8))
+        let initResp = try JSONSerialization.jsonObject(with: initRespData ?? Data()) as? [String: Any]
+        try assertTrue((initResp?["result"] as? [String: Any])?["serverInfo"] != nil, "MCP initialize must return serverInfo")
+
+        let listReq = #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#
+        let listRespData = await mcp.handleJSONLine(Data(listReq.utf8))
+        let listResp = try JSONSerialization.jsonObject(with: listRespData ?? Data()) as? [String: Any]
+        let tools = ((listResp?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
+        try assertTrue(tools.count >= 8, "MCP must expose >= 8 tools, got \(tools.count)")
+
+        let diffCall: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": [
+                "name": "topograph_diff",
+                "arguments": [
+                    "sandbox_path": sandboxURL.path,
+                    "workspace_path": ws.path,
+                    "format": "markdown"
+                ]
+            ]
+        ]
+        let diffRespData = await mcp.handleJSONLine(try JSONSerialization.data(withJSONObject: diffCall))
+        let diffRespStr = String(data: diffRespData ?? Data(), encoding: .utf8) ?? ""
+        try assertTrue(diffRespStr.contains("Compare Report"), "MCP topograph_diff markdown output missing")
+        await mcp.shutdown()
+
+        // Promote sandbox file & verify atomic promote commit + exact provenance
+        let promoteRes = try GitService.promoteSandboxFiles(
+            sandboxFileURLs: [sandboxURL],
+            workspaceRoot: ws,
+            sandboxFolderName: "sandbox",
+            summary: "new promoted payment flow",
+            createCommit: true
+        )
+        try assertEqual(promoteRes.promotedFiles.count, 1, "Must promote 1 file")
+        try assertTrue(promoteRes.commitHash?.count == 40, "Must return full 40-char commit SHA")
+        try assertTrue(!fm.fileExists(atPath: sandboxURL.path), "Promoted sandbox source file must be removed")
+        try assertTrue(fm.fileExists(atPath: ws.appendingPathComponent("billing/sandbox").path), "Sandbox folder must be preserved")
+        let updatedBody = try String(contentsOf: baselineURL, encoding: .utf8)
+        try assertTrue(updatedBody.contains("New Promoted"), "Baseline file must contain promoted content")
+
+        let prov = GitService.fileProvenance(fileURL: baselineURL, repoRootURL: ws)
+        try assertTrue(prov?.isPromotedAhead == true, "Latest commit must be marked promoted ahead")
+        try assertEqual(prov?.latestPromoteCommit?.hash, promoteRes.commitHash, "Provenance promote SHA must match exact commit SHA")
+        try assertEqual(prov?.latestPromoteCommit?.promotedFrom, "billing/sandbox/pay.puml", "Promoted-From trailer must match")
+
+        // CLI parsing checks for new subcommands
+        if case .mcp = try TopographCLI.parse(arguments: ["topograph", "mcp"]) {} else {
+            throw TestFailure.assertion("Expected .mcp command")
+        }
+        if case .diff(let d) = try TopographCLI.parse(arguments: ["topograph", "diff", "a.puml", "b.puml", "--json"]) {
+            try assertEqual(d.basePath, "a.puml", "diff basePath mismatch")
+            try assertTrue(d.jsonOutput, "diff json flag mismatch")
+        } else {
+            throw TestFailure.assertion("Expected .diff command")
+        }
+
+        print("  PASS testPhase1TopologyProvenanceAndMCP")
     }
 }
