@@ -1,6 +1,6 @@
 # Topograph (macOS)
 
-Native **macOS** systems & process drafting studio for **PlantUML**, **BPMN 2.0**, **Whiteboard (draw.io)**, **SQL DDL / DBML**, **Markdown**, **Swagger / OpenAPI**, and **JSON / YAML / HTTP / TOML** — featuring real-time vector preview, interactive BPMN token simulation, a local Docker PostgreSQL workbench, live embedded PlantUML diagrams in Markdown, 5-format Compare Mode, Git Source Control, Command Palette, Workspace Design-Code Linting, an in-app Manual, high-resolution JPEG/PNG/SVG export, and a headless CLI (`topograph`).
+Native **macOS** systems & process drafting studio for **PlantUML**, **Mermaid**, **BPMN 2.0**, **Whiteboard (draw.io)**, **SQL DDL / DBML**, **Markdown**, **Swagger / OpenAPI**, and **JSON / YAML / HTTP / TOML** — featuring real-time offline preview, interactive BPMN simulation, a local Docker PostgreSQL workbench, embedded PlantUML & Mermaid diagrams in Markdown, 6-format Compare Mode with Report Export, Workspace Impact Map, Sandbox Promotion with exact Git Commit Provenance, Workspace Design-Code Linting, an in-app Manual, a headless CLI (`topograph`), and a local stdio MCP server (`topograph mcp`).
 
 > **Note:** The Windows version lives in its own separate repository: https://github.com/maddal17/topograph-win
 
@@ -11,9 +11,11 @@ Native **macOS** systems & process drafting studio for **PlantUML**, **BPMN 2.0*
   - `shared/bpmn/` — Offline `bpmn-js` modeler + token simulation bundle.
   - `shared/compare/` — Visual diff overlay viewer.
   - `shared/drawio/` — Offline draw.io whiteboard viewer/editor.
+  - `shared/impact/` — Interactive Workspace Impact Map graph viewer.
   - `shared/json/` — Offline JSON / YAML / HTTP / TOML structured data inspector.
   - `shared/manual/` — Searchable in-app Topograph Manual chapters (with live embedded PlantUML diagrams).
-  - `shared/markdown/` — Offline GitHub-Flavored Markdown renderer with live embedded PlantUML support.
+  - `shared/markdown/` — Offline GitHub-Flavored Markdown renderer with live embedded PlantUML & Mermaid support and frontmatter metadata bar.
+  - `shared/mermaid/` — Offline Mermaid 11 diagram renderer.
   - `shared/plantuml/` — Interactive SVG pan/zoom/hit-test viewport.
   - `shared/sqlddl/` — Offline dbdiagram-style SQL DDL & DBML ER canvas and dialect converter.
   - `shared/swagger/` — Offline OpenAPI 3.1 / 3.0 / Swagger 2.0 viewer.
@@ -21,7 +23,8 @@ Native **macOS** systems & process drafting studio for **PlantUML**, **BPMN 2.0*
 ## Features
 
 - **Streamlined File-Type Start Screen**: Quick-start cards organized by file type with per-card template dropdowns, recent workspaces, and direct links to the Manual and Keyboard Shortcuts.
-- **PlantUML** (`.puml`, `.plantuml`, `.iuml`, `.wsd`, `.pu`): Real-time local PicoWeb SVG rendering (with tracked lifecycle & orphan cleanup), `!include` resolution, syntax highlighting, autocomplete (`⌃Space`), right-click **Go to Code**, and bidirectional Visual Parameters Inspector.
+- **Mermaid** (`.mmd`, `.mermaid`): Fully offline Mermaid 11 rendering (Flowchart, Sequence, State, ER templates), native syntax validation, Compare Mode diffing, and SVG/PNG/JPEG export.
+- **PlantUML** (`.puml`, `.plantuml`, `.iuml`, `.wsd`, `.pu`): Real-time local PicoWeb SVG rendering (with tracked lifecycle & orphan cleanup), snippet & design-code toolbar (Participants, Flow, Notes, C4, `!pragma layout smetana`, Apply Design Code, Copy Standalone), `!include` resolution, syntax highlighting, autocomplete (`⌃Space`), right-click **Go to Code**, and bidirectional Visual Parameters Inspector.
 - **BPMN 2.0** (`.bpmn`, `.bpmn2`): Two-way visual/XML modeling, validation with line numbers, CallActivity drill-down, and interactive **Token Simulation**.
 - **Whiteboard** (`.drawio`, `.topograph`): Freeform architecture sketches with snap-to-grid, shapes, connectors, and Format Inspector.
 - **SQL DDL, DBML & Local PostgreSQL Workbench** (`.sql`, `.ddl`, `.dbml`):
@@ -42,6 +45,20 @@ Native **macOS** systems & process drafting studio for **PlantUML**, **BPMN 2.0*
   - **Workspace Design-Code Linting** (`⇧⌘I`): live cross-file checks with optional `.topograph.json` configuration (broken `!include`, PlantUML design-code rules, unresolved BPMN `callActivity`, SQL missing PK / unindexed FK, broken OpenAPI `$ref`).
   - **In-App Manual (`⇧⌘/`)** and **Keyboard Shortcuts Cheat Sheet (`⌘/`)**.
 - **High-DPI Export**: Opaque RGB JPEG (`1×`–`4×` or custom pixel width with DPI metadata), `2×` PNG, vector SVG, and clipboard JPEG copy.
+
+- **Workspace Impact Map & Bridges**: Interactive module-clustered graph visualizing cross-file Markdown links, PlantUML `!include`s, BPMN `callActivity` targets, SQL Foreign Keys, and sandbox override pairs; **OpenAPI → PlantUML** overview generator; and **Compare Report Export** (Markdown & HTML).
+- **Sandbox Promotion & Exact Git Provenance**: Configurable `sandbox` / `common` / `designCodePath` roles in `.topograph.json`, Explorer **Pinned Files**, **Main / Sandbox** scope filter, 1-click **Compare with Module Baseline**, atomic **Promote to Module…** commits with `Promoted-From:` trailers, and an editor-header **Git Provenance** popover showing exact commit SHAs.
+- **Local MCP Server (`topograph mcp`)**: Exposes workspace catalog, Git provenance, validation/lint, rendering, structured diff, sandbox promotion, impact map, OpenAPI → PlantUML, EF Core DDL extraction, and templates over stdio JSON-RPC 2.0.
+
+## Homebrew Tap (Packaging)
+
+Build a versioned release archive and SHA-256 checksum locally with:
+
+```bash
+make release   # produces macos/dist/Topograph-<version>-macos-<arch>.zip(.sha256)
+```
+
+A ready-to-publish Cask template lives at `packaging/homebrew/Casks/topograph.rb` (for `brew install --cask maddal17/topograph/topograph` once published to your `homebrew-topograph` tap repository), and `.github/workflows/release-macos.yml` automates tagged GitHub Releases.
 
 ## Requirements
 

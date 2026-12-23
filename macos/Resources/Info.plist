@@ -60,6 +60,19 @@
         <dict>
             <key>CFBundleTypeExtensions</key>
             <array>
+                <string>mmd</string>
+                <string>mermaid</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>Mermaid Diagram</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
                 <string>drawio</string>
                 <string>topograph</string>
             </array>

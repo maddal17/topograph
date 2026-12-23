@@ -1,7 +1,10 @@
-.PHONY: build test install run clean
+.PHONY: build test install run clean release
 
 build:
 	@bash Scripts/build.sh
+
+release:
+	@bash Scripts/package-release.sh
 
 test: build
 

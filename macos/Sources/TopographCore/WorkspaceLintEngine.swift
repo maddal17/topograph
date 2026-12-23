@@ -251,7 +251,7 @@ public enum WorkspaceLintEngine {
         pattern: #"(?m)^\s*(?:Person|Person_Ext|System|System_Ext|SystemDb|SystemQueue|Container|ContainerDb|ContainerQueue|Component|ComponentDb|ComponentQueue)\s*\("#
     )
     private static let plantUMLSequenceHintRegex = try! NSRegularExpression(
-        pattern: #"(?im)^\s*(?:participant|actor|autonumber|activate|deactivate|boundary|control|collections)\b|\s*->>?\s*|\s*-->\s*"#
+        pattern: #"(?im)^\s*(?:participant|actor|autonumber|activate|deactivate|boundary|control|collections)\b|(?<![-<])->>?(?!>)"#
     )
     private static let plantUMLActivityHintRegex = try! NSRegularExpression(
         pattern: #"(?im)^\s*(?:start|stop|end)\s*$|^\s*:[^;]+;"#
@@ -263,17 +263,17 @@ public enum WorkspaceLintEngine {
     public static func requiresSmetanaLayout(_ content: String) -> Bool {
         let stripped = stripPlantUMLCommentsAndStyle(content)
         let full = NSRange(location: 0, length: (stripped as NSString).length)
+        // Pure sequence/activity diagrams do not require Graphviz dot (even if they declare `database` participants)
+        let hasSeq = plantUMLSequenceHintRegex.firstMatch(in: stripped, range: full) != nil
+        let hasAct = plantUMLActivityHintRegex.firstMatch(in: stripped, range: full) != nil
         if plantUMLC4MacroRegex.firstMatch(in: stripped, range: full) != nil {
             return true
         }
-        if plantUMLGraphvizTypeRegex.firstMatch(in: stripped, range: full) != nil {
-            return true
-        }
-        // Pure sequence/activity diagrams do not require Graphviz dot
-        let hasSeq = plantUMLSequenceHintRegex.firstMatch(in: stripped, range: full) != nil
-        let hasAct = plantUMLActivityHintRegex.firstMatch(in: stripped, range: full) != nil
         if hasSeq || hasAct {
             return false
+        }
+        if plantUMLGraphvizTypeRegex.firstMatch(in: stripped, range: full) != nil {
+            return true
         }
         return false
     }

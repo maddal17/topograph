@@ -189,7 +189,10 @@ public final class TopographMCPServer: @unchecked Sendable {
                 let trimmed = lineData.filter { $0 != 0x0D }
                 guard !trimmed.isEmpty else { continue }
                 if let responseData = await handleJSONLine(Data(trimmed)) {
-                    writeResponseLine(responseData)
+                    if !writeResponseLine(responseData) {
+                        await renderService.shutdown()
+                        return 0
+                    }
                 }
             }
         }
@@ -834,9 +837,14 @@ public final class TopographMCPServer: @unchecked Sendable {
         return (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data()
     }
 
-    private func writeResponseLine(_ data: Data) {
+    private func writeResponseLine(_ data: Data) -> Bool {
         var line = data
         line.append(0x0A)
-        FileHandle.standardOutput.write(line)
+        do {
+            try FileHandle.standardOutput.write(contentsOf: line)
+            return true
+        } catch {
+            return false
+        }
     }
 }

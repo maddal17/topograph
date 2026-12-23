@@ -16,6 +16,9 @@ Topograph validates cross-file integrity and optional repository standards live 
 - **`sql-missing-pk`** *(warning)*: Flags SQL/DBML tables without a primary key.
 - **`sql-unindexed-fk`** *(warning)*: Flags foreign key columns not covered by a primary key or leading index.
 - **`openapi-broken-ref`** *(error)*: Checks JSON OpenAPI/Swagger local `"$ref": "#/..."` pointers against the document.
+- **`puml-standalone`** *(warning, opt-in)*: Flags external `!include` directives when standalone diagram portability is enabled.
+- **`puml-smetana-required`** *(warning, opt-in)*: Flags non-sequence/non-activity PlantUML diagrams missing `!pragma layout smetana`.
+- **`md-broken-link`** *(warning)*: Validates relative local file links inside Markdown documents.
 
 ### Optional `.topograph.json` Configuration
 
@@ -24,14 +27,20 @@ Click **Create `.topograph.json`** inside **Workspace Lint Diagnostics** to gene
 ```json
 {
   "enabled": true,
+  "sandboxFolderName": "sandbox",
+  "commonFolderName": "common",
+  "designCodePath": "common/design-code",
   "checkPlantUMLIncludes": true,
   "checkBPMNCallActivities": true,
   "checkSQLPrimaryKeys": true,
   "checkSQLForeignKeyIndexes": true,
   "checkOpenAPIRefs": true,
+  "checkMarkdownLinks": true,
   "plantUMLRequiredFont": null,
   "plantUMLRequireTitle": false,
-  "plantUMLDisallowHandwritten": false
+  "plantUMLDisallowHandwritten": false,
+  "plantUMLRequireStandalone": false,
+  "plantUMLRequireSmetanaForGraphvizDiagrams": false
 }
 ```
 
@@ -56,6 +65,15 @@ topograph validate ./my-diagrams --strict
 
 # Extract PostgreSQL DDL from EF Core migrations
 topograph extract-ddl ./Migrations -o schema.sql --json
+
+# Structured diff, sandbox promotion, exact commit provenance & impact map
+topograph diff base.puml draft.puml --format markdown
+topograph promote ./module/sandbox/flow.puml --workspace . --message "update flow" --json
+topograph provenance ./module/flow.puml --workspace . --json
+topograph impact . --json
+
+# Local stdio MCP server for AI agents
+topograph mcp
 
 # Other utilities
 topograph encode diagram.puml

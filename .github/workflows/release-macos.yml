@@ -1,0 +1,31 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install runtime dependencies
+        run: brew install openjdk plantuml graphviz
+
+      - name: Build, test, and package macOS release
+        run: bash macos/Scripts/package-release.sh
+
+      - name: Upload release artifacts
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            macos/dist/Topograph-*-macos-*.zip
+            macos/dist/Topograph-*-macos-*.zip.sha256
+          generate_release_notes: true
