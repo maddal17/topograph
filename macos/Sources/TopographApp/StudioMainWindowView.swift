@@ -68,6 +68,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isLintDiagnosticsPresented) {
             LintDiagnosticsSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isPromoteSheetPresented) {
+            PromoteSandboxSheetView(viewModel: viewModel)
+        }
     }
 
     // MARK: - Dynamic 4-Pane Split Layout
@@ -972,6 +975,11 @@ struct StudioMainWindowView: View {
                 Rectangle()
                     .fill(theme.hairline)
                     .frame(height: 1)
+            } else if viewModel.documentMode == .plantUML {
+                PlantUMLToolbarView(viewModel: viewModel, theme: theme)
+                Rectangle()
+                    .fill(theme.hairline)
+                    .frame(height: 1)
             }
 
             if let err = viewModel.syntaxError {
@@ -1137,6 +1145,73 @@ struct StudioMainWindowView: View {
             }
 
             Spacer(minLength: 8)
+
+            if let fileURL = viewModel.currentFileURL, viewModel.canPromoteToModule(fileURL) {
+                if viewModel.canCompareActiveWithModuleBaseline {
+                    Button {
+                        viewModel.compareWithModuleBaseline(sandboxURL: fileURL)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.on.square.dashed")
+                                .font(.system(size: 9.5))
+                            Text("Diff Baseline")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(theme.accentAmber.opacity(0.14))
+                        .foregroundStyle(theme.accentAmber)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Compare this sandbox draft against the module baseline")
+                }
+
+                Button {
+                    viewModel.openPromoteSheet(for: fileURL)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.system(size: 9.5))
+                        Text("Promote")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(theme.accentNominal.opacity(0.16))
+                    .foregroundStyle(theme.accentNominal)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                }
+                .buttonStyle(.plain)
+                .help("Promote sandbox draft into module root with an atomic Git commit")
+            }
+
+            if viewModel.isGitRepository, let lastCommit = viewModel.activeFileLastCommit, !lastCommit.shortHash.isEmpty {
+                Button {
+                    viewModel.openProvenancePopover()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: lastCommit.isPromoteCommit ? "arrow.up.forward.circle.fill" : "clock.arrow.circlepath")
+                            .font(.system(size: 9.5))
+                        Text(lastCommit.shortHash)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        if lastCommit.isPromoteCommit {
+                            Text("PROMOTED")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((lastCommit.isPromoteCommit ? theme.accentNominal : theme.accent).opacity(0.13))
+                    .foregroundStyle(lastCommit.isPromoteCommit ? theme.accentNominal : theme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                }
+                .buttonStyle(.plain)
+                .help("Inspect exact Git commit provenance (\(lastCommit.subject))")
+                .popover(isPresented: $viewModel.isProvenancePopoverPresented, arrowEdge: .bottom) {
+                    GitProvenancePopoverView(viewModel: viewModel)
+                }
+            }
 
             if viewModel.workspaceFolderURL != nil {
                 Button {

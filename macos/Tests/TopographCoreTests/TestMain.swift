@@ -59,6 +59,7 @@ struct TestRunner {
             try testIteration1EdgeCases()
             try testEditorUtilitiesAndMarkdownOutline()
             try await testPhase1TopologyProvenanceAndMCP()
+            try testPhase2DesignCodeAndPinnedFiles()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -2530,5 +2531,66 @@ struct TestRunner {
         }
 
         print("  PASS testPhase1TopologyProvenanceAndMCP")
+    }
+
+    static func testPhase2DesignCodeAndPinnedFiles() throws {
+        print("Running testPhase2DesignCodeAndPinnedFiles...")
+        let tpl = """
+        @startuml
+        ' === Topograph Parameters ===
+        autonumber
+        <style>
+          document {
+            BackgroundColor #F4F5F7
+          }
+          element {
+            FontName Avenir Next
+          }
+        </style>
+        ' === End Topograph Parameters ===
+        ' === Design Code Overrides ===
+        <style>
+          title {
+            FontSize 13
+          }
+        </style>
+        ' === End Design Code Overrides ===
+        title Template
+        """
+        let target = """
+        @startuml
+        ' Repo: sample-repo
+        ' State: as-is
+        title My Flow
+        participant A
+        participant B
+        A -> B : Ping
+        @enduml
+        """
+        let applied = DiagramParamsSyncEngine.applyDesignCode(from: tpl, to: target)
+        try assertTrue(applied.contains("BackgroundColor #F4F5F7"), "Applied template must inject Topograph Parameters")
+        try assertTrue(applied.contains("' === Design Code Overrides ==="), "Applied template must inject Design Code Overrides")
+        try assertTrue(applied.contains("' Repo: sample-repo"), "Traceability comments must be preserved")
+        try assertTrue(applied.contains("title My Flow"), "Target title must be preserved")
+        try assertTrue(applied.contains("A -> B : Ping"), "Target diagram body must be preserved")
+
+        // PinnedFilesStore test
+        let fm = FileManager.default
+        let ws = fm.temporaryDirectory.appendingPathComponent("TopographPinTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: ws, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: ws) }
+        let file = ws.appendingPathComponent("README.md")
+        try "# Hi".write(to: file, atomically: true, encoding: .utf8)
+        let canon = WorkspaceScanner.canonicalPath(for: file)
+        let suite = UserDefaults(suiteName: "com.topograph.test.pins.\(UUID().uuidString)")!
+        let pinned = PinnedFilesStore.togglePin(canonicalPath: canon, for: ws, userDefaults: suite)
+        try assertEqual(pinned, [canon], "Pin must persist existing file")
+        let loaded = PinnedFilesStore.loadPinnedPaths(for: ws, userDefaults: suite)
+        try assertEqual(loaded, [canon], "Reloaded pin must match")
+        let unpinned = PinnedFilesStore.togglePin(canonicalPath: canon, for: ws, userDefaults: suite)
+        try assertTrue(unpinned.isEmpty, "Second toggle must unpin")
+        suite.removePersistentDomain(forName: suite.description)
+
+        print("  PASS testPhase2DesignCodeAndPinnedFiles")
     }
 }

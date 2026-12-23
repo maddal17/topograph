@@ -7,6 +7,7 @@ struct FolderSidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isTreeFocused: Bool
     @State private var isOpenEditorsExpanded = true
+    @State private var isPinnedExpanded = true
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -40,6 +41,10 @@ struct FolderSidebarView: View {
                 if viewModel.workspaceFolderURL != nil {
                     workspaceFolderHeader
                     Rectangle().fill(theme.hairline).frame(height: 1)
+                    if !viewModel.pinnedFileURLs.isEmpty {
+                        pinnedSection
+                        Rectangle().fill(theme.hairline).frame(height: 1)
+                    }
                     filterBar
                     Rectangle().fill(theme.hairline).frame(height: 1)
                     treeContent
@@ -260,10 +265,92 @@ struct FolderSidebarView: View {
         .background(theme.cardHeaderBackground)
     }
 
+    // MARK: - Pinned Section
+
+    private var pinnedSection: some View {
+        let pinnedURLs = viewModel.pinnedFileURLs
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    isPinnedExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isPinnedExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 10)
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(theme.accent)
+                    Text("PINNED")
+                        .font(.system(size: 10, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
+                        .tracking(0.6)
+                        .foregroundStyle(theme.secondaryText)
+                    Spacer()
+                    Text("\(pinnedURLs.count)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4.5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(theme.cardHeaderBackground)
+
+            if isPinnedExpanded {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(pinnedURLs, id: \.path) { url in
+                        let canon = WorkspaceScanner.canonicalPath(for: url)
+                        let isActive = canon == viewModel.activeCanonicalFilePath
+                        let isSandbox = viewModel.isSandboxFile(url)
+                        HStack(spacing: 5) {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(theme.accent.opacity(0.7))
+                            Text(url.lastPathComponent)
+                                .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                                .foregroundStyle(isActive ? theme.primaryText : theme.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            if isSandbox {
+                                Text("S")
+                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(theme.accentAmber.opacity(0.18))
+                                    .foregroundStyle(theme.accentAmber)
+                                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(isActive ? theme.accent.opacity(0.16) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                        .help(viewModel.relativeWorkspacePath(for: url))
+                        .onTapGesture {
+                            viewModel.openFile(at: url, historyBehavior: .preserve, asPreview: true)
+                        }
+                        .contextMenu {
+                            Button("Unpin File") { viewModel.togglePinned(url: url) }
+                            Button("Reveal in Finder") { viewModel.revealInFinder(url) }
+                        }
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+        }
+    }
+
     // MARK: - Filter Bar
 
     private var filterBar: some View {
-        HStack(spacing: 6) {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
             HStack(spacing: 4) {
                 Image(systemName: "magnifyingglass")
                     .font(.caption2)
@@ -334,6 +421,28 @@ struct FolderSidebarView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Filter Explorer by File Type (\(viewModel.explorerFileTypeFilter.displayName))")
+            }
+
+            HStack(spacing: 3) {
+                ForEach(WorkspaceScopeFilter.allCases) { scope in
+                    let selected = viewModel.explorerScopeFilter == scope
+                    Button {
+                        viewModel.explorerScopeFilter = scope
+                    } label: {
+                        Text(scope.rawValue)
+                            .font(.system(size: 9.5, weight: selected ? .bold : .medium, design: .monospaced))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 2)
+                            .background(selected ? theme.accent.opacity(0.18) : Color.clear)
+                            .foregroundStyle(selected ? theme.accent : theme.secondaryText)
+                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -410,6 +519,15 @@ struct FolderSidebarView: View {
                                 ? nil
                                 : viewModel.fileLastCommit(forCanonicalPath: entry.id)
 
+                            let isRowPinned = !entry.node.isDirectory && viewModel.isPinned(canonicalPath: entry.id)
+                            let isRowSandbox = viewModel.isSandboxFile(entry.node.url)
+                            let rowCanPromote = !entry.node.isDirectory && viewModel.canPromoteToModule(entry.node.url)
+                            let rowCanDiffBaseline: Bool = {
+                                guard !entry.node.isDirectory,
+                                      let cp = viewModel.sandboxCounterpart(for: entry.node.url) else { return false }
+                                return cp.isSandboxToCanonical && cp.exists
+                            }()
+
                             FileTreeRowView(
                                 entry: entry,
                                 templates: viewModel.templates,
@@ -423,6 +541,10 @@ struct FolderSidebarView: View {
                                 directoryHasGitChanges: dirHasGit,
                                 showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
                                 isCompareBase: viewModel.isCompareModeActive && viewModel.compareBaseDescriptor?.canonicalPath == entry.id,
+                                isPinned: isRowPinned,
+                                isSandboxItem: isRowSandbox,
+                                canPromoteToModule: rowCanPromote,
+                                canCompareWithBaseline: rowCanDiffBaseline,
                                 canCompareWithActive: !entry.node.isDirectory
                                     && viewModel.documentMode.supportsCompareMode
                                     && entry.id != viewModel.activeCanonicalFilePath
@@ -483,6 +605,15 @@ struct FolderSidebarView: View {
                                 },
                                 onCompareWithGitHead: {
                                     viewModel.compareFileWithGitHead(url: entry.node.url)
+                                },
+                                onTogglePin: {
+                                    viewModel.togglePinned(url: entry.node.url)
+                                },
+                                onCompareWithBaseline: {
+                                    viewModel.compareWithModuleBaseline(sandboxURL: entry.node.url)
+                                },
+                                onPromoteToModule: {
+                                    viewModel.openPromoteSheet(for: entry.node.url)
                                 }
                             )
                             .id(entry.id)
@@ -616,6 +747,10 @@ private struct FileTreeRowView: View {
     let directoryHasGitChanges: Bool
     let showFileExtension: Bool
     let isCompareBase: Bool
+    let isPinned: Bool
+    let isSandboxItem: Bool
+    let canPromoteToModule: Bool
+    let canCompareWithBaseline: Bool
     let canCompareWithActive: Bool
     let canCompareWithGitHead: Bool
     let onSelect: () -> Void
@@ -633,6 +768,9 @@ private struct FileTreeRowView: View {
     let onCopyInclude: () -> Void
     let onCompareWithActive: () -> Void
     let onCompareWithGitHead: () -> Void
+    let onTogglePin: () -> Void
+    let onCompareWithBaseline: () -> Void
+    let onPromoteToModule: () -> Void
 
     @State private var isHovering = false
 
@@ -753,6 +891,17 @@ private struct FileTreeRowView: View {
                     .layoutPriority(2)
                 } else {
                     HStack(spacing: 4) {
+                        if isSandboxItem {
+                            Text("SANDBOX")
+                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(theme.accentAmber.opacity(0.15))
+                                .foregroundStyle(theme.accentAmber)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
                         if isCompareBase {
                             Text("BASE")
                                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
@@ -911,6 +1060,19 @@ private struct FileTreeRowView: View {
                     }
                     Divider()
                 }
+                if canCompareWithBaseline || canPromoteToModule {
+                    if canCompareWithBaseline {
+                        Button("Compare with Module Baseline") {
+                            onCompareWithBaseline()
+                        }
+                    }
+                    if canPromoteToModule {
+                        Button("Promote to Module…") {
+                            onPromoteToModule()
+                        }
+                    }
+                    Divider()
+                }
                 if canCompareWithActive || canCompareWithGitHead {
                     if canCompareWithActive {
                         Button("Compare with Active Diagram") {
@@ -923,6 +1085,9 @@ private struct FileTreeRowView: View {
                         }
                     }
                     Divider()
+                }
+                Button(isPinned ? "Unpin File" : "Pin to Top") {
+                    onTogglePin()
                 }
                 if entry.node.isEditableText {
                     Button("Open in Editor") {

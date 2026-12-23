@@ -514,3 +514,37 @@ public enum WorkspaceTopology {
         return nil
     }
 }
+
+/// Persists pinned/starred workspace file paths per workspace folder.
+public enum PinnedFilesStore {
+    public static let defaultsKey = "Topograph.pinnedFilesByWorkspace"
+
+    public static func loadPinnedPaths(for workspaceURL: URL, userDefaults: UserDefaults = .standard) -> [String] {
+        let wsKey = WorkspaceScanner.canonicalPath(for: workspaceURL)
+        guard let map = userDefaults.dictionary(forKey: defaultsKey) as? [String: [String]],
+              let list = map[wsKey] else {
+            return []
+        }
+        return list.filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    public static func savePinnedPaths(_ paths: [String], for workspaceURL: URL, userDefaults: UserDefaults = .standard) {
+        let wsKey = WorkspaceScanner.canonicalPath(for: workspaceURL)
+        var map = (userDefaults.dictionary(forKey: defaultsKey) as? [String: [String]]) ?? [:]
+        map[wsKey] = paths
+        userDefaults.set(map, forKey: defaultsKey)
+    }
+
+    @discardableResult
+    public static func togglePin(canonicalPath: String, for workspaceURL: URL, userDefaults: UserDefaults = .standard) -> [String] {
+        var list = loadPinnedPaths(for: workspaceURL, userDefaults: userDefaults)
+        if let idx = list.firstIndex(of: canonicalPath) {
+            list.remove(at: idx)
+        } else {
+            list.insert(canonicalPath, at: 0)
+        }
+        savePinnedPaths(list, for: workspaceURL, userDefaults: userDefaults)
+        return list
+    }
+}
+

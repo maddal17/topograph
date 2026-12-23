@@ -937,9 +937,19 @@ private struct GitRepoCommitRow: View {
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(theme.accent.opacity(0.14))
-                            .foregroundStyle(theme.accent)
+                            .background((commit.isPromoteCommit ? theme.accentNominal : theme.accent).opacity(0.14))
+                            .foregroundStyle(commit.isPromoteCommit ? theme.accentNominal : theme.accent)
                             .clipShape(RoundedRectangle(cornerRadius: 3))
+
+                        if commit.isPromoteCommit {
+                            Text("PROMOTED")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(theme.accentNominal.opacity(0.18))
+                                .foregroundStyle(theme.accentNominal)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
 
                         ForEach(commit.refs.prefix(2), id: \.self) { ref in
                             Text(ref)

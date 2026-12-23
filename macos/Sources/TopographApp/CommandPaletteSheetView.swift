@@ -148,6 +148,25 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "db.stopPG", title: "Stop Local PostgreSQL Docker Container", category: "Database", systemImage: "stop.fill", isEnabled: viewModel.pgDockerStatus.containerRunning) { viewModel.stopPGDocker() }
         ])
 
+        // Workbench / PlantUML Design Code & Sandbox Promotion
+        if viewModel.hasActiveDocument && viewModel.documentMode == .plantUML {
+            cmds.append(StudioPaletteCommand(id: "puml.applyDesignCode", title: "PlantUML: Apply Workspace Design Code", category: "PlantUML", systemImage: "paintbrush") { viewModel.applyWorkspaceDesignCodeToActive() })
+            cmds.append(StudioPaletteCommand(id: "puml.copyStandalone", title: "PlantUML: Copy Standalone Source", category: "PlantUML", systemImage: "doc.on.doc") { viewModel.copyStandalonePlantUML() })
+        }
+        if let fileURL = viewModel.currentFileURL, viewModel.canPromoteToModule(fileURL) {
+            cmds.append(StudioPaletteCommand(id: "workbench.promote", title: "Workbench: Promote Sandbox File to Module…", category: "Workbench", systemImage: "arrow.up.forward.square") { viewModel.openPromoteSheet(for: fileURL) })
+            if viewModel.canCompareActiveWithModuleBaseline {
+                cmds.append(StudioPaletteCommand(id: "workbench.compareBaseline", title: "Workbench: Compare Sandbox vs. Module Baseline", category: "Workbench", systemImage: "square.on.square.dashed") { viewModel.compareWithModuleBaseline(sandboxURL: fileURL) })
+            }
+        }
+        if viewModel.workspaceFolderURL != nil, let fileURL = viewModel.currentFileURL {
+            let isPinned = viewModel.isPinned(canonicalPath: WorkspaceScanner.canonicalPath(for: fileURL))
+            cmds.append(StudioPaletteCommand(id: "workbench.pin", title: isPinned ? "Workbench: Unpin Active File" : "Workbench: Pin Active File", category: "Workbench", systemImage: isPinned ? "pin.slash" : "pin") { viewModel.togglePinned(url: fileURL) })
+        }
+        if viewModel.isGitRepository, viewModel.currentFileURL != nil {
+            cmds.append(StudioPaletteCommand(id: "git.provenance", title: "Git: Inspect Exact File Provenance", category: "Git", systemImage: "clock.arrow.circlepath") { viewModel.openProvenancePopover() })
+        }
+
         // Diagnostics & Lint
         cmds.append(contentsOf: [
             StudioPaletteCommand(id: "lint.open", title: "Open Workspace Lint Diagnostics…", category: "Diagnostics", shortcut: "⇧⌘I", systemImage: "checklist.checked", isEnabled: viewModel.workspaceFolderURL != nil) { viewModel.openLintDiagnostics() },

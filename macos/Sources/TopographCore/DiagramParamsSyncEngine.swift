@@ -147,6 +147,110 @@ public enum DiagramParamsSyncEngine {
         return cleanupExcessBlankLines(lines).joined(separator: "\n")
     }
 
+    public static let overridesStartMarker = "' === Design Code Overrides ==="
+    public static let overridesEndMarker = "' === End Design Code Overrides ==="
+
+    /// Applies `' === Topograph Parameters ===` and `' === Design Code Overrides ===` blocks from a
+    /// design-code template into a target diagram while preserving traceability comments, `title`, and body.
+    public static func applyDesignCode(from templateSource: String, to targetSource: String) -> String {
+        let tplLines = templateSource
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        let extractedParams = extractBlock(
+            from: tplLines,
+            startCheck: { isManagedStartMarker($0) },
+            endCheck: { isManagedEndMarker($0) }
+        )
+        let extractedOverrides = extractBlock(
+            from: tplLines,
+            startCheck: { $0 == overridesStartMarker },
+            endCheck: { $0 == overridesEndMarker }
+        )
+
+        var combinedBlock: [String] = []
+        if let extractedParams {
+            combinedBlock.append(contentsOf: extractedParams)
+        }
+        if let extractedOverrides {
+            combinedBlock.append(contentsOf: extractedOverrides)
+        }
+        guard !combinedBlock.isEmpty else {
+            return targetSource
+        }
+
+        let targetNorm = targetSource
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines = targetNorm.components(separatedBy: "\n")
+        lines = stripManagedBlock(from: lines)
+        if extractedOverrides != nil {
+            lines = stripBlock(
+                from: lines,
+                startCheck: { $0 == overridesStartMarker },
+                endCheck: { $0 == overridesEndMarker }
+            )
+        }
+        lines = stripStandaloneManagedDirectives(from: lines)
+
+        if let startIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("@start") }) {
+            lines.insert(contentsOf: combinedBlock, at: startIdx + 1)
+        } else {
+            lines = ["@startuml"] + combinedBlock + lines + ["@enduml"]
+        }
+
+        return cleanupExcessBlankLines(lines).joined(separator: "\n")
+    }
+
+    private static func extractBlock(
+        from lines: [String],
+        startCheck: (String) -> Bool,
+        endCheck: (String) -> Bool
+    ) -> [String]? {
+        var capturing = false
+        var out: [String] = []
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !capturing && startCheck(trimmed) {
+                capturing = true
+                out.append(line)
+                continue
+            }
+            if capturing {
+                out.append(line)
+                if endCheck(trimmed) {
+                    return out
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func stripBlock(
+        from lines: [String],
+        startCheck: (String) -> Bool,
+        endCheck: (String) -> Bool
+    ) -> [String] {
+        var out: [String] = []
+        var skipping = false
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !skipping && startCheck(trimmed) {
+                skipping = true
+                continue
+            }
+            if skipping {
+                if endCheck(trimmed) {
+                    skipping = false
+                }
+                continue
+            }
+            out.append(line)
+        }
+        return out
+    }
+
     public static func normalizeHex(_ raw: String?) -> String? {
         guard let raw else { return nil }
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)

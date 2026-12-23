@@ -379,6 +379,19 @@ public final class StudioViewModel: ObservableObject {
     @Published public var gitActionStatusText: String?
     @Published public var gitLastErrorMessage: String?
 
+    // Phase 2 Workbench State (Pinned Files, Scope Filter, Sandbox Promotion, File Provenance)
+    @Published public var pinnedCanonicalPaths: [String] = []
+    @Published public var explorerScopeFilter: WorkspaceScopeFilter = .all
+    @Published public var isPromoteSheetPresented: Bool = false
+    @Published public var pendingPromotionItems: [PendingPromotionItem] = []
+    @Published public var promoteCreateGitCommit: Bool = true
+    @Published public var promoteCommitSummary: String = ""
+    @Published public var promoteErrorMessage: String? = nil
+    @Published public var isProvenancePopoverPresented: Bool = false
+    @Published public var activeFileProvenance: GitFileProvenance? = nil
+    @Published public var isLoadingFileProvenance: Bool = false
+    @Published public var workspaceLintConfig: TopographLintConfig = TopographLintConfig()
+
     var compareRevision: UInt64 = 0
     var compareTask: Task<Void, Never>?
     var gitRefreshTask: Task<Void, Never>?
@@ -428,7 +441,7 @@ public final class StudioViewModel: ObservableObject {
     private static let legacyAppearanceThemeDefaultsKey = "PlantUMLStudio.appearanceTheme"
     private static let legacyBundleIdentifier = "com.plantumlstudio.app"
 
-    private let userDefaults: UserDefaults
+    let userDefaults: UserDefaults
     private let shouldPersistPreferences: Bool
     private var hasFinishedInit = false
     private var isSyncingFromEditor = false
@@ -623,12 +636,28 @@ public final class StudioViewModel: ObservableObject {
 
     public var visibleWorkspaceEntries: [FlatTreeEntry] {
         guard let scan = workspaceScanResult else { return [] }
-        return WorkspaceScanner.flattenVisible(
+        let base = WorkspaceScanner.flattenVisible(
             root: scan.rootNode,
             expandedPaths: expandedFolderPaths,
             searchQuery: sidebarSearchQuery,
             fileTypeFilter: explorerFileTypeFilter
         )
+        guard explorerScopeFilter != .all, let wsURL = workspaceFolderURL else {
+            return base
+        }
+        return base.filter { entry in
+            if entry.node.isDirectory {
+                return entry.node.name == workspaceLintConfig.sandboxFolderName
+                    || explorerScopeFilter == .canonical
+                    || containsMatchingScopeDescendant(entry.node, wsURL: wsURL, scope: explorerScopeFilter)
+            }
+            let role = WorkspaceTopology.role(for: entry.node.url, workspaceURL: wsURL, config: workspaceLintConfig)
+            switch explorerScopeFilter {
+            case .all: return true
+            case .canonical: return !role.isSandbox
+            case .sandbox: return role.isSandbox
+            }
+        }
     }
 
     public var activeCanonicalFilePath: String? {
@@ -1796,6 +1825,7 @@ public final class StudioViewModel: ObservableObject {
 
         NSDocumentController.shared.noteNewRecentDocumentURL(standardizedURL)
         startWatchingFolder(standardizedURL)
+        reloadWorkbenchMetadata()
         refreshGitStatus()
 
         workspaceScanTask?.cancel()
@@ -1868,6 +1898,7 @@ public final class StudioViewModel: ObservableObject {
         workspaceScanResult = nil
         workspaceLintReport = nil
         isLintingWorkspace = false
+        reloadWorkbenchMetadata()
         expandedFolderPaths.removeAll()
         sidebarSearchQuery = ""
         isScanningWorkspace = false
