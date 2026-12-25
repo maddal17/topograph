@@ -583,6 +583,91 @@ extension TestRunner {
         )
         try assertTrue(onbPreamble.contains("Topograph Project Onboarding Mode") && onbPreamble.contains("topograph_project_blueprint"), "Onboarding preamble must reference app blueprint")
 
+        // 17. Pending Inline Comment Batch Formatting
+        let sampleComments = [
+            ReviewAnnotationThread(
+                id: "cmt-1",
+                filePath: "common/system-context.puml",
+                targetKind: .diagramElement,
+                targetAnchor: "Gateway (Line 6)",
+                title: "Gateway",
+                messages: [ReviewAnnotationMessage(author: "reviewer", body: "Add rate limiting note")]
+            ),
+            ReviewAnnotationThread(
+                id: "cmt-2",
+                filePath: "auth/login.puml",
+                targetKind: .diffLine,
+                targetAnchor: "modified: TokenService",
+                title: "TokenService",
+                messages: [ReviewAnnotationMessage(author: "reviewer", body: "Show refresh TTL")]
+            )
+        ]
+        let withNote = BranchChatEngine.formatCommentBatch(userText: "Please apply both updates", comments: sampleComments, hasWorkspace: true)
+        try assertEqual(withNote.contextBadge, "2 comments", "Batch context badge mismatch")
+        try assertTrue(withNote.wirePrompt.contains("[cmt-1]") && withNote.wirePrompt.contains("[cmt-2]") && withNote.wirePrompt.contains("topograph_review_resolve"), "Wire prompt must include IDs and resolve instruction")
+        try assertTrue(withNote.displayText.contains("Please apply both updates") && withNote.displayText.contains("[Gateway (Line 6)]") && !withNote.displayText.contains("topograph_review_resolve"), "Display text must stay clean for chat bubble")
+
+        let withoutNote = BranchChatEngine.formatCommentBatch(userText: "   ", comments: [sampleComments[0]], hasWorkspace: false)
+        try assertEqual(withoutNote.contextBadge, "1 comment", "Single comment context badge mismatch")
+        try assertTrue(!withoutNote.wirePrompt.hasPrefix("\n") && !withoutNote.displayText.hasPrefix("\n"), "Batch without user text must not start with blank line")
+        try assertTrue(!withoutNote.wirePrompt.contains("topograph_review_resolve"), "Standalone batch without workspace must skip MCP resolve instruction")
+
+        // 18. Branch-scoped PinnedFilesStore (files + folders)
+        let suiteName = "Topograph.PinTest.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        defer { testDefaults.removePersistentDomain(forName: suiteName) }
+        let pinWS = fm.temporaryDirectory.appendingPathComponent("TopographPinWS-\(UUID().uuidString)", isDirectory: true)
+        let pinSubDir = pinWS.appendingPathComponent("credits", isDirectory: true)
+        let pinFileA = pinWS.appendingPathComponent("README.md")
+        let pinFileB = pinSubDir.appendingPathComponent("flow.puml")
+        defer { try? fm.removeItem(at: pinWS) }
+        try fm.createDirectory(at: pinSubDir, withIntermediateDirectories: true)
+        try "# Pin test".write(to: pinFileA, atomically: true, encoding: .utf8)
+        try "@startuml\n@enduml".write(to: pinFileB, atomically: true, encoding: .utf8)
+        let canonDir = WorkspaceScanner.canonicalPath(for: pinSubDir)
+        let canonFileA = WorkspaceScanner.canonicalPath(for: pinFileA)
+        let canonFileB = WorkspaceScanner.canonicalPath(for: pinFileB)
+        PinnedFilesStore.togglePin(canonicalPath: canonDir, for: pinWS, branchName: "main", userDefaults: testDefaults)
+        PinnedFilesStore.togglePin(canonicalPath: canonFileA, for: pinWS, branchName: "main", userDefaults: testDefaults)
+        PinnedFilesStore.togglePin(canonicalPath: canonFileB, for: pinWS, branchName: "MAD-10/draft", userDefaults: testDefaults)
+        let mainPins = PinnedFilesStore.loadPinnedPaths(for: pinWS, branchName: "main", userDefaults: testDefaults)
+        let featPins = PinnedFilesStore.loadPinnedPaths(for: pinWS, branchName: "MAD-10/draft", userDefaults: testDefaults)
+        try assertEqual(mainPins.count, 2, "main branch should keep file + folder pins")
+        try assertTrue(mainPins.contains(canonDir) && mainPins.contains(canonFileA), "main pins must contain folder and README")
+        try assertEqual(featPins, [canonFileB], "feature branch pins must be isolated from main")
+
+        // 19. ReviewAnnotationStore pruneResolvedThreads() removes empty .topograph/reviews.json cleanly
+        let cleanStore = ReviewAnnotationStore(workspaceURL: pinWS)
+        let t1 = try cleanStore.addThread(filePath: "README.md", targetKind: .file, targetAnchor: "README.md", body: "Whole doc note")
+        try assertTrue(fm.fileExists(atPath: cleanStore.storageURL.path), "reviews.json must exist when thread is open")
+        _ = try cleanStore.resolveThread(threadID: t1.id, resolutionNote: "Fixed")
+        let pruned = try cleanStore.pruneResolvedThreads()
+        try assertEqual(pruned, 1, "Must prune 1 resolved thread")
+        try assertTrue(!fm.fileExists(atPath: cleanStore.storageURL.path), "reviews.json must be removed when empty so Git stays clean")
+
+        // 20. GitRepositorySnapshot.changedFilesVsBaseCanonicalPaths
+        let snapRepo = fm.temporaryDirectory.appendingPathComponent("TopographSnapDiff-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: snapRepo) }
+        try fm.createDirectory(at: snapRepo, withIntermediateDirectories: true)
+        _ = GitService.runGit(arguments: ["init", "-b", "main"], in: snapRepo)
+        _ = GitService.runGit(arguments: ["config", "user.email", "test@example.com"], in: snapRepo)
+        _ = GitService.runGit(arguments: ["config", "user.name", "Test"], in: snapRepo)
+        let baseFile = snapRepo.appendingPathComponent("base.md")
+        let unchangedFile = snapRepo.appendingPathComponent("same.md")
+        try "v1\n".write(to: baseFile, atomically: true, encoding: .utf8)
+        try "same\n".write(to: unchangedFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "."], in: snapRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "initial"], in: snapRepo)
+        _ = try GitService.createFeatureBranch(issueID: "MAD-77", summary: "Filter changed files", baseBranch: "main", checkout: true, repoRootURL: snapRepo)
+        try "v2\n".write(to: baseFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "."], in: snapRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "edit base"], in: snapRepo)
+        let snap = GitService.inspectRepository(workspaceURL: snapRepo)
+        let expectedCanon = WorkspaceScanner.canonicalPath(for: baseFile)
+        let unchangedCanon = WorkspaceScanner.canonicalPath(for: unchangedFile)
+        try assertTrue(snap.changedFilesVsBaseCanonicalPaths.contains(expectedCanon), "Changed file vs base must be included")
+        try assertTrue(!snap.changedFilesVsBaseCanonicalPaths.contains(unchangedCanon), "Unchanged file must not be included")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

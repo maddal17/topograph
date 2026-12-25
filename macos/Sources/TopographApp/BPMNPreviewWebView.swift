@@ -180,6 +180,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
     var resolveCalledProcessLabel: (String) -> String?
     var onOpenCalledProcess: (String, String?, String?) -> Void
     var onNavigateToLine: (Int, String) -> Void
+    var onCommentOnElement: ((String, Int?) -> Void)? = nil
     var highlightedElementID: String? = nil
     var onReloadRequested: () -> Void
     var onZoomToFitRequested: () -> Void
@@ -481,8 +482,8 @@ struct BPMNPreviewWebView: NSViewRepresentable {
             let simActive = (payload["isSimulationActive"] as? NSNumber)?.boolValue ?? (payload["isSimulationActive"] as? Bool ?? false)
             let resolvedLine = elementID.isEmpty ? nil : parent.resolveElementLine(elementID)
 
-            if let line = resolvedLine {
-                pendingMenuElement = (line, elementID)
+            if !elementID.isEmpty {
+                pendingMenuElement = (resolvedLine ?? 0, elementID)
             } else {
                 pendingMenuElement = nil
             }
@@ -531,6 +532,17 @@ struct BPMNPreviewWebView: NSViewRepresentable {
                 )
                 disabledItem.isEnabled = false
                 menu.addItem(disabledItem)
+            }
+
+            if parent.onCommentOnElement != nil && !elementID.isEmpty {
+                let commentItem = NSMenuItem(
+                    title: "Comment on “\(elementID)”…",
+                    action: #selector(handleCommentOnElementAction(_:)),
+                    keyEquivalent: ""
+                )
+                commentItem.target = self
+                commentItem.isEnabled = true
+                menu.addItem(commentItem)
             }
 
             menu.addItem(.separator())
@@ -596,6 +608,12 @@ struct BPMNPreviewWebView: NSViewRepresentable {
             guard let target = pendingMenuElement else { return }
             pendingMenuElement = nil
             parent.onNavigateToLine(target.line, target.label)
+        }
+
+        @objc private func handleCommentOnElementAction(_ sender: NSMenuItem) {
+            guard let target = pendingMenuElement else { return }
+            pendingMenuElement = nil
+            parent.onCommentOnElement?(target.label, target.line > 0 ? target.line : nil)
         }
 
         @objc private func handleReloadAction(_ sender: Any?) { parent.onReloadRequested() }

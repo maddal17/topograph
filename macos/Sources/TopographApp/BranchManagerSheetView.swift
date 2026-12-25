@@ -188,22 +188,41 @@ struct BranchManagerSheetView: View {
                                     .clipShape(Capsule())
                             }
                         }
+                        let slugDerivedTitle = BranchNamingHelper.displayTitle(forBranchName: branch.name, description: nil)
+                        let isRedundantRef = branch.isBaseBranch || slugDerivedTitle.caseInsensitiveCompare(branch.displayTitle) == .orderedSame
                         HStack(spacing: 8) {
-                            Text(branch.name)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(theme.secondaryText)
+                            if !isRedundantRef {
+                                Text(branch.name)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(theme.secondaryText)
+                            }
                             if !branch.isBaseBranch {
                                 Text("+\(branch.aheadOfBase) / -\(branch.behindBase)")
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(branch.aheadOfBase > 0 ? theme.accentAmber : theme.tertiaryText)
                             }
                             if !branch.lastCommitRelativeDate.isEmpty {
-                                Text("· \(branch.lastCommitRelativeDate)")
+                                Text(isRedundantRef && branch.isBaseBranch ? branch.lastCommitRelativeDate : "· \(branch.lastCommitRelativeDate)")
                                     .font(.system(size: 10))
                                     .foregroundStyle(theme.tertiaryText)
                             }
+                            if !branch.lastCommitShortHash.isEmpty {
+                                Text("· \(branch.lastCommitShortHash)")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(theme.tertiaryText)
+                            }
+                            Button {
+                                viewModel.copyTextWithStatus(branch.name, label: "Git branch ref")
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(theme.tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Copy Git ref: \(branch.name)")
                         }
                     }
+                    .help("Git ref: \(branch.name)")
 
                     Spacer()
 

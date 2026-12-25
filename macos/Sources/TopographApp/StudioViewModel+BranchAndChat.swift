@@ -14,6 +14,36 @@ public struct NewProjectLinkedRepoDraft: Identifiable, Sendable, Equatable {
     }
 }
 
+public enum CommentTrayFilter: String, CaseIterable, Identifiable, Sendable {
+    case open = "Open"
+    case all = "All"
+    case resolved = "Resolved"
+
+    public var id: String { rawValue }
+}
+
+public struct InlineCommentDraft: Sendable, Equatable {
+    public let filePath: String
+    public let targetKind: ReviewTargetKind
+    public let targetAnchor: String
+    public let sourceLine: Int?
+    public var body: String
+
+    public init(
+        filePath: String,
+        targetKind: ReviewTargetKind,
+        targetAnchor: String,
+        sourceLine: Int? = nil,
+        body: String = ""
+    ) {
+        self.filePath = filePath
+        self.targetKind = targetKind
+        self.targetAnchor = targetAnchor
+        self.sourceLine = sourceLine
+        self.body = body
+    }
+}
+
 extension StudioViewModel {
     // MARK: - New Git Project Creation & AI Onboarding
 
@@ -432,7 +462,13 @@ extension StudioViewModel {
         isBranchChatStreaming = false
     }
 
-    public func sendBranchChatPrompt(_ rawPrompt: String, includeActiveFile: Bool? = nil) {
+    public func sendBranchChatPrompt(
+        _ rawPrompt: String,
+        includeActiveFile: Bool? = nil,
+        displayText: String? = nil,
+        attachedContextOverride: String? = nil,
+        clearComposer: Bool = true
+    ) {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !isBranchChatStreaming else { return }
         guard let wsURL = workspaceFolderURL ?? gitSnapshot.repoRootURL else {
@@ -455,7 +491,9 @@ extension StudioViewModel {
         }
 
         branchChatLastError = nil
-        branchChatComposerText = ""
+        if clearComposer {
+            branchChatComposerText = ""
+        }
 
         let useActiveFile = includeActiveFile ?? branchChatIncludeActiveFile
         let activeRel: String?
@@ -465,11 +503,18 @@ extension StudioViewModel {
             activeRel = nil
         }
 
+        let bubbleContext: String?
+        if let override = attachedContextOverride, !override.isEmpty {
+            bubbleContext = [activeRel, override].compactMap { $0 }.joined(separator: " · ")
+        } else {
+            bubbleContext = activeRel
+        }
+
         let userMsg = BranchChatMessage(
             chatID: chat.chatID,
             role: "user",
-            text: prompt,
-            attachedContext: activeRel,
+            text: displayText ?? prompt,
+            attachedContext: bubbleContext,
             status: "done"
         )
         let assistantMsgID = UUID().uuidString
@@ -612,33 +657,353 @@ extension StudioViewModel {
         }
     }
 
-    public func resolveAllOpenReviewsInBranchChat() {
-        let wsURL = workspaceFolderURL
-        let openThreads = wsURL.map { ReviewAnnotationStore(workspaceURL: $0).threads(status: .open, includeGhosts: false) } ?? []
-        guard !openThreads.isEmpty else {
-            showTransientStatus("No open review comments to resolve", isWarning: true)
-            return
-        }
-        var lines = ["Please address and resolve all \(openThreads.count) open review comment(s) on this branch:"]
-        for t in openThreads {
-            lines.append("- [\(t.id)] \(t.filePath) (\(t.targetKind.rawValue): \(t.targetAnchor)): \(t.messages.first?.body ?? "")")
-        }
-        lines.append("After updating the files, call `topograph_validate` and `topograph_review_resolve` for each addressed thread.")
-        askBranchChatAbout(prompt: lines.joined(separator: "\n"))
+    // MARK: - Unified Inline Commenting (Pending Queue + Send Now + Batch Send)
+
+    public var pendingUnsentCommentCount: Int {
+        workspacePendingComments.filter { !sentPendingCommentIDs.contains($0.id) }.count
     }
 
-    public func askBranchChatAboutThread(_ thread: ReviewAnnotationThread) {
-        let msg = thread.messages.first?.body ?? ""
-        let prompt = "Regarding review thread [\(thread.id)] on `\(thread.filePath)` (\(thread.targetKind.rawValue): \(thread.targetAnchor)):\n\"\(msg)\"\n\nPlease address this and resolve the thread via `topograph_review_resolve` when done."
-        askBranchChatAbout(prompt: prompt)
+    public var sentAwaitingCommentCount: Int {
+        workspacePendingComments.filter { sentPendingCommentIDs.contains($0.id) }.count
     }
 
-    public func askBranchChatAboutElement(anchor: String) {
-        let fileLabel = currentFileURL?.lastPathComponent ?? "active diagram"
+    public var resolvedCommentCount: Int {
+        workspaceAllComments.filter { $0.status == .resolved || $0.status == .dismissed }.count
+    }
+
+    public var filteredDrawerComments: [ReviewAnnotationThread] {
+        switch commentTrayFilter {
+        case .open:
+            return workspaceAllComments.filter { $0.status == .open && !$0.isGhostSuggestion }
+        case .resolved:
+            return workspaceAllComments.filter { $0.status == .resolved || $0.status == .dismissed }
+        case .all:
+            return workspaceAllComments.filter { !$0.isGhostSuggestion }
+        }
+    }
+
+    public var activeFileCommentsJSON: String {
+        guard let fileURL = currentFileURL else { return "[]" }
+        let threads: [ReviewAnnotationThread]
+        if let wsURL = workspaceFolderURL {
+            let rel = ReviewAnnotationStore(workspaceURL: wsURL).relativePath(for: fileURL)
+            threads = workspaceAllComments.filter { $0.filePath == rel && !$0.isGhostSuggestion }
+        } else {
+            let name = fileURL.lastPathComponent
+            threads = ephemeralPendingComments.filter { $0.filePath == name || $0.filePath == "active diagram" }
+        }
+        let payload: [[String: Any]] = threads.map { t in
+            let state: String
+            if t.status == .resolved || t.status == .dismissed {
+                state = "resolved"
+            } else if sentPendingCommentIDs.contains(t.id) {
+                state = "sent"
+            } else {
+                state = "pending"
+            }
+            return [
+                "id": t.id,
+                "kind": t.targetKind.rawValue,
+                "kindLabel": t.targetKind == .file ? "Document" : t.targetKind.displayName,
+                "targetAnchor": t.targetAnchor,
+                "status": t.status.rawValue,
+                "state": state,
+                "messages": t.messages.map { [
+                    "author": $0.author,
+                    "body": $0.body,
+                    "createdAt": $0.createdAt
+                ] }
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]),
+              let str = String(data: data, encoding: .utf8) else { return "[]" }
+        return str
+    }
+
+    public func beginWholeFileComment() {
+        let name = currentFileURL?.lastPathComponent ?? defaultUntitledFilename
+        beginInlineComment(kind: .file, anchor: name, sourceLine: nil)
+    }
+
+    public func handleMarkdownCommentAction(action: String, threadID: String) {
+        guard let thread = workspaceAllComments.first(where: { $0.id == threadID }) else { return }
+        switch action {
+        case "send":
+            sendSinglePendingCommentNow(thread)
+        case "resolve":
+            resolveReviewThread(threadID: threadID)
+        case "reopen":
+            reopenReviewThread(threadID: threadID)
+        case "delete":
+            deleteCommentThread(threadID)
+        default:
+            break
+        }
+    }
+
+    public func deleteCommentThread(_ threadID: String) {
+        if let wsURL = workspaceFolderURL {
+            let store = ReviewAnnotationStore(workspaceURL: wsURL)
+            _ = try? store.deleteThread(threadID: threadID)
+            fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
+            refreshReviewThreads()
+            refreshGitStatus()
+        } else {
+            ephemeralPendingComments.removeAll { $0.id == threadID }
+            refreshReviewThreads()
+        }
+        excludedPendingCommentIDs.remove(threadID)
+        sentPendingCommentIDs.remove(threadID)
+    }
+
+    public func cleanResolvedCommentsFromGit() {
+        guard let wsURL = workspaceFolderURL else { return }
+        let store = ReviewAnnotationStore(workspaceURL: wsURL)
+        let removed = (try? store.pruneResolvedThreads()) ?? 0
+        fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
+        refreshReviewThreads()
+        refreshGitStatus()
+        if removed > 0 {
+            showTransientStatus("Removed \(removed) resolved comment\(removed == 1 ? "" : "s") from .topograph/reviews.json")
+        } else {
+            showTransientStatus("No resolved comments to clean")
+        }
+    }
+
+    public var selectedPendingComments: [ReviewAnnotationThread] {
+        workspacePendingComments.filter { !excludedPendingCommentIDs.contains($0.id) }
+    }
+
+    public func beginInlineComment(kind: ReviewTargetKind, anchor: String, sourceLine: Int? = nil) {
+        let relPath: String
+        if let wsURL = workspaceFolderURL, let fileURL = currentFileURL {
+            relPath = ReviewAnnotationStore(workspaceURL: wsURL).relativePath(for: fileURL)
+        } else {
+            relPath = currentFileURL?.lastPathComponent ?? "active diagram"
+        }
+        inlineCommentDraft = InlineCommentDraft(
+            filePath: relPath,
+            targetKind: kind,
+            targetAnchor: anchor,
+            sourceLine: sourceLine,
+            body: ""
+        )
         isBranchChatVisible = true
-        branchChatComposerText = "About `\(anchor)` in `\(fileLabel)`: "
         if activeBranchChat == nil {
             loadBranchChatsForCurrentBranch()
         }
+    }
+
+    public func cancelInlineCommentDraft() {
+        inlineCommentDraft = nil
+    }
+
+    public func submitInlineCommentDraft(sendImmediately: Bool) {
+        guard let draft = inlineCommentDraft else { return }
+        let trimmed = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let thread: ReviewAnnotationThread
+        if let wsURL = workspaceFolderURL {
+            let store = ReviewAnnotationStore(workspaceURL: wsURL)
+            do {
+                thread = try store.addThread(
+                    filePath: draft.filePath,
+                    targetKind: draft.targetKind,
+                    targetAnchor: draft.targetAnchor,
+                    body: trimmed,
+                    author: "reviewer",
+                    isGhost: false
+                )
+                fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
+                refreshReviewThreads()
+                refreshGitStatus()
+            } catch {
+                showTransientStatus("Failed to save comment: \(error.localizedDescription)", isWarning: true)
+                return
+            }
+        } else {
+            let msg = ReviewAnnotationMessage(author: "reviewer", body: trimmed)
+            thread = ReviewAnnotationThread(
+                filePath: draft.filePath,
+                targetKind: draft.targetKind,
+                targetAnchor: draft.targetAnchor,
+                title: draft.targetAnchor.isEmpty ? "Comment" : draft.targetAnchor,
+                status: .open,
+                isGhostSuggestion: false,
+                messages: [msg]
+            )
+            ephemeralPendingComments.insert(thread, at: 0)
+            workspacePendingComments = ephemeralPendingComments
+            workspaceAllComments = ephemeralPendingComments
+            markdownFileCommentsRevision &+= 1
+        }
+
+        inlineCommentDraft = nil
+
+        if sendImmediately {
+            excludedPendingCommentIDs.insert(thread.id)
+            sentPendingCommentIDs.insert(thread.id)
+            if workspaceFolderURL == nil {
+                ephemeralPendingComments.removeAll { $0.id == thread.id }
+                workspacePendingComments = ephemeralPendingComments
+            }
+            sendPendingCommentsToBranchChat(comments: [thread], userNote: "")
+        } else {
+            excludedPendingCommentIDs.remove(thread.id)
+            attachPendingCommentsOnSend = true
+            isPendingCommentsExpanded = true
+            showTransientStatus("Added pending comment on \(draft.targetAnchor)")
+        }
+    }
+
+    public func addInspectorComment(body: String, sendImmediately: Bool) {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let relPath: String
+        if let wsURL = workspaceFolderURL, let fileURL = currentFileURL {
+            relPath = ReviewAnnotationStore(workspaceURL: wsURL).relativePath(for: fileURL)
+        } else {
+            relPath = currentFileURL?.lastPathComponent ?? "untitled"
+        }
+        inlineCommentDraft = InlineCommentDraft(
+            filePath: relPath,
+            targetKind: draftReviewTargetKind,
+            targetAnchor: draftReviewTargetAnchor,
+            sourceLine: nil,
+            body: trimmed
+        )
+        draftReviewBody = ""
+        isBranchChatVisible = true
+        submitInlineCommentDraft(sendImmediately: sendImmediately)
+    }
+
+    public func togglePendingCommentSelection(_ threadID: String) {
+        if excludedPendingCommentIDs.contains(threadID) {
+            excludedPendingCommentIDs.remove(threadID)
+        } else {
+            excludedPendingCommentIDs.insert(threadID)
+        }
+    }
+
+    public func dismissPendingComment(_ thread: ReviewAnnotationThread) {
+        if workspaceFolderURL != nil {
+            resolveReviewThread(threadID: thread.id)
+        } else {
+            ephemeralPendingComments.removeAll { $0.id == thread.id }
+            workspacePendingComments = ephemeralPendingComments
+        }
+        excludedPendingCommentIDs.remove(thread.id)
+        sentPendingCommentIDs.remove(thread.id)
+    }
+
+    public func jumpToPendingComment(_ thread: ReviewAnnotationThread) {
+        if let wsURL = workspaceFolderURL, !thread.filePath.isEmpty {
+            let targetURL = wsURL.appendingPathComponent(thread.filePath).standardizedFileURL
+            if FileManager.default.fileExists(atPath: targetURL.path),
+               currentFileURL?.standardizedFileURL.path != targetURL.path {
+                openFile(at: targetURL, historyBehavior: .preserve, asPreview: true)
+            }
+        }
+        if let regex = try? NSRegularExpression(pattern: #"\(Line\s+(\d+)\)"#) {
+            let ns = thread.targetAnchor as NSString
+            if let match = regex.firstMatch(in: thread.targetAnchor, range: NSRange(location: 0, length: ns.length)),
+               let line = Int(ns.substring(with: match.range(at: 1))), line > 0 {
+                navigateToSourceLine(line, label: thread.targetAnchor)
+                syncStepFromDiagramClick(sourceLine: line, bpmnElementID: nil)
+            }
+        }
+    }
+
+    public func sendBranchChatComposer() {
+        guard !isBranchChatStreaming else { return }
+        let userText = branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attached = attachPendingCommentsOnSend ? selectedPendingComments : []
+        guard !userText.isEmpty || !attached.isEmpty else { return }
+
+        if attached.isEmpty {
+            sendBranchChatPrompt(userText)
+        } else {
+            markCommentsDispatched(attached)
+            sendPendingCommentsToBranchChat(comments: attached, userNote: userText)
+        }
+    }
+
+    public func sendSinglePendingCommentNow(_ thread: ReviewAnnotationThread) {
+        guard !isBranchChatStreaming else { return }
+        markCommentsDispatched([thread])
+        sendPendingCommentsToBranchChat(comments: [thread], userNote: "")
+    }
+
+    public func sendAllSelectedPendingCommentsNow() {
+        guard !isBranchChatStreaming else { return }
+        let selected = selectedPendingComments
+        guard !selected.isEmpty else {
+            showTransientStatus("No pending comments selected", isWarning: true)
+            return
+        }
+        markCommentsDispatched(selected)
+        sendPendingCommentsToBranchChat(comments: selected, userNote: "")
+    }
+
+    private func markCommentsDispatched(_ comments: [ReviewAnnotationThread]) {
+        for c in comments {
+            excludedPendingCommentIDs.insert(c.id)
+            sentPendingCommentIDs.insert(c.id)
+        }
+        if workspaceFolderURL == nil {
+            let ids = Set(comments.map(\.id))
+            ephemeralPendingComments.removeAll { ids.contains($0.id) }
+            workspacePendingComments = ephemeralPendingComments
+        }
+    }
+
+    private func sendPendingCommentsToBranchChat(comments: [ReviewAnnotationThread], userNote: String) {
+        let batch = BranchChatEngine.formatCommentBatch(
+            userText: userNote,
+            comments: comments,
+            hasWorkspace: workspaceFolderURL != nil
+        )
+        let clearComposer = !userNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !isBranchChatVisible {
+            isBranchChatVisible = true
+            loadBranchChatsForCurrentBranch()
+        }
+        if activeBranchChat == nil {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                self?.sendBranchChatPrompt(
+                    batch.wirePrompt,
+                    displayText: batch.displayText,
+                    attachedContextOverride: batch.contextBadge,
+                    clearComposer: clearComposer
+                )
+            }
+        } else {
+            sendBranchChatPrompt(
+                batch.wirePrompt,
+                displayText: batch.displayText,
+                attachedContextOverride: batch.contextBadge,
+                clearComposer: clearComposer
+            )
+        }
+    }
+
+    public func resolveAllOpenReviewsInBranchChat() {
+        let openThreads = workspacePendingComments
+        guard !openThreads.isEmpty else {
+            showTransientStatus("No open comments to send", isWarning: true)
+            return
+        }
+        markCommentsDispatched(openThreads)
+        sendPendingCommentsToBranchChat(comments: openThreads, userNote: "")
+    }
+
+    public func askBranchChatAboutThread(_ thread: ReviewAnnotationThread) {
+        sendSinglePendingCommentNow(thread)
+    }
+
+    public func askBranchChatAboutElement(anchor: String) {
+        beginInlineComment(kind: .diagramElement, anchor: anchor, sourceLine: nil)
     }
 }

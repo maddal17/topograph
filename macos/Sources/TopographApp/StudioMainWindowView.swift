@@ -157,6 +157,16 @@ struct StudioMainWindowView: View {
     private var activityBar: some View {
         VStack(spacing: 6) {
             ActivityBarIconButton(
+                systemImage: "bubble.left.and.text.bubble.right",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .sessions,
+                badgeCount: viewModel.branchChats.count + viewModel.agentSessions.count,
+                theme: theme,
+                tooltip: "Chats — Branch Chats & Agent Sessions"
+            ) {
+                viewModel.toggleActivityTab(.sessions)
+            }
+
+            ActivityBarIconButton(
                 systemImage: "doc.on.doc",
                 isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .files,
                 badgeCount: 0,
@@ -208,16 +218,6 @@ struct StudioMainWindowView: View {
                 tooltip: "Database Navigator — Local PostgreSQL (⇧⌘D)"
             ) {
                 viewModel.toggleActivityTab(.database)
-            }
-
-            ActivityBarIconButton(
-                systemImage: "bubble.left.and.text.bubble.right",
-                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .sessions,
-                badgeCount: viewModel.agentSessions.count,
-                theme: theme,
-                tooltip: "Agent Sessions — Antigravity & Claude Traces"
-            ) {
-                viewModel.toggleActivityTab(.sessions)
             }
 
             Spacer(minLength: 0)
@@ -994,7 +994,13 @@ struct StudioMainWindowView: View {
                         onClose: { viewModel.closeOpenEditor(item) },
                         onCloseToRight: { viewModel.closeOpenEditorsToRight(of: item) },
                         onCloseAll: { viewModel.closeAllOpenEditors() },
-                        onSave: { viewModel.saveOpenEditor(item) }
+                        onSave: { viewModel.saveOpenEditor(item) },
+                        onOpenInNewWindow: {
+                            if let url = item.url { viewModel.openFileInNewWindow(url) }
+                        },
+                        onMoveToNewWindow: {
+                            viewModel.moveOpenEditorToNewWindow(item)
+                        }
                     )
                 }
             }
@@ -1859,6 +1865,36 @@ struct StudioMainWindowView: View {
                     .help("Compare \(viewModel.documentMode.displayName) documents (⌥⇧⌘D)")
                 }
 
+                Divider()
+                    .frame(height: 14)
+
+                Button {
+                    viewModel.beginWholeFileComment()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Comment")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        let openCount = viewModel.openReviewCountForActiveFile
+                        if openCount > 0 {
+                            Text("\(openCount)")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 0.5)
+                                .background(theme.accentAmber.opacity(0.22))
+                                .foregroundStyle(theme.accentAmber)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .pointingHandCursor()
+                .help("Add a document-level comment (Confluence-style) on this file")
+
                 if viewModel.documentMode == .markdown && !viewModel.isCompareModeActive {
                     Divider()
                         .frame(height: 14)
@@ -1885,46 +1921,29 @@ struct StudioMainWindowView: View {
                     Divider()
                         .frame(height: 14)
 
-                    // Compact Export Action + Format Menu
-                    HStack(spacing: 2) {
-                        Button {
+                    Menu {
+                        Button("Export High-Res JPEG…") {
                             viewModel.openExportJPEGSheet()
-                        } label: {
-                            Label("Export JPEG…", systemImage: "photo")
-                                .font(.caption.weight(.medium))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .pointingHandCursor()
-                        .help("Export crisp high-resolution JPEG (⇧⌘E)")
-
-                        Menu {
-                            Button("Copy High-Res JPEG to Clipboard") {
-                                viewModel.copyJPEGToClipboard()
-                            }
-                            Divider()
-                            Button("Export High-Res JPEG…") {
-                                viewModel.openExportJPEGSheet()
-                            }
-                            Button("Export PNG (2×)…") {
-                                viewModel.exportPNGPanel()
-                            }
-                            Button("Export Vector SVG…") {
-                                viewModel.exportSVGPanel()
-                            }
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .frame(width: 18, height: 20)
-                                .contentShape(Rectangle())
+                        Button("Copy High-Res JPEG to Clipboard") {
+                            viewModel.copyJPEGToClipboard()
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .pointingHandCursor()
-                        .help("More export formats (PNG / SVG)")
+                        Divider()
+                        Button("Export PNG (2×)…") {
+                            viewModel.exportPNGPanel()
+                        }
+                        Button("Export Vector SVG…") {
+                            viewModel.exportSVGPanel()
+                        }
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.medium))
                     }
+                    .menuStyle(.borderedButton)
+                    .controlSize(.small)
                     .fixedSize()
+                    .pointingHandCursor()
+                    .help("Export diagram as JPEG, PNG, SVG, or copy JPEG (⇧⌘E)")
                 }
 
                 Divider()
@@ -2255,11 +2274,12 @@ struct StudioMainWindowView: View {
                     viewModel.syncStepFromDiagramClick(sourceLine: location.line, bpmnElementID: nil)
                     viewModel.navigateToDiagramSource(location)
                 },
-                onAddReviewComment: { anchor in
-                    viewModel.startReviewComment(kind: .diagramElement, anchor: anchor)
-                },
-                onAskBranchChat: { anchor in
-                    viewModel.askBranchChatAboutElement(anchor: anchor)
+                onCommentOnElement: { location in
+                    viewModel.beginInlineComment(
+                        kind: .diagramElement,
+                        anchor: "\(location.displayLabel) (Line \(location.line))",
+                        sourceLine: location.line
+                    )
                 },
                 onReloadRequested: {
                     viewModel.reloadDiagramPreview()
@@ -2372,6 +2392,10 @@ struct StudioMainWindowView: View {
                     },
                     onNavigateToLine: { line, label in
                         viewModel.navigateToSourceLine(line, label: label)
+                    },
+                    onCommentOnElement: { label, line in
+                        let anchor = line.map { "\(label) (Line \($0))" } ?? label
+                        viewModel.beginInlineComment(kind: .diagramElement, anchor: anchor, sourceLine: line)
                     },
                     highlightedElementID: viewModel.highlightedBPMNElementID,
                     onReloadRequested: {
@@ -2506,6 +2530,8 @@ struct StudioMainWindowView: View {
                 embeddedDiagramsRevision: viewModel.markdownEmbeddedDiagramsRevision,
                 walkthroughJSON: viewModel.markdownWalkthroughJSON,
                 walkthroughRevision: viewModel.markdownWalkthroughRevision,
+                fileCommentsJSON: viewModel.activeFileCommentsJSON,
+                fileCommentsRevision: viewModel.markdownFileCommentsRevision,
                 documentIdentity: viewModel.activeDocumentIdentity,
                 documentURL: viewModel.currentFileURL,
                 workspaceRootURL: viewModel.workspaceFolderURL,
@@ -2520,6 +2546,12 @@ struct StudioMainWindowView: View {
                         viewModel.openFile(at: linkedURL)
                     }
                 },
+                onOpenMediaLightbox: { item in
+                    viewModel.onRequestOpenMediaLightbox?(item)
+                },
+                onOpenMediaGallery: { item, gallery, index in
+                    viewModel.onRequestOpenMediaGallery?(item, gallery, index)
+                },
                 onOpenCodePeek: { repoAlias, relPath, line in
                     viewModel.openCodePeekTarget(repoAlias: repoAlias, relativePath: relPath, line: line)
                 },
@@ -2529,7 +2561,14 @@ struct StudioMainWindowView: View {
                     viewModel.refreshCodeLensDiff()
                 },
                 onCommentAnchor: { kind, anchor in
-                    viewModel.startReviewComment(kind: kind, anchor: anchor)
+                    if kind == .file && anchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        viewModel.beginWholeFileComment()
+                    } else {
+                        viewModel.beginInlineComment(kind: kind, anchor: anchor, sourceLine: nil)
+                    }
+                },
+                onCommentAction: { action, threadID in
+                    viewModel.handleMarkdownCommentAction(action: action, threadID: threadID)
                 },
                 onZoomChangedFromViewport: { newZoom in
                     viewModel.zoomPercent = newZoom
@@ -2866,6 +2905,8 @@ private struct EditorTabItemView: View {
     let onCloseToRight: () -> Void
     let onCloseAll: () -> Void
     let onSave: () -> Void
+    let onOpenInNewWindow: () -> Void
+    let onMoveToNewWindow: () -> Void
 
     @State private var isHovering = false
 
@@ -2936,6 +2977,12 @@ private struct EditorTabItemView: View {
             if item.isDirty {
                 Button("Save") { onSave() }
             }
+            if item.url != nil {
+                Divider()
+                Button("Open in New Window") { onOpenInNewWindow() }
+                Button("Move Tab to New Window") { onMoveToNewWindow() }
+            }
+            Divider()
             Button("Close") { onClose() }
             Button("Close All to the Right") { onCloseToRight() }
                 .disabled(!canCloseToRight)

@@ -52,8 +52,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     var highlightedSourceLine: Int? = nil
     var resolveHit: (DiagramHitContext) -> DiagramSourceLocation?
     var onNavigateToLocation: (DiagramSourceLocation) -> Void
-    var onAddReviewComment: ((String) -> Void)? = nil
-    var onAskBranchChat: ((String) -> Void)? = nil
+    var onCommentOnElement: ((DiagramSourceLocation) -> Void)? = nil
     var onReloadRequested: () -> Void
     var onZoomToFitRequested: () -> Void
     var onResetZoomRequested: () -> Void
@@ -277,26 +276,15 @@ struct DiagramPreviewWebView: NSViewRepresentable {
                 goToItem.isEnabled = true
                 menu.addItem(goToItem)
 
-                if parent.onAddReviewComment != nil {
+                if parent.onCommentOnElement != nil {
                     let commentItem = NSMenuItem(
-                        title: "Add Review Comment on “\(location.displayLabel)”…",
-                        action: #selector(handleAddReviewCommentAction(_:)),
+                        title: "Comment on “\(location.displayLabel)”…",
+                        action: #selector(handleCommentOnElementAction(_:)),
                         keyEquivalent: ""
                     )
                     commentItem.target = self
                     commentItem.isEnabled = true
                     menu.addItem(commentItem)
-                }
-
-                if parent.onAskBranchChat != nil {
-                    let chatItem = NSMenuItem(
-                        title: "Ask Branch Chat about “\(location.displayLabel)”",
-                        action: #selector(handleAskBranchChatAction(_:)),
-                        keyEquivalent: ""
-                    )
-                    chatItem.target = self
-                    chatItem.isEnabled = true
-                    menu.addItem(chatItem)
                 }
             } else {
                 let disabledItem = NSMenuItem(
@@ -363,16 +351,10 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             parent.onNavigateToLocation(location)
         }
 
-        @objc private func handleAddReviewCommentAction(_ sender: NSMenuItem) {
+        @objc private func handleCommentOnElementAction(_ sender: NSMenuItem) {
             guard let location = pendingMenuLocation else { return }
             pendingMenuLocation = nil
-            parent.onAddReviewComment?("\(location.displayLabel) (Line \(location.line))")
-        }
-
-        @objc private func handleAskBranchChatAction(_ sender: NSMenuItem) {
-            guard let location = pendingMenuLocation else { return }
-            pendingMenuLocation = nil
-            parent.onAskBranchChat?("\(location.displayLabel) (Line \(location.line))")
+            parent.onCommentOnElement?(location)
         }
 
         func applyHighlightedSourceLine(_ line: Int?) {

@@ -292,6 +292,7 @@ public final class StudioViewModel: ObservableObject {
             }
         }
     }
+    @Published public var explorerChangedOnlyFilter: Bool = false
     @Published public var explorerViewMode: ExplorerViewMode = .compact {
         didSet {
             if hasFinishedInit && oldValue != explorerViewMode {
@@ -325,7 +326,10 @@ public final class StudioViewModel: ObservableObject {
     @Published public var recentWorkspaces: [RecentWorkspaceEntry] = []
     public var onRequestNewWindow: (() -> Void)?
     public var onRequestOpenFolderInNewWindow: ((URL?) -> Void)?
+    public var onRequestOpenFileInNewWindow: ((URL) -> Void)?
     public var onRequestOpenManual: ((String?) -> Void)?
+    public var onRequestOpenMediaLightbox: ((MarkdownMediaItem) -> Void)?
+    public var onRequestOpenMediaGallery: ((MarkdownMediaItem, [MarkdownMediaItem], Int) -> Void)?
     @Published public var templateManagerInitialSelectionID: String?
     @Published public var isQuickOpenPresented: Bool = false
     @Published public var focusedTreeEntryID: String?
@@ -423,6 +427,16 @@ public final class StudioViewModel: ObservableObject {
     @Published public var branchChatIncludeActiveFile: Bool = true
     @Published public var isBranchChatStreaming: Bool = false
     @Published public var branchChatLastError: String? = nil
+    @Published public var inlineCommentDraft: InlineCommentDraft? = nil
+    @Published public var workspacePendingComments: [ReviewAnnotationThread] = []
+    @Published public var workspaceAllComments: [ReviewAnnotationThread] = []
+    @Published public var commentTrayFilter: CommentTrayFilter = .open
+    @Published public var markdownFileCommentsRevision: UInt64 = 0
+    @Published public var ephemeralPendingComments: [ReviewAnnotationThread] = []
+    @Published public var excludedPendingCommentIDs: Set<String> = []
+    @Published public var sentPendingCommentIDs: Set<String> = []
+    @Published public var attachPendingCommentsOnSend: Bool = true
+    @Published public var isPendingCommentsExpanded: Bool = true
     let branchChatEngine = BranchChatEngine()
 
     // Agentic Review, Traces, Walkthroughs & Code Lens State
@@ -709,18 +723,65 @@ public final class StudioViewModel: ObservableObject {
 
     public var visibleWorkspaceEntries: [FlatTreeEntry] {
         guard let scan = workspaceScanResult else { return [] }
-        let base = WorkspaceScanner.flattenVisible(
-            root: scan.rootNode,
-            expandedPaths: expandedFolderPaths,
-            searchQuery: sidebarSearchQuery,
-            fileTypeFilter: explorerFileTypeFilter
-        )
+        let base: [FlatTreeEntry]
+        if explorerChangedOnlyFilter && isGitRepository {
+            let changedSet = gitSnapshot.changedFilesVsBaseCanonicalPaths.union(unsavedBuffers.keys)
+            let q = sidebarSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            base = Self.flattenChangedOnly(
+                children: scan.rootNode.children,
+                depth: 0,
+                changedCanonicalPaths: changedSet,
+                searchQuery: q,
+                fileTypeFilter: explorerFileTypeFilter
+            )
+        } else {
+            base = WorkspaceScanner.flattenVisible(
+                root: scan.rootNode,
+                expandedPaths: expandedFolderPaths,
+                searchQuery: sidebarSearchQuery,
+                fileTypeFilter: explorerFileTypeFilter
+            )
+        }
         return base.filter { entry in
             let name = entry.node.name
             if name.hasSuffix(DiagramLensStore.sidecarSuffix) { return false }
             if name == WalkthroughBoardSupport.attachmentsFolderName { return false }
             return true
         }
+    }
+
+    private static func flattenChangedOnly(
+        children: [FileTreeNode],
+        depth: Int,
+        changedCanonicalPaths: Set<String>,
+        searchQuery: String,
+        fileTypeFilter: WorkspaceFileTypeFilter
+    ) -> [FlatTreeEntry] {
+        var result: [FlatTreeEntry] = []
+        for node in children {
+            if node.isDirectory {
+                let nested = flattenChangedOnly(
+                    children: node.children,
+                    depth: depth + 1,
+                    changedCanonicalPaths: changedCanonicalPaths,
+                    searchQuery: searchQuery,
+                    fileTypeFilter: fileTypeFilter
+                )
+                if !nested.isEmpty {
+                    result.append(FlatTreeEntry(node: node, depth: depth, isExpanded: true))
+                    result.append(contentsOf: nested)
+                }
+            } else {
+                let canon = WorkspaceScanner.canonicalPath(for: node.url)
+                guard changedCanonicalPaths.contains(canon) else { continue }
+                guard fileTypeFilter.matches(node) else { continue }
+                if !searchQuery.isEmpty && !node.name.localizedCaseInsensitiveContains(searchQuery) {
+                    continue
+                }
+                result.append(FlatTreeEntry(node: node, depth: depth, isExpanded: false))
+            }
+        }
+        return result
     }
 
     public var activeCanonicalFilePath: String? {

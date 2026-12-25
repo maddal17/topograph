@@ -71,6 +71,106 @@ struct SessionsSidebarView: View {
 
             Rectangle().fill(theme.hairline).frame(height: 1)
 
+            // Active Branch Chats section
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("BRANCH CHATS")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(theme.tertiaryText)
+                    Spacer()
+                    Button {
+                        if viewModel.activeBranchChat == nil {
+                            viewModel.isBranchChatVisible = true
+                            viewModel.loadBranchChatsForCurrentBranch()
+                        } else {
+                            viewModel.createNewSecondaryBranchChat()
+                            viewModel.isBranchChatVisible = true
+                        }
+                    } label: {
+                        Label("New", systemImage: "plus")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+
+                if viewModel.branchChats.isEmpty {
+                    Button {
+                        viewModel.isBranchChatVisible = true
+                        viewModel.loadBranchChatsForCurrentBranch()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.accent)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(viewModel.isGitRepository ? viewModel.currentBranchDisplayTitle : "Workspace Chat")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(theme.primaryText)
+                                    .lineLimit(1)
+                                Text("Open live branch chat")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(theme.secondaryText)
+                            }
+                            Spacer()
+                        }
+                        .padding(7)
+                        .background(theme.cardBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    ForEach(viewModel.branchChats) { chat in
+                        let isActive = viewModel.activeBranchChat?.chatID == chat.chatID && viewModel.isBranchChatVisible
+                        Button {
+                            viewModel.isBranchChatVisible = true
+                            viewModel.selectBranchChat(chat)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(isActive ? theme.accent : theme.tertiaryText.opacity(0.5))
+                                    .frame(width: 6, height: 6)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(chat.isPrimary ? viewModel.currentBranchDisplayTitle : chat.title)
+                                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                                        .foregroundStyle(theme.primaryText)
+                                        .lineLimit(1)
+                                    Text("\(chat.agent.displayName) · \(chat.mode.rawValue.capitalized)")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(theme.tertiaryText)
+                                }
+                                Spacer()
+                            }
+                            .padding(7)
+                            .background(isActive ? theme.accent.opacity(0.14) : theme.cardBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                    .stroke(isActive ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(10)
+
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            HStack {
+                Text("AGENT SESSIONS")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(theme.tertiaryText)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+
             if viewModel.isLoadingAgentSessions {
                 VStack(spacing: 8) {
                     ProgressView().controlSize(.small)

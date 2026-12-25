@@ -42,7 +42,7 @@
     <option value="plantUMLInclude">PlantUML Includes</option>
     <option value="bpmnCallActivity">BPMN CallActivities</option>
     <option value="sqlForeignKey">SQL FKs</option>
-    <option value="sandboxOverride">Sandbox Overrides</option>
+    <option value="codeLensTarget">Code Lens Targets</option>
   </select>
   <input id="searchBox" type="text" placeholder="Filter file…" />
   <span id="stats" style="margin-left:auto; opacity:0.75;"></span>
@@ -67,7 +67,7 @@
     plantUMLInclude: '#8b5cf6',
     bpmnCallActivity: '#d97706',
     sqlForeignKey: '#06b6d4',
-    sandboxOverride: '#16a34a'
+    codeLensTarget: '#16a34a'
   };
 
   function postHost(name, payload) {
@@ -164,8 +164,8 @@
       line.setAttribute('x2', b.x + b.w / 2);
       line.setAttribute('y2', b.y + b.h / 2);
       line.setAttribute('stroke', edgeColors[e.kind] || '#64748b');
-      line.setAttribute('stroke-width', e.kind === 'sandboxOverride' ? '2.2' : '1.4');
-      if (e.kind === 'sandboxOverride') line.setAttribute('stroke-dasharray', '5,3');
+      line.setAttribute('stroke-width', e.kind === 'codeLensTarget' ? '2.2' : '1.4');
+      if (e.kind === 'codeLensTarget') line.setAttribute('stroke-dasharray', '5,3');
       line.setAttribute('opacity', '0.75');
       line.setAttribute('marker-end', 'url(#arr)');
       g.appendChild(line);

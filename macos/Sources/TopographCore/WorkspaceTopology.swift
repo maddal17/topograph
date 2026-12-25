@@ -437,35 +437,55 @@ public enum WorkspaceTopology {
     }
 }
 
-/// Persists pinned/starred workspace file paths per workspace folder.
+/// Persists pinned/starred workspace file and folder paths per workspace folder and Git branch.
 public enum PinnedFilesStore {
     public static let defaultsKey = "Topograph.pinnedFilesByWorkspace"
 
-    public static func loadPinnedPaths(for workspaceURL: URL, userDefaults: UserDefaults = .standard) -> [String] {
+    private static func storageKey(for workspaceURL: URL, branchName: String?) -> String {
         let wsKey = WorkspaceScanner.canonicalPath(for: workspaceURL)
+        let trimmed = branchName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? wsKey : "\(wsKey)::\(trimmed)"
+    }
+
+    public static func loadPinnedPaths(
+        for workspaceURL: URL,
+        branchName: String? = nil,
+        userDefaults: UserDefaults = .standard
+    ) -> [String] {
+        let key = storageKey(for: workspaceURL, branchName: branchName)
         guard let map = userDefaults.dictionary(forKey: defaultsKey) as? [String: [String]],
-              let list = map[wsKey] else {
+              let list = map[key] else {
             return []
         }
         return list.filter { FileManager.default.fileExists(atPath: $0) }
     }
 
-    public static func savePinnedPaths(_ paths: [String], for workspaceURL: URL, userDefaults: UserDefaults = .standard) {
-        let wsKey = WorkspaceScanner.canonicalPath(for: workspaceURL)
+    public static func savePinnedPaths(
+        _ paths: [String],
+        for workspaceURL: URL,
+        branchName: String? = nil,
+        userDefaults: UserDefaults = .standard
+    ) {
+        let key = storageKey(for: workspaceURL, branchName: branchName)
         var map = (userDefaults.dictionary(forKey: defaultsKey) as? [String: [String]]) ?? [:]
-        map[wsKey] = paths
+        map[key] = paths
         userDefaults.set(map, forKey: defaultsKey)
     }
 
     @discardableResult
-    public static func togglePin(canonicalPath: String, for workspaceURL: URL, userDefaults: UserDefaults = .standard) -> [String] {
-        var list = loadPinnedPaths(for: workspaceURL, userDefaults: userDefaults)
+    public static func togglePin(
+        canonicalPath: String,
+        for workspaceURL: URL,
+        branchName: String? = nil,
+        userDefaults: UserDefaults = .standard
+    ) -> [String] {
+        var list = loadPinnedPaths(for: workspaceURL, branchName: branchName, userDefaults: userDefaults)
         if let idx = list.firstIndex(of: canonicalPath) {
             list.remove(at: idx)
         } else {
             list.insert(canonicalPath, at: 0)
         }
-        savePinnedPaths(list, for: workspaceURL, userDefaults: userDefaults)
+        savePinnedPaths(list, for: workspaceURL, branchName: branchName, userDefaults: userDefaults)
         return list
     }
 }

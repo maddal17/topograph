@@ -22,20 +22,13 @@ struct BranchBannerBarView: View {
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(theme.primaryText)
                     .lineLimit(1)
+                    .help(isBase ? "Base branch: \(viewModel.gitSnapshot.branchName)" : "Git ref: \(viewModel.gitSnapshot.branchName)")
 
                 if isBase {
                     Text("Canonical Baseline")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(theme.secondaryText)
                 } else {
-                    Text(viewModel.gitSnapshot.branchName)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.accent.opacity(0.14))
-                        .foregroundStyle(theme.accent)
-                        .clipShape(Capsule())
-
                     let changedCount = viewModel.gitSnapshot.changedFilesVsBaseCount
                     if changedCount > 0 {
                         Text("\(changedCount) changed vs \(viewModel.gitSnapshot.baseBranchName)")

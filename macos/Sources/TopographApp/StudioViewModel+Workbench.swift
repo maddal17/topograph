@@ -3,7 +3,12 @@ import Foundation
 import TopographCore
 
 extension StudioViewModel {
-    // MARK: - Workspace Config & Pinned Files
+    // MARK: - Workspace Config & Branch-Scoped Pinned Files/Folders
+
+    public var currentPinBranchName: String? {
+        guard isGitRepository, !gitSnapshot.branchName.isEmpty else { return nil }
+        return gitSnapshot.branchName
+    }
 
     public func reloadWorkbenchMetadata() {
         guard let wsURL = workspaceFolderURL else {
@@ -12,7 +17,23 @@ extension StudioViewModel {
             return
         }
         workspaceLintConfig = TopographLintConfig.load(workspaceURL: wsURL).config
-        pinnedCanonicalPaths = PinnedFilesStore.loadPinnedPaths(for: wsURL, userDefaults: userDefaults)
+        pinnedCanonicalPaths = PinnedFilesStore.loadPinnedPaths(
+            for: wsURL,
+            branchName: currentPinBranchName,
+            userDefaults: userDefaults
+        )
+    }
+
+    public func reloadPinnedItemsForCurrentBranch() {
+        guard let wsURL = workspaceFolderURL else {
+            pinnedCanonicalPaths = []
+            return
+        }
+        pinnedCanonicalPaths = PinnedFilesStore.loadPinnedPaths(
+            for: wsURL,
+            branchName: currentPinBranchName,
+            userDefaults: userDefaults
+        )
     }
 
     public func isPinned(canonicalPath: String) -> Bool {
@@ -22,8 +43,51 @@ extension StudioViewModel {
     public func togglePinned(url: URL) {
         guard let wsURL = workspaceFolderURL else { return }
         let canon = WorkspaceScanner.canonicalPath(for: url)
-        pinnedCanonicalPaths = PinnedFilesStore.togglePin(canonicalPath: canon, for: wsURL, userDefaults: userDefaults)
-        showTransientStatus(pinnedCanonicalPaths.contains(canon) ? "Pinned \(url.lastPathComponent)" : "Unpinned \(url.lastPathComponent)")
+        pinnedCanonicalPaths = PinnedFilesStore.togglePin(
+            canonicalPath: canon,
+            for: wsURL,
+            branchName: currentPinBranchName,
+            userDefaults: userDefaults
+        )
+        let label = isPinned(canonicalPath: canon) ? "Pinned" : "Unpinned"
+        let branchSuffix = currentPinBranchName.map { " on \($0)" } ?? ""
+        showTransientStatus("\(label) \(url.lastPathComponent)\(branchSuffix)")
+    }
+
+    public func openPinnedItem(url: URL) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            let canon = WorkspaceScanner.canonicalPath(for: url)
+            if let rootURL = workspaceFolderURL {
+                var cur = url.standardizedFileURL
+                let rootCanon = WorkspaceScanner.canonicalPath(for: rootURL)
+                while WorkspaceScanner.canonicalPath(for: cur) != rootCanon {
+                    expandedFolderPaths.insert(WorkspaceScanner.canonicalPath(for: cur))
+                    let parent = cur.deletingLastPathComponent()
+                    if parent.path == cur.path { break }
+                    cur = parent
+                }
+            }
+            expandedFolderPaths.insert(canon)
+            focusedTreeEntryID = canon
+            sidebarScrollToEntryRequest = (id: canon, nonce: UUID())
+        } else {
+            openFile(at: url, historyBehavior: .preserve, asPreview: true)
+        }
+    }
+
+    public func openFileInNewWindow(_ url: URL) {
+        onRequestOpenFileInNewWindow?(url)
+    }
+
+    public func moveOpenEditorToNewWindow(_ item: OpenEditorItem) {
+        guard let url = item.url else { return }
+        if item.isDirty {
+            saveOpenEditor(item)
+        }
+        onRequestOpenFileInNewWindow?(url)
+        closeOpenEditor(item)
     }
 
     public var pinnedFileURLs: [URL] {

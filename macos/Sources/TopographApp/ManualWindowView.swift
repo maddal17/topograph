@@ -215,9 +215,15 @@ final class ManualWindowViewModel: ObservableObject {
 final class ManualWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let viewModel: ManualWindowViewModel
+    private let onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)?
 
-    init(renderService: PlantUMLRenderService, appearanceTheme: StudioAppearanceTheme) {
+    init(
+        renderService: PlantUMLRenderService,
+        appearanceTheme: StudioAppearanceTheme,
+        onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)? = nil
+    ) {
         self.viewModel = ManualWindowViewModel(renderService: renderService, appearanceTheme: appearanceTheme)
+        self.onOpenMediaLightbox = onOpenMediaLightbox
         super.init()
     }
 
@@ -237,7 +243,7 @@ final class ManualWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        let rootView = ManualWindowView(viewModel: viewModel)
+        let rootView = ManualWindowView(viewModel: viewModel, onOpenMediaLightbox: onOpenMediaLightbox)
         let hosting = NSHostingController(rootView: rootView)
         let win = NSWindow(contentViewController: hosting)
         win.title = "Topograph Manual"
@@ -270,6 +276,7 @@ final class ManualWindowController: NSObject, NSWindowDelegate {
 
 struct ManualWindowView: View {
     @ObservedObject var viewModel: ManualWindowViewModel
+    var onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private var theme: StudioThemeColors {
@@ -300,6 +307,7 @@ struct ManualWindowView: View {
                     reloadNonce: viewModel.reloadNonce,
                     onRendered: { _, _ in },
                     onOpenLinkedFile: { _ in },
+                    onOpenMediaLightbox: onOpenMediaLightbox,
                     onZoomChangedFromViewport: { newZoom in
                         viewModel.zoomPercent = newZoom
                     },

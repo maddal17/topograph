@@ -24,6 +24,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     private var sessions: [StudioWindowSession] = []
     private var fallbackViewModel: StudioViewModel?
     private var manualWindowController: ManualWindowController?
+    private var mediaWindowController: MarkdownMediaWindowController?
     private var pendingOpenURLs: [URL] = []
     private let templatesSubmenu = NSMenu(title: "New From Template")
     private let recentWorkspacesSubmenu = NSMenu(title: "Open Recent Workspace")
@@ -144,8 +145,17 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         vm.onRequestOpenFolderInNewWindow = { [weak self] folderURL in
             self?.openFolderInNewWindow(folderURL)
         }
+        vm.onRequestOpenFileInNewWindow = { [weak self, weak vm] fileURL in
+            self?.openFileInNewWindow(fileURL, workspaceURL: vm?.workspaceFolderURL)
+        }
         vm.onRequestOpenManual = { [weak self] chapterID in
             self?.openManualWindow(chapterID: chapterID)
+        }
+        vm.onRequestOpenMediaLightbox = { [weak self] item in
+            self?.openMediaLightboxWindow(item, gallery: [], startIndex: 0)
+        }
+        vm.onRequestOpenMediaGallery = { [weak self] item, gallery, index in
+            self?.openMediaLightboxWindow(item, gallery: gallery, startIndex: index)
         }
         vm.startAgentFileWatcher()
 
@@ -175,14 +185,32 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
     }
 
+    private func openFileInNewWindow(_ fileURL: URL, workspaceURL: URL?) {
+        let session = openNewWindow(initialFolderURL: workspaceURL, restoreLastWorkspace: false, useAutosaveFrame: false)
+        session.viewModel.openFile(at: fileURL, historyBehavior: .preserve, asPreview: false)
+    }
+
     private func openManualWindow(chapterID: String? = nil) {
         if manualWindowController == nil {
             manualWindowController = ManualWindowController(
                 renderService: sharedRenderService,
-                appearanceTheme: viewModel.appearanceTheme
+                appearanceTheme: viewModel.appearanceTheme,
+                onOpenMediaLightbox: { [weak self] item in
+                    self?.openMediaLightboxWindow(item, gallery: [], startIndex: 0)
+                }
             )
         }
         manualWindowController?.show(chapterID: chapterID, appearanceTheme: viewModel.appearanceTheme)
+    }
+
+    private func openMediaLightboxWindow(_ item: MarkdownMediaItem, gallery: [MarkdownMediaItem] = [], startIndex: Int = 0) {
+        if mediaWindowController == nil {
+            mediaWindowController = MarkdownMediaWindowController(
+                renderService: sharedRenderService,
+                appearanceTheme: viewModel.appearanceTheme
+            )
+        }
+        mediaWindowController?.show(item: item, gallery: gallery, startIndex: startIndex, appearanceTheme: viewModel.appearanceTheme)
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -264,6 +292,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             self.agentEventObserver = nil
         }
         manualWindowController?.close()
+        mediaWindowController?.close()
         sharedRenderService.terminateSynchronously()
         return .terminateNow
     }

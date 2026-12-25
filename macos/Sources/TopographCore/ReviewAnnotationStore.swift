@@ -143,8 +143,18 @@ public final class ReviewAnnotationStore: @unchecked Sendable {
     }
 
     private func saveAllUnlocked(_ threads: [ReviewAnnotationThread]) throws {
+        let fm = FileManager.default
         let dir = storageURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if threads.isEmpty {
+            if fm.fileExists(atPath: storageURL.path) {
+                try fm.removeItem(at: storageURL)
+            }
+            if let contents = try? fm.contentsOfDirectory(atPath: dir.path), contents.isEmpty {
+                try? fm.removeItem(at: dir)
+            }
+            return
+        }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(threads)
@@ -303,6 +313,32 @@ public final class ReviewAnnotationStore: @unchecked Sendable {
         let updated = all[idx]
         try saveAllUnlocked(all)
         return updated
+    }
+
+    @discardableResult
+    public func deleteThread(threadID: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = loadAllUnlocked()
+        let before = all.count
+        all.removeAll { $0.id == threadID }
+        guard all.count != before else { return false }
+        try saveAllUnlocked(all)
+        return true
+    }
+
+    @discardableResult
+    public func pruneResolvedThreads() throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = loadAllUnlocked()
+        let before = all.count
+        all.removeAll { $0.status == .resolved || $0.status == .dismissed }
+        let removed = before - all.count
+        if removed > 0 {
+            try saveAllUnlocked(all)
+        }
+        return removed
     }
 
     private func normalizeRelative(_ path: String) -> String {

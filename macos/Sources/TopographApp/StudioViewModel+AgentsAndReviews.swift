@@ -391,17 +391,32 @@ extension StudioViewModel {
 
     public func refreshReviewThreads() {
         guard let wsURL = workspaceFolderURL else {
-            reviewThreads = []
+            reviewThreads = ephemeralPendingComments
+            workspacePendingComments = ephemeralPendingComments
+            workspaceAllComments = ephemeralPendingComments
+            let validIDs = Set(ephemeralPendingComments.map(\.id))
+            excludedPendingCommentIDs = excludedPendingCommentIDs.intersection(validIDs)
+            sentPendingCommentIDs = sentPendingCommentIDs.intersection(validIDs)
+            markdownFileCommentsRevision &+= 1
             return
         }
         let store = ReviewAnnotationStore(workspaceURL: wsURL)
+        let all = store.loadAll()
+        workspaceAllComments = all
         if reviewShowAllWorkspace {
-            reviewThreads = store.loadAll()
+            reviewThreads = all
         } else if let fileURL = currentFileURL {
-            reviewThreads = store.threads(forFile: store.relativePath(for: fileURL), status: nil, includeGhosts: true)
+            let rel = store.relativePath(for: fileURL)
+            reviewThreads = all.filter { $0.filePath == rel }
         } else {
             reviewThreads = []
         }
+        let openNonGhost = all.filter { $0.status == .open && !$0.isGhostSuggestion }
+        workspacePendingComments = openNonGhost
+        let openIDs = Set(openNonGhost.map(\.id))
+        excludedPendingCommentIDs = excludedPendingCommentIDs.intersection(openIDs)
+        sentPendingCommentIDs = sentPendingCommentIDs.intersection(openIDs)
+        markdownFileCommentsRevision &+= 1
     }
 
     public var openReviewCountForActiveFile: Int {
@@ -412,10 +427,7 @@ extension StudioViewModel {
     }
 
     public func startReviewComment(kind: ReviewTargetKind, anchor: String) {
-        draftReviewTargetKind = kind
-        draftReviewTargetAnchor = anchor
-        inspectorPanelTab = .reviews
-        isInspectorVisible = true
+        beginInlineComment(kind: kind, anchor: anchor, sourceLine: nil)
     }
 
     public func addReviewThread(body: String, asGhost: Bool = false) {
@@ -467,11 +479,16 @@ extension StudioViewModel {
     }
 
     public func resolveReviewThread(threadID: String) {
-        guard let wsURL = workspaceFolderURL else { return }
+        guard let wsURL = workspaceFolderURL else {
+            ephemeralPendingComments.removeAll { $0.id == threadID }
+            refreshReviewThreads()
+            return
+        }
         let store = ReviewAnnotationStore(workspaceURL: wsURL)
         _ = try? store.resolveThread(threadID: threadID, resolutionNote: "Resolved in Topograph")
         fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
         refreshReviewThreads()
+        refreshGitStatus()
     }
 
     public func reopenReviewThread(threadID: String) {
@@ -480,6 +497,7 @@ extension StudioViewModel {
         _ = try? store.reopenThread(threadID: threadID)
         fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
         refreshReviewThreads()
+        refreshGitStatus()
     }
 
     public func copyAgentResolvePrompt() {

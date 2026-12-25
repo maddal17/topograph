@@ -66,7 +66,7 @@ struct FolderSidebarView: View {
                 viewModel.sidebarTab == .database
                     ? "DATABASE"
                     : (viewModel.sidebarTab == .sessions
-                        ? "AGENT SESSIONS"
+                        ? "CHATS"
                         : (viewModel.sidebarTab == .search ? "SEARCH" : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")))
             )
                 .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
@@ -150,7 +150,13 @@ struct FolderSidebarView: View {
                             onSave: { viewModel.saveOpenEditor(item) },
                             onClose: { viewModel.closeOpenEditor(item) },
                             onCloseToRight: { viewModel.closeOpenEditorsToRight(of: item) },
-                            onCloseAll: { viewModel.closeAllOpenEditors() }
+                            onCloseAll: { viewModel.closeAllOpenEditors() },
+                            onOpenInNewWindow: {
+                                if let url = item.url { viewModel.openFileInNewWindow(url) }
+                            },
+                            onMoveToNewWindow: {
+                                viewModel.moveOpenEditorToNewWindow(item)
+                            }
                         )
                     }
                 }
@@ -199,15 +205,6 @@ struct FolderSidebarView: View {
                 }
                 .buttonStyle(.borderless)
                 .help(viewModel.explorerViewMode == .extended ? "Switch to Compact File View" : "Switch to Extended File View (Last Changed Date & Commit)")
-
-                Button {
-                    viewModel.openImpactMap()
-                } label: {
-                    Image(systemName: "point.3.filled.connected.trianglepath.dotted")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("Open Workspace Impact Map")
 
                 Button {
                     viewModel.locateActiveFileInSidebar()
@@ -300,6 +297,17 @@ struct FolderSidebarView: View {
                         .font(.system(size: 10, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
                         .tracking(0.6)
                         .foregroundStyle(theme.secondaryText)
+                    if let branch = viewModel.currentPinBranchName {
+                        Text(branch)
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 0.5)
+                            .background(theme.accent.opacity(0.14))
+                            .foregroundStyle(theme.accent)
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     Spacer()
                     Text("\(pinnedURLs.count)")
                         .font(.system(size: 9.5, design: .monospaced))
@@ -318,10 +326,15 @@ struct FolderSidebarView: View {
                         let canon = WorkspaceScanner.canonicalPath(for: url)
                         let isActive = canon == viewModel.activeCanonicalFilePath
                         let isSandbox = viewModel.isCommonSandboxFile(url)
+                        let isDir: Bool = {
+                            var flag: ObjCBool = false
+                            FileManager.default.fileExists(atPath: url.path, isDirectory: &flag)
+                            return flag.boolValue
+                        }()
                         HStack(spacing: 5) {
-                            Image(systemName: "pin.fill")
+                            Image(systemName: isDir ? "folder.fill" : "pin.fill")
                                 .font(.system(size: 9))
-                                .foregroundStyle(theme.accent.opacity(0.7))
+                                .foregroundStyle(isDir ? theme.accentAmber.opacity(0.85) : theme.accent.opacity(0.75))
                             Text(url.lastPathComponent)
                                 .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
                                 .foregroundStyle(isActive ? theme.primaryText : theme.secondaryText)
@@ -346,10 +359,19 @@ struct FolderSidebarView: View {
                         .contentShape(Rectangle())
                         .help(viewModel.relativeWorkspacePath(for: url))
                         .onTapGesture {
-                            viewModel.openFile(at: url, historyBehavior: .preserve, asPreview: true)
+                            viewModel.openPinnedItem(url: url)
                         }
                         .contextMenu {
-                            Button("Unpin File") { viewModel.togglePinned(url: url) }
+                            if isDir {
+                                Button("Open Folder in New Window") {
+                                    viewModel.onRequestOpenFolderInNewWindow?(url)
+                                }
+                            } else {
+                                Button("Open in New Window") {
+                                    viewModel.openFileInNewWindow(url)
+                                }
+                            }
+                            Button(isDir ? "Unpin Folder" : "Unpin File") { viewModel.togglePinned(url: url) }
                             Button("Reveal in Finder") { viewModel.revealInFinder(url) }
                         }
                     }
@@ -435,6 +457,42 @@ struct FolderSidebarView: View {
             .fixedSize()
             .help("Filter Explorer by File Type (\(viewModel.explorerFileTypeFilter.displayName))")
             }
+
+            if viewModel.isGitRepository {
+                let changedCount = viewModel.gitSnapshot.changedFilesVsBaseCanonicalPaths.union(viewModel.unsavedBuffers.keys).count
+                HStack(spacing: 6) {
+                    Button {
+                        viewModel.explorerChangedOnlyFilter.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: viewModel.explorerChangedOnlyFilter ? "checkmark.circle.fill" : "circle.dashed")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(viewModel.isOnBaseBranch ? "Changed" : "Changed vs \(viewModel.gitSnapshot.baseBranchName)")
+                                .font(.system(size: 10, weight: .semibold))
+                            if changedCount > 0 {
+                                Text("\(changedCount)")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(viewModel.explorerChangedOnlyFilter ? theme.accent.opacity(0.24) : theme.controlBackground)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(viewModel.explorerChangedOnlyFilter ? theme.accent.opacity(0.16) : Color.clear)
+                        .foregroundStyle(viewModel.explorerChangedOnlyFilter ? theme.accent : theme.secondaryText)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(viewModel.explorerChangedOnlyFilter ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.isOnBaseBranch ? "Show only uncommitted modified files" : "Show only files changed compared to \(viewModel.gitSnapshot.baseBranchName)")
+
+                    Spacer(minLength: 0)
+                }
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -460,13 +518,14 @@ struct FolderSidebarView: View {
                     .font(.title2)
                     .foregroundStyle(.tertiary)
 
-                if !viewModel.sidebarSearchQuery.isEmpty || viewModel.explorerFileTypeFilter != .all {
+                if !viewModel.sidebarSearchQuery.isEmpty || viewModel.explorerFileTypeFilter != .all || viewModel.explorerChangedOnlyFilter {
                     Text("No matching files")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Button("Reset Filters") {
                         viewModel.sidebarSearchQuery = ""
                         viewModel.explorerFileTypeFilter = .all
+                        viewModel.explorerChangedOnlyFilter = false
                     }
                     .controlSize(.small)
                 } else {
@@ -511,7 +570,7 @@ struct FolderSidebarView: View {
                                 ? nil
                                 : viewModel.fileLastCommit(forCanonicalPath: entry.id)
 
-                            let isRowPinned = !entry.node.isDirectory && viewModel.isPinned(canonicalPath: entry.id)
+                            let isRowPinned = viewModel.isPinned(canonicalPath: entry.id)
                             let isRowCommonSandbox = viewModel.isCommonSandboxFile(entry.node.url)
                             let relPathForReview = viewModel.relativeWorkspacePath(for: entry.node.url)
                             let rowReviewCount = entry.node.isDirectory ? 0 : viewModel.openReviewCount(forRelativePath: relPathForReview)
@@ -595,6 +654,13 @@ struct FolderSidebarView: View {
                                 },
                                 onTogglePin: {
                                     viewModel.togglePinned(url: entry.node.url)
+                                },
+                                onOpenInNewWindow: {
+                                    if entry.node.isDirectory {
+                                        viewModel.onRequestOpenFolderInNewWindow?(entry.node.url)
+                                    } else {
+                                        viewModel.openFileInNewWindow(entry.node.url)
+                                    }
                                 }
                             )
                             .id(entry.id)
@@ -757,6 +823,7 @@ private struct FileTreeRowView: View {
     let onCompareWithActive: () -> Void
     let onCompareWithGitHead: () -> Void
     let onTogglePin: () -> Void
+    let onOpenInNewWindow: () -> Void
 
     @State private var isHovering = false
 
@@ -1031,6 +1098,12 @@ private struct FileTreeRowView: View {
                 Button("New Folder…") {
                     onNewFolderHere()
                 }
+                Button(isPinned ? "Unpin Folder from Branch" : "Pin Folder to Branch") {
+                    onTogglePin()
+                }
+                Button("Open Folder in New Window") {
+                    onOpenInNewWindow()
+                }
                 Divider()
                 Button("Rename…") {
                     onRename()
@@ -1068,12 +1141,15 @@ private struct FileTreeRowView: View {
                     }
                     Divider()
                 }
-                Button(isPinned ? "Unpin File" : "Pin to Top") {
+                Button(isPinned ? "Unpin File from Branch" : "Pin File to Branch") {
                     onTogglePin()
                 }
                 if entry.node.isEditableText {
                     Button("Open in Editor") {
                         onSelect()
+                    }
+                    Button("Open in New Window") {
+                        onOpenInNewWindow()
                     }
                 }
                 Button("Open with Default App") {
@@ -1187,6 +1263,8 @@ private struct OpenEditorSidebarRow: View {
     let onClose: () -> Void
     let onCloseToRight: () -> Void
     let onCloseAll: () -> Void
+    let onOpenInNewWindow: () -> Void
+    let onMoveToNewWindow: () -> Void
 
     @State private var isHovering = false
 
@@ -1279,6 +1357,16 @@ private struct OpenEditorSidebarRow: View {
                     onSave()
                 }
             }
+            if item.url != nil {
+                Divider()
+                Button("Open in New Window") {
+                    onOpenInNewWindow()
+                }
+                Button("Move to New Window") {
+                    onMoveToNewWindow()
+                }
+            }
+            Divider()
             Button("Close") {
                 onClose()
             }

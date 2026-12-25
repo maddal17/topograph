@@ -64,7 +64,7 @@ struct InspectorPanelView: View {
                         Picker("Inspector Tab", selection: $viewModel.inspectorPanelTab) {
                             Text("Inspector").tag(InspectorPanelTab.inspector)
                             let cnt = viewModel.openReviewCountForActiveFile
-                            Text(cnt > 0 ? "Reviews (\(cnt))" : "Reviews").tag(InspectorPanelTab.reviews)
+                            Text(cnt > 0 ? "Comments (\(cnt))" : "Comments").tag(InspectorPanelTab.reviews)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)

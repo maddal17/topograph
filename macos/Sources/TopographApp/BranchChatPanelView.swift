@@ -4,6 +4,7 @@ import TopographCore
 struct BranchChatPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var isCommentDraftFocused: Bool
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -22,6 +23,16 @@ struct BranchChatPanelView: View {
             conversationStream
             Rectangle().fill(theme.hairline).frame(height: 1)
 
+            if viewModel.inlineCommentDraft != nil {
+                inlineCommentDraftCard
+                Rectangle().fill(theme.hairline).frame(height: 1)
+            }
+
+            if !viewModel.workspaceAllComments.isEmpty {
+                pendingCommentsTray
+                Rectangle().fill(theme.hairline).frame(height: 1)
+            }
+
             quickActionChips
             composerSection
         }
@@ -29,6 +40,14 @@ struct BranchChatPanelView: View {
         .onAppear {
             if viewModel.activeBranchChat == nil {
                 viewModel.loadBranchChatsForCurrentBranch()
+            }
+            if viewModel.inlineCommentDraft != nil {
+                DispatchQueue.main.async { isCommentDraftFocused = true }
+            }
+        }
+        .onChange(of: viewModel.inlineCommentDraft?.targetAnchor) { _, newValue in
+            if newValue != nil {
+                DispatchQueue.main.async { isCommentDraftFocused = true }
             }
         }
     }
@@ -285,24 +304,310 @@ struct BranchChatPanelView: View {
             .controlSize(.mini)
     }
 
+    private var inlineCommentDraftCard: some View {
+        let draft = viewModel.inlineCommentDraft
+        let isEmpty = (draft?.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("COMMENT ON")
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(theme.accent.opacity(0.18))
+                    .foregroundStyle(theme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                Text(draft?.targetAnchor ?? "")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button {
+                    viewModel.cancelInlineCommentDraft()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10))
+                        .foregroundStyle(theme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Cancel comment")
+            }
+
+            if let filePath = draft?.filePath, !filePath.isEmpty {
+                Text(filePath)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(theme.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            TextEditor(text: Binding(
+                get: { viewModel.inlineCommentDraft?.body ?? "" },
+                set: { newVal in
+                    viewModel.inlineCommentDraft?.body = newVal
+                }
+            ))
+            .font(.system(size: 11.5))
+            .frame(height: 54)
+            .padding(3)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(theme.accent.opacity(0.45), lineWidth: 1)
+            )
+            .focused($isCommentDraftFocused)
+
+            HStack(spacing: 8) {
+                Text("Queue multiple comments or send right away")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(theme.tertiaryText)
+                    .lineLimit(1)
+                Spacer()
+                Button("Add to Pending") {
+                    viewModel.submitInlineCommentDraft(sendImmediately: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(isEmpty)
+
+                Button {
+                    viewModel.submitInlineCommentDraft(sendImmediately: true)
+                } label: {
+                    Label("Send Now", systemImage: "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(isEmpty || viewModel.isBranchChatStreaming)
+            }
+        }
+        .padding(10)
+        .background(theme.accent.opacity(0.06))
+    }
+
+    private var pendingCommentsTray: some View {
+        let pendingCount = viewModel.pendingUnsentCommentCount
+        let sentCount = viewModel.sentAwaitingCommentCount
+        let resolvedCount = viewModel.resolvedCommentCount
+        let filtered = viewModel.filteredDrawerComments
+        let selectedCount = viewModel.selectedPendingComments.count
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            viewModel.isPendingCommentsExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: viewModel.isPendingCommentsExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(theme.secondaryText)
+                                .frame(width: 10)
+                            Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(pendingCount > 0 ? theme.accentAmber : theme.accent)
+                            Text("Comments")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(theme.primaryText)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 4) {
+                        if pendingCount > 0 {
+                            commentCounterPill("\(pendingCount) pending", color: theme.accentAmber)
+                        }
+                        if sentCount > 0 {
+                            commentCounterPill("\(sentCount) sent", color: theme.accent)
+                        }
+                        if resolvedCount > 0 {
+                            commentCounterPill("\(resolvedCount) resolved", color: theme.accentNominal)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if resolvedCount > 0 && viewModel.workspaceFolderURL != nil {
+                        Button("Clean") {
+                            viewModel.cleanResolvedCommentsFromGit()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Remove resolved comments from .topograph/reviews.json (keeps Git clean)")
+                    }
+
+                    if selectedCount > 0 {
+                        Button("Send All") {
+                            viewModel.sendAllSelectedPendingCommentsNow()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(viewModel.isBranchChatStreaming)
+                    }
+                }
+
+                if viewModel.isPendingCommentsExpanded {
+                    Picker("Filter", selection: $viewModel.commentTrayFilter) {
+                        ForEach(CommentTrayFilter.allCases) { f in
+                            Text(f.rawValue).tag(f)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(theme.accentAmber.opacity(pendingCount > 0 ? 0.09 : 0.04))
+
+            if viewModel.isPendingCommentsExpanded {
+                if filtered.isEmpty {
+                    Text("No \(viewModel.commentTrayFilter.rawValue.lowercased()) comments.")
+                        .font(.system(size: 10.5).italic())
+                        .foregroundStyle(theme.tertiaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(filtered) { thread in
+                                pendingCommentRow(thread)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                    }
+                    .frame(maxHeight: 185)
+                }
+            }
+        }
+    }
+
+    private func commentCounterPill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.16))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    private func pendingCommentRow(_ thread: ReviewAnnotationThread) -> some View {
+        let isResolved = thread.status == .resolved || thread.status == .dismissed
+        let isSent = !isResolved && viewModel.sentPendingCommentIDs.contains(thread.id)
+        let isSelected = !isResolved && !viewModel.excludedPendingCommentIDs.contains(thread.id)
+        let body = thread.messages.first?.body ?? ""
+        return HStack(alignment: .top, spacing: 6) {
+            if !isResolved {
+                Button {
+                    viewModel.togglePendingCommentSelection(thread.id)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 12))
+                        .foregroundStyle(isSelected ? theme.accent : theme.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 1)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.accentNominal)
+                    .padding(.top, 1.5)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Button {
+                        viewModel.jumpToPendingComment(thread)
+                    } label: {
+                        Text(thread.targetAnchor.isEmpty ? thread.filePath : thread.targetAnchor)
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to \(thread.filePath)")
+
+                    if isResolved {
+                        commentCounterPill("RESOLVED", color: theme.accentNominal)
+                    } else if isSent {
+                        commentCounterPill("SENT", color: theme.accent)
+                    } else {
+                        commentCounterPill("PENDING", color: theme.accentAmber)
+                    }
+                    Spacer(minLength: 2)
+                }
+
+                Text(body)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(isResolved ? theme.tertiaryText : (isSelected ? theme.primaryText : theme.secondaryText))
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 4) {
+                if !isResolved {
+                    Button {
+                        viewModel.sendSinglePendingCommentNow(thread)
+                    } label: {
+                        Image(systemName: "paperplane")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isBranchChatStreaming)
+                    .help("Send this comment now")
+
+                    Button {
+                        viewModel.dismissPendingComment(thread)
+                    } label: {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mark resolved")
+                } else {
+                    Button {
+                        viewModel.reopenReviewThread(threadID: thread.id)
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reopen comment")
+                }
+
+                Button {
+                    viewModel.deleteCommentThread(thread.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Delete comment")
+            }
+            .padding(.top, 1)
+        }
+        .padding(6)
+        .background(theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                .stroke(isSelected ? theme.accent.opacity(0.32) : theme.hairline, lineWidth: 1)
+        )
+    }
+
     private var quickActionChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 chipButton("Set up project") {
                     viewModel.activateProjectOnboardingInChat()
-                }
-                let openRevCount = viewModel.totalOpenWorkspaceReviews
-                if openRevCount > 0 {
-                    Button {
-                        viewModel.resolveAllOpenReviewsInBranchChat()
-                    } label: {
-                        Label("Resolve comments (\(openRevCount))", systemImage: "bubble.left.and.exclamationmark.bubble.right.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.accentAmber)
-                    .controlSize(.mini)
-                    .disabled(viewModel.isBranchChatStreaming)
                 }
 
                 chipButton("Review vs \(viewModel.gitSnapshot.baseBranchName)") {
@@ -333,12 +638,28 @@ struct BranchChatPanelView: View {
     }
 
     private var composerSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+        let selectedCount = viewModel.selectedPendingComments.count
+        let attachedCount = viewModel.attachPendingCommentsOnSend ? selectedCount : 0
+        let hasText = !viewModel.branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sendLabel: String = {
+            if attachedCount > 0 && hasText { return "Send +\(attachedCount)" }
+            if attachedCount > 0 { return "Send (\(attachedCount))" }
+            return "Send"
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 if let f = viewModel.currentFileURL?.lastPathComponent {
                     Toggle("@\(f)", isOn: $viewModel.branchChatIncludeActiveFile)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 10, design: .monospaced))
+                        .lineLimit(1)
+                }
+                if selectedCount > 0 {
+                    Toggle("Attach \(selectedCount) pending", isOn: $viewModel.attachPendingCommentsOnSend)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.accentAmber)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -374,14 +695,14 @@ struct BranchChatPanelView: View {
                     .controlSize(.small)
                 } else {
                     Button {
-                        viewModel.sendBranchChatPrompt(viewModel.branchChatComposerText)
+                        viewModel.sendBranchChatComposer()
                     } label: {
-                        Label("Send", systemImage: "paperplane.fill")
+                        Label(sendLabel, systemImage: "paperplane.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(viewModel.branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!hasText && attachedCount == 0)
                 }
             }
         }

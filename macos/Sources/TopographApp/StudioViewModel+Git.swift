@@ -170,8 +170,11 @@ extension StudioViewModel {
             self.gitSnapshot = snapshot
             self.isLoadingGit = false
             self.refreshActiveFileGitHistory()
-            if previousBranchName != snapshot.branchName && self.isBranchChatVisible {
-                self.loadBranchChatsForCurrentBranch()
+            if previousBranchName != snapshot.branchName {
+                self.reloadPinnedItemsForCurrentBranch()
+                if self.isBranchChatVisible {
+                    self.loadBranchChatsForCurrentBranch()
+                }
             }
         }
     }

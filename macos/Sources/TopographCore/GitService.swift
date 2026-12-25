@@ -272,6 +272,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
     public let baseBranchName: String
     public let branchInfoList: [GitBranchInfo]
     public let changedFilesVsBaseCount: Int
+    public let changedFilesVsBaseCanonicalPaths: Set<String>
     public let isDetachedHead: Bool
     public let aheadCount: Int
     public let behindCount: Int
@@ -291,6 +292,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         baseBranchName: "main",
         branchInfoList: [],
         changedFilesVsBaseCount: 0,
+        changedFilesVsBaseCanonicalPaths: [],
         isDetachedHead: false,
         aheadCount: 0,
         behindCount: 0,
@@ -311,6 +313,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         baseBranchName: String = "main",
         branchInfoList: [GitBranchInfo] = [],
         changedFilesVsBaseCount: Int = 0,
+        changedFilesVsBaseCanonicalPaths: Set<String> = [],
         isDetachedHead: Bool,
         aheadCount: Int,
         behindCount: Int,
@@ -329,6 +332,7 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
         self.baseBranchName = baseBranchName
         self.branchInfoList = branchInfoList
         self.changedFilesVsBaseCount = changedFilesVsBaseCount
+        self.changedFilesVsBaseCanonicalPaths = changedFilesVsBaseCanonicalPaths
         self.isDetachedHead = isDetachedHead
         self.aheadCount = aheadCount
         self.behindCount = behindCount
@@ -425,7 +429,16 @@ public enum GitService {
         let localBranches = branchInfos.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let baseBranch = branchInfos.first(where: \.isBaseBranch)?.name ?? (localBranches.contains("main") ? "main" : (localBranches.contains("master") ? "master" : branchName))
         let currentDesc = isDetachedHead ? nil : branchDescs[branchName]
-        let changedVsBase = (branchName == baseBranch || isDetachedHead) ? 0 : changedFilesAgainstBase(baseBranch: baseBranch, repoRootURL: repoRootURL).count
+        let changedVsBasePaths: Set<String>
+        let changedVsBase: Int
+        if branchName == baseBranch || isDetachedHead {
+            changedVsBasePaths = Set(changes.map(\.canonicalPath))
+            changedVsBase = 0
+        } else {
+            let diffList = changedFilesAgainstBase(baseBranch: baseBranch, repoRootURL: repoRootURL)
+            changedVsBasePaths = Set(diffList.map { WorkspaceScanner.canonicalPath(for: $0.fullURL) })
+            changedVsBase = diffList.count
+        }
 
         return GitRepositorySnapshot(
             isGitRepo: true,
@@ -435,6 +448,7 @@ public enum GitService {
             baseBranchName: baseBranch,
             branchInfoList: branchInfos,
             changedFilesVsBaseCount: changedVsBase,
+            changedFilesVsBaseCanonicalPaths: changedVsBasePaths,
             isDetachedHead: isDetachedHead,
             aheadCount: aheadCount,
             behindCount: behindCount,

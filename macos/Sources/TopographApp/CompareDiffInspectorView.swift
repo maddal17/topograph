@@ -51,10 +51,11 @@ struct CompareDiffInspectorView: View {
                                             viewModel.jumpToDiffItemCode(item)
                                         } : nil,
                                         onComment: {
-                                            viewModel.startReviewComment(kind: .diffLine, anchor: item.label)
-                                        },
-                                        onAskChat: {
-                                            viewModel.askBranchChatAboutElement(anchor: "\(item.kind.rawValue): \(item.label)")
+                                            viewModel.beginInlineComment(
+                                                kind: .diffLine,
+                                                anchor: "\(item.kind.rawValue): \(item.label)",
+                                                sourceLine: item.targetLine ?? item.baseLine
+                                            )
                                         }
                                     )
                                 }
@@ -318,7 +319,6 @@ private struct DiffItemCard: View {
     let onSelect: () -> Void
     let onJumpToCode: (() -> Void)?
     var onComment: (() -> Void)? = nil
-    var onAskChat: (() -> Void)? = nil
 
     private var badgeColor: Color {
         switch item.kind {
@@ -372,24 +372,12 @@ private struct DiffItemCard: View {
                     Button {
                         onComment()
                     } label: {
-                        Image(systemName: "plus.bubble")
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add review comment on this diff item")
-                }
-
-                if let onAskChat {
-                    Button {
-                        onAskChat()
-                    } label: {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "bubble.left.and.text.bubble.right")
                             .font(.system(size: 10))
                             .foregroundStyle(theme.accent)
                     }
                     .buttonStyle(.plain)
-                    .help("Ask Branch Chat about this diff item")
+                    .help("Comment on this change (add to pending or send now)")
                 }
             }
 

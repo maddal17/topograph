@@ -241,6 +241,59 @@ public final class BranchChatEngine: @unchecked Sendable {
         return lines.joined(separator: "\n")
     }
 
+    public struct FormattedCommentBatch: Sendable, Equatable {
+        public let wirePrompt: String
+        public let displayText: String
+        public let contextBadge: String?
+    }
+
+    /// Bundles an optional user message with one or more pending inline comments
+    /// into a clean chat-bubble display string and a structured agent wire prompt.
+    public static func formatCommentBatch(
+        userText: String,
+        comments: [ReviewAnnotationThread],
+        hasWorkspace: Bool
+    ) -> FormattedCommentBatch {
+        let trimmedUser = userText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !comments.isEmpty else {
+            return FormattedCommentBatch(wirePrompt: trimmedUser, displayText: trimmedUser, contextBadge: nil)
+        }
+
+        let badge = comments.count == 1 ? "1 comment" : "\(comments.count) comments"
+        var wireLines: [String] = []
+        var displayLines: [String] = []
+
+        if !trimmedUser.isEmpty {
+            wireLines.append(trimmedUser)
+            wireLines.append("")
+            displayLines.append(trimmedUser)
+            displayLines.append("")
+        } else {
+            wireLines.append("Please address the following inline review comment\(comments.count == 1 ? "" : "s"):")
+        }
+
+        wireLines.append("Pending Inline Comments (\(comments.count)):")
+        for c in comments {
+            let body = c.messages.first?.body.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let anchorPart = c.targetAnchor.isEmpty ? c.filePath : "\(c.filePath) (\(c.targetKind.rawValue): \(c.targetAnchor))"
+            wireLines.append("- [\(c.id)] \(anchorPart): \(body)")
+
+            let shortAnchor = c.targetAnchor.isEmpty ? c.filePath : c.targetAnchor
+            displayLines.append("• [\(shortAnchor)] \(body)")
+        }
+
+        if hasWorkspace {
+            wireLines.append("")
+            wireLines.append("After updating the files, call `topograph_validate` and `topograph_review_resolve` for each addressed comment ID.")
+        }
+
+        return FormattedCommentBatch(
+            wirePrompt: wireLines.joined(separator: "\n"),
+            displayText: displayLines.joined(separator: "\n"),
+            contextBadge: badge
+        )
+    }
+
     /// Parses one NDJSON line emitted by either `agy` or `claude` in `--output-format stream-json` mode.
     public static func parseStreamJSONLine(_ line: String, agent: AgentKind) -> [BranchChatStreamEvent] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -42,6 +42,7 @@ final class MarkdownContentStore: @unchecked Sendable {
     private var markdownData = Data()
     private var embeddedDiagramsData = Data("[]".utf8)
     private var walkthroughData = Data("{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}".utf8)
+    private var fileCommentsData = Data("[]".utf8)
     private var documentDirectoryURL: URL?
     private var workspaceRootURL: URL?
 
@@ -70,9 +71,16 @@ final class MarkdownContentStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    func snapshot() -> (data: Data, embeddedData: Data, walkthroughData: Data, docDir: URL?, wsRoot: URL?) {
+    func updateFileComments(_ json: String) {
+        let data = json.data(using: .utf8) ?? Data("[]".utf8)
         lock.lock()
-        let res = (markdownData, embeddedDiagramsData, walkthroughData, documentDirectoryURL, workspaceRootURL)
+        fileCommentsData = data
+        lock.unlock()
+    }
+
+    func snapshot() -> (data: Data, embeddedData: Data, walkthroughData: Data, fileCommentsData: Data, docDir: URL?, wsRoot: URL?) {
+        lock.lock()
+        let res = (markdownData, embeddedDiagramsData, walkthroughData, fileCommentsData, documentDirectoryURL, workspaceRootURL)
         lock.unlock()
         return res
     }
@@ -186,26 +194,40 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
             return
         }
 
-        if relPath.hasPrefix("doc-asset/") {
-            let assetRel = String(relPath.dropFirst("doc-asset/".count))
-                .removingPercentEncoding ?? String(relPath.dropFirst("doc-asset/".count))
+        if relPath == "file-comments.json" {
             let snap = contentStore.snapshot()
-            guard let docDir = snap.docDir else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkdownResourceError", code: 404, userInfo: nil))
-                return
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store"
+                ]
+            ) ?? URLResponse(
+                url: url,
+                mimeType: "application/json",
+                expectedContentLength: snap.fileCommentsData.count,
+                textEncodingName: "utf-8"
+            )
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(snap.fileCommentsData)
+            urlSchemeTask.didFinish()
+            return
+        }
+
+        if relPath == "doc-asset" || relPath.hasPrefix("doc-asset/") {
+            let assetRel: String
+            if relPath == "doc-asset",
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let qRel = comps.queryItems?.first(where: { $0.name == "rel" })?.value {
+                assetRel = qRel
+            } else {
+                let raw = String(relPath.dropFirst("doc-asset/".count))
+                assetRel = raw.removingPercentEncoding ?? raw
             }
-
-            let targetURL = docDir.appendingPathComponent(assetRel, isDirectory: false)
-                .resolvingSymlinksInPath()
-                .standardizedFileURL
-
-            let allowedRoots = [docDir, snap.wsRoot].compactMap { $0 }
-            let isWithinAllowedRoot = allowedRoots.contains { root in
-                let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-                return targetURL.path == root.path || targetURL.path.hasPrefix(prefix)
-            }
-
-            guard isWithinAllowedRoot,
+            let snap = contentStore.snapshot()
+            guard let targetURL = Self.resolveAllowedAssetURL(assetRel: assetRel, docDir: snap.docDir, wsRoot: snap.wsRoot),
                   let data = try? Data(contentsOf: targetURL) else {
                 urlSchemeTask.didFailWithError(NSError(domain: "MarkdownResourceError", code: 404, userInfo: nil))
                 return
@@ -258,6 +280,42 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
         // Synchronous local file reads complete immediately.
+    }
+
+    static func resolveAllowedAssetURL(assetRel: String, docDir: URL?, wsRoot: URL?) -> URL? {
+        let stripped = assetRel.split(separator: "#", maxSplits: 1).first.map(String.init) ?? assetRel
+        let cleanRel = stripped.split(separator: "?", maxSplits: 1).first.map(String.init) ?? stripped
+        let decoded = cleanRel.removingPercentEncoding ?? cleanRel
+        guard !decoded.isEmpty else { return nil }
+
+        let allowedRoots = [docDir, wsRoot].compactMap { $0?.resolvingSymlinksInPath().standardizedFileURL }
+        guard !allowedRoots.isEmpty else { return nil }
+
+        func isAllowed(_ candidate: URL) -> Bool {
+            allowedRoots.contains { root in
+                let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+                return candidate.path == root.path || candidate.path.hasPrefix(prefix)
+            }
+        }
+
+        let fm = FileManager.default
+        if let docDir {
+            let candidate = docDir.appendingPathComponent(decoded, isDirectory: false)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+            if isAllowed(candidate), fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        if let wsRoot {
+            let candidate = wsRoot.appendingPathComponent(decoded, isDirectory: false)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+            if isAllowed(candidate), fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
     }
 
     private static func mimeType(forPathExtension ext: String) -> String {
@@ -339,6 +397,8 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var embeddedDiagramsRevision: UInt64 = 0
     var walkthroughJSON: String = "{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}"
     var walkthroughRevision: UInt64 = 0
+    var fileCommentsJSON: String = "[]"
+    var fileCommentsRevision: UInt64 = 0
     var documentIdentity: String
     var documentURL: URL?
     var workspaceRootURL: URL?
@@ -347,16 +407,19 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var reloadNonce: UUID
     var onRendered: (_ durationMs: Int, _ wordCount: Int) -> Void
     var onOpenLinkedFile: (URL) -> Void
+    var onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)? = nil
+    var onOpenMediaGallery: ((MarkdownMediaItem, [MarkdownMediaItem], Int) -> Void)? = nil
     var onOpenCodePeek: ((String?, String, Int?) -> Void)? = nil
     var onOpenLens: ((String) -> Void)? = nil
     var onCommentAnchor: ((ReviewTargetKind, String) -> Void)? = nil
+    var onCommentAction: ((String, String) -> Void)? = nil
     var onZoomChangedFromViewport: (Int) -> Void
     var onReloadRequested: () -> Void
     var onResetZoomRequested: () -> Void
     var onCopyText: ((String, String) -> Void)? = nil
     var onAttachExportBridge: ((MarkdownExportBridge?) -> Void)? = nil
 
-    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText", "openCodePeek", "openLens", "openRelativeFile", "commentAnchor"]
+    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText", "openMediaLightbox", "openCodePeek", "openLens", "openRelativeFile", "commentAnchor", "commentAction"]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -367,6 +430,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         store.update(source: markdownSource, documentURL: documentURL, workspaceRootURL: workspaceRootURL)
         store.updateEmbeddedDiagrams(embeddedDiagramsJSON)
         store.updateWalkthrough(walkthroughJSON)
+        store.updateFileComments(fileCommentsJSON)
         context.coordinator.contentStore = store
 
         let config = WKWebViewConfiguration()
@@ -430,6 +494,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         let revChanged = context.coordinator.lastRevision != contentRevision
         let embedChanged = context.coordinator.lastEmbedRevision != embeddedDiagramsRevision
         let walkthroughChanged = context.coordinator.lastWalkthroughRevision != walkthroughRevision
+        let commentsChanged = context.coordinator.lastFileCommentsRevision != fileCommentsRevision
         if docChanged || revChanged {
             context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
             context.coordinator.pendingEmbedRevision = embeddedDiagramsRevision
@@ -437,17 +502,24 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             context.coordinator.contentStore?.updateEmbeddedDiagrams(embeddedDiagramsJSON)
             context.coordinator.contentStore?.updateWalkthrough(walkthroughJSON)
             context.coordinator.lastWalkthroughRevision = walkthroughRevision
+            context.coordinator.contentStore?.updateFileComments(fileCommentsJSON)
+            context.coordinator.lastFileCommentsRevision = fileCommentsRevision
             context.coordinator.loadMarkdown(
                 markdownSource,
                 documentIdentity: documentIdentity,
                 revision: contentRevision,
                 preserveScroll: !docChanged
             )
-        } else if embedChanged {
-            context.coordinator.loadEmbeddedDiagramsOnly(embeddedDiagramsJSON, revision: embeddedDiagramsRevision)
-        }
-        if walkthroughChanged && !(docChanged || revChanged) {
-            context.coordinator.loadWalkthroughOnly(walkthroughJSON, revision: walkthroughRevision)
+        } else {
+            if embedChanged {
+                context.coordinator.loadEmbeddedDiagramsOnly(embeddedDiagramsJSON, revision: embeddedDiagramsRevision)
+            }
+            if walkthroughChanged {
+                context.coordinator.loadWalkthroughOnly(walkthroughJSON, revision: walkthroughRevision)
+            }
+            if commentsChanged {
+                context.coordinator.loadFileCommentsOnly(fileCommentsJSON, revision: fileCommentsRevision)
+            }
         }
 
         if context.coordinator.lastZoom != zoomPercent {
@@ -474,6 +546,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         var lastRevision: UInt64 = 0
         var lastEmbedRevision: UInt64 = 0
         var lastWalkthroughRevision: UInt64 = 0
+        var lastFileCommentsRevision: UInt64 = 0
         var lastDocIdentity: String = ""
         var lastZoom: Int = 100
         var lastBackdrop: CanvasBackdrop = .grid
@@ -595,6 +668,14 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             webView.evaluateJavaScript("window.loadWalkthroughBlocksFromURL && window.loadWalkthroughBlocksFromURL('\(wtURL)');", completionHandler: nil)
         }
 
+        func loadFileCommentsOnly(_ json: String, revision: UInt64) {
+            lastFileCommentsRevision = revision
+            contentStore?.updateFileComments(json)
+            guard isLoaded, let webView else { return }
+            let url = "topograph-markdown://app/file-comments.json?rev=\(revision)"
+            webView.evaluateJavaScript("window.loadFileCommentsFromURL && window.loadFileCommentsFromURL('\(url)');", completionHandler: nil)
+        }
+
         func applyZoom(_ zoom: Int) {
             lastZoom = zoom
             pendingZoom = zoom
@@ -645,17 +726,42 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
                 return
             }
 
-            if message.name == "openRelativeFile", let body = message.body as? [String: Any], let rel = body["path"] as? String {
-                if let docDir = parent.documentURL?.deletingLastPathComponent() {
-                    let candidate = docDir.appendingPathComponent(rel).standardizedFileURL
-                    if FileManager.default.fileExists(atPath: candidate.path) {
-                        parent.onOpenLinkedFile(candidate)
-                        return
-                    }
+            if message.name == "openMediaLightbox", let body = message.body as? [String: Any] {
+                let item = buildMediaItem(from: body)
+                var galleryItems: [MarkdownMediaItem] = []
+                if let rawGallery = body["gallery"] as? [[String: Any]] {
+                    galleryItems = rawGallery.map { buildMediaItem(from: $0) }
                 }
-                if let ws = parent.workspaceRootURL {
-                    let candidate = ws.appendingPathComponent(rel).standardizedFileURL
-                    if FileManager.default.fileExists(atPath: candidate.path) {
+                let startIndex = (body["index"] as? NSNumber)?.intValue ?? 0
+                if let onGallery = parent.onOpenMediaGallery, !galleryItems.isEmpty {
+                    onGallery(item, galleryItems, startIndex)
+                } else {
+                    parent.onOpenMediaLightbox?(item)
+                }
+                return
+            }
+
+            if message.name == "openRelativeFile", let body = message.body as? [String: Any], let rel = body["path"] as? String {
+                let candidate = MarkdownAssetSchemeHandler.resolveAllowedAssetURL(
+                    assetRel: rel,
+                    docDir: parent.documentURL?.deletingLastPathComponent(),
+                    wsRoot: parent.workspaceRootURL
+                )
+                if let candidate {
+                    let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+                    if imageExts.contains(candidate.pathExtension.lowercased()), (parent.onOpenMediaGallery != nil || parent.onOpenMediaLightbox != nil) {
+                        let item = MarkdownMediaItem(
+                            kind: candidate.pathExtension.lowercased() == "svg" ? .svg : .image,
+                            title: candidate.lastPathComponent,
+                            sourceDocumentURL: parent.documentURL,
+                            imageFileURL: candidate
+                        )
+                        if let onGallery = parent.onOpenMediaGallery {
+                            onGallery(item, [item], 0)
+                        } else {
+                            parent.onOpenMediaLightbox?(item)
+                        }
+                    } else {
                         parent.onOpenLinkedFile(candidate)
                     }
                 }
@@ -663,11 +769,59 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             }
 
             if message.name == "commentAnchor", let body = message.body as? [String: Any],
-               let kindStr = body["kind"] as? String,
-               let anchor = body["anchor"] as? String {
+               let kindStr = body["kind"] as? String {
                 let kind = ReviewTargetKind(rawValue: kindStr) ?? .markdownSection
-                parent.onCommentAnchor?(kind, anchor)
+                let rawAnchor = (body["anchor"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedAnchor = (rawAnchor.isEmpty && kind == .file)
+                    ? (parent.documentURL?.lastPathComponent ?? "Document")
+                    : rawAnchor
+                parent.onCommentAnchor?(kind, resolvedAnchor)
+                return
             }
+
+            if message.name == "commentAction", let body = message.body as? [String: Any],
+               let action = body["action"] as? String,
+               let threadID = body["threadId"] as? String {
+                parent.onCommentAction?(action, threadID)
+            }
+        }
+
+        private func buildMediaItem(from body: [String: Any]) -> MarkdownMediaItem {
+            let kindStr = (body["kind"] as? String ?? "image").lowercased()
+            let title = (body["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Preview"
+            let svg = body["svg"] as? String
+            let source = body["source"] as? String
+            let src = body["src"] as? String
+            let assetRel = (body["assetRel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let kind: MarkdownMediaKind
+            switch kindStr {
+            case "plantuml": kind = .plantUML
+            case "mermaid": kind = .mermaid
+            case "svg": kind = .svg
+            default: kind = .image
+            }
+
+            let resolvedImageURL: URL?
+            if !assetRel.isEmpty {
+                resolvedImageURL = MarkdownAssetSchemeHandler.resolveAllowedAssetURL(
+                    assetRel: assetRel,
+                    docDir: parent.documentURL?.deletingLastPathComponent(),
+                    wsRoot: parent.workspaceRootURL
+                )
+            } else {
+                resolvedImageURL = nil
+            }
+
+            return MarkdownMediaItem(
+                kind: kind,
+                title: title,
+                svgString: svg,
+                plantUMLSource: source,
+                sourceDocumentURL: parent.documentURL,
+                imageFileURL: resolvedImageURL,
+                imageSourceURLString: resolvedImageURL == nil ? src : nil
+            )
         }
     }
 }

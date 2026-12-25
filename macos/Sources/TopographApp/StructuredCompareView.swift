@@ -184,8 +184,8 @@ struct StructuredCompareView: View {
                     viewModel.exportCompareReportPanel(asHTML: true)
                 }
             } label: {
-                Label("Report", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 11, weight: .medium))
+                Label("Export", systemImage: "square.and.arrow.up")
+                    .font(.caption.weight(.medium))
             }
             .menuStyle(.borderedButton)
             .controlSize(.small)

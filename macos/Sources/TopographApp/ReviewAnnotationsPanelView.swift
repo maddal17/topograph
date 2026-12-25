@@ -20,11 +20,11 @@ struct ReviewAnnotationsPanelView: View {
                         viewModel.refreshReviewThreads()
                     }
                 Spacer()
-                Button("Resolve in Chat") {
+                Button("Send Pending to Chat") {
                     viewModel.resolveAllOpenReviewsInBranchChat()
                 }
                 .controlSize(.mini)
-                .help("Send all open review threads to the Branch Chat")
+                .help("Send all pending comments to Branch Chat")
                 Button("Copy Prompt") {
                     viewModel.copyAgentResolvePrompt()
                 }
@@ -65,8 +65,8 @@ struct ReviewAnnotationsPanelView: View {
                             .stroke(theme.hairline, lineWidth: 1)
                     )
 
-                HStack {
-                    Button("Add Ghost") {
+                HStack(spacing: 6) {
+                    Button("Ghost") {
                         viewModel.addReviewThread(body: viewModel.draftReviewBody, asGhost: true)
                     }
                     .controlSize(.mini)
@@ -74,12 +74,18 @@ struct ReviewAnnotationsPanelView: View {
 
                     Spacer()
 
-                    Button("Post Comment") {
-                        viewModel.addReviewThread(body: viewModel.draftReviewBody, asGhost: false)
+                    Button("Add to Pending") {
+                        viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: false)
+                    }
+                    .controlSize(.mini)
+                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("Send Now") {
+                        viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: true)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.mini)
-                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.workspaceFolderURL == nil)
+                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isBranchChatStreaming)
                 }
             }
             .padding(10)
