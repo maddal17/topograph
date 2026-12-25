@@ -423,6 +423,13 @@ public final class StudioViewModel: ObservableObject {
     @Published public var branchChatMessages: [BranchChatMessage] = []
     @Published public var branchChatComposerText: String = ""
     @Published public var branchChatSelectedAgent: AgentKind = .antigravity
+    @Published public var branchChatSelectedModel: String = ""
+    @Published public var availableModelsByAgent: [AgentKind: [AgentModelOption]] = [
+        .antigravity: BranchChatEngine.defaultModelOptions(for: .antigravity),
+        .claude: BranchChatEngine.defaultModelOptions(for: .claude)
+    ]
+    @Published public var isLoadingBranchChatModels: Bool = false
+    var hasLoadedLiveAgyModels: Bool = false
     @Published public var branchChatSelectedMode: BranchChatMode = .edit
     @Published public var branchChatIncludeActiveFile: Bool = true
     @Published public var isBranchChatStreaming: Bool = false

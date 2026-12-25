@@ -88,6 +88,7 @@ public final class AgentTraceStore: @unchecked Sendable {
             branch_name TEXT NOT NULL,
             title TEXT NOT NULL,
             agent TEXT NOT NULL,
+            model TEXT,
             external_session_id TEXT,
             is_primary INTEGER NOT NULL DEFAULT 1,
             mode TEXT NOT NULL DEFAULT 'edit',
@@ -110,6 +111,7 @@ public final class AgentTraceStore: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_branch_chat_msgs ON branch_chat_messages(chat_id, created_at ASC);
         """
         execute(schema, on: opened)
+        execute("ALTER TABLE branch_chats ADD COLUMN model TEXT;", on: opened)
         db = opened
         return opened
     }
@@ -526,13 +528,14 @@ public final class AgentTraceStore: @unchecked Sendable {
         repoPath: String,
         branchName: String,
         defaultAgent: AgentKind = .antigravity,
+        defaultModel: String? = nil,
         title: String? = nil
     ) -> BranchChatThread {
         let normRepo = URL(fileURLWithPath: repoPath).resolvingSymlinksInPath().standardizedFileURL.path
         lock.lock()
         defer { lock.unlock() }
         guard let handle = openIfNeeded() else {
-            return BranchChatThread(repoPath: normRepo, branchName: branchName, title: title ?? branchName, agent: defaultAgent, isPrimary: true)
+            return BranchChatThread(repoPath: normRepo, branchName: branchName, title: title ?? branchName, agent: defaultAgent, model: defaultModel, isPrimary: true)
         }
 
         let existing = fetchChatsUnlocked(repoPath: normRepo, branchName: branchName, on: handle)
@@ -540,6 +543,7 @@ public final class AgentTraceStore: @unchecked Sendable {
             return primary
         }
 
+        let cleanModel = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date().timeIntervalSince1970
         let thread = BranchChatThread(
             chatID: UUID().uuidString,
@@ -547,6 +551,7 @@ public final class AgentTraceStore: @unchecked Sendable {
             branchName: branchName,
             title: title ?? "Primary Chat",
             agent: defaultAgent,
+            model: (cleanModel?.isEmpty == false) ? cleanModel : nil,
             externalSessionID: nil,
             isPrimary: true,
             mode: .edit,
@@ -569,9 +574,11 @@ public final class AgentTraceStore: @unchecked Sendable {
         repoPath: String,
         branchName: String,
         agent: AgentKind = .antigravity,
+        model: String? = nil,
         title: String = "New Chat"
     ) -> BranchChatThread {
         let normRepo = URL(fileURLWithPath: repoPath).resolvingSymlinksInPath().standardizedFileURL.path
+        let cleanModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date().timeIntervalSince1970
         let thread = BranchChatThread(
             chatID: UUID().uuidString,
@@ -579,6 +586,7 @@ public final class AgentTraceStore: @unchecked Sendable {
             branchName: branchName,
             title: title,
             agent: agent,
+            model: (cleanModel?.isEmpty == false) ? cleanModel : nil,
             externalSessionID: nil,
             isPrimary: false,
             mode: .edit,
@@ -596,6 +604,7 @@ public final class AgentTraceStore: @unchecked Sendable {
     public func updateChatMetadata(
         chatID: String,
         agent: AgentKind? = nil,
+        model: String? = nil,
         mode: BranchChatMode? = nil,
         externalSessionID: String? = nil,
         title: String? = nil
@@ -606,6 +615,7 @@ public final class AgentTraceStore: @unchecked Sendable {
         let sql = """
         UPDATE branch_chats SET
             agent = COALESCE(?, agent),
+            model = COALESCE(?, model),
             mode = COALESCE(?, mode),
             external_session_id = COALESCE(?, external_session_id),
             title = COALESCE(?, title),
@@ -616,11 +626,12 @@ public final class AgentTraceStore: @unchecked Sendable {
         guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
         bindOptionalText(stmt, index: 1, value: agent?.rawValue)
-        bindOptionalText(stmt, index: 2, value: mode?.rawValue)
-        bindOptionalText(stmt, index: 3, value: externalSessionID)
-        bindOptionalText(stmt, index: 4, value: title)
-        sqlite3_bind_double(stmt, 5, Date().timeIntervalSince1970)
-        bindText(stmt, index: 6, value: chatID)
+        bindOptionalText(stmt, index: 2, value: model)
+        bindOptionalText(stmt, index: 3, value: mode?.rawValue)
+        bindOptionalText(stmt, index: 4, value: externalSessionID)
+        bindOptionalText(stmt, index: 5, value: title)
+        sqlite3_bind_double(stmt, 6, Date().timeIntervalSince1970)
+        bindText(stmt, index: 7, value: chatID)
         sqlite3_step(stmt)
     }
 
@@ -711,8 +722,8 @@ public final class AgentTraceStore: @unchecked Sendable {
 
     private func insertChatUnlocked(_ chat: BranchChatThread, on handle: OpaquePointer) {
         let sql = """
-        INSERT INTO branch_chats (chat_id, repo_path, branch_name, title, agent, external_session_id, is_primary, mode, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        INSERT INTO branch_chats (chat_id, repo_path, branch_name, title, agent, model, external_session_id, is_primary, mode, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
@@ -722,17 +733,18 @@ public final class AgentTraceStore: @unchecked Sendable {
         bindText(stmt, index: 3, value: chat.branchName)
         bindText(stmt, index: 4, value: chat.title)
         bindText(stmt, index: 5, value: chat.agent.rawValue)
-        bindOptionalText(stmt, index: 6, value: chat.externalSessionID)
-        sqlite3_bind_int(stmt, 7, chat.isPrimary ? 1 : 0)
-        bindText(stmt, index: 8, value: chat.mode.rawValue)
-        sqlite3_bind_double(stmt, 9, chat.createdAt)
-        sqlite3_bind_double(stmt, 10, chat.updatedAt)
+        bindOptionalText(stmt, index: 6, value: chat.model)
+        bindOptionalText(stmt, index: 7, value: chat.externalSessionID)
+        sqlite3_bind_int(stmt, 8, chat.isPrimary ? 1 : 0)
+        bindText(stmt, index: 9, value: chat.mode.rawValue)
+        sqlite3_bind_double(stmt, 10, chat.createdAt)
+        sqlite3_bind_double(stmt, 11, chat.updatedAt)
         sqlite3_step(stmt)
     }
 
     private func fetchChatsUnlocked(repoPath: String, branchName: String, on handle: OpaquePointer) -> [BranchChatThread] {
         let sql = """
-        SELECT chat_id, repo_path, branch_name, title, agent, external_session_id, is_primary, mode, created_at, updated_at
+        SELECT chat_id, repo_path, branch_name, title, agent, model, external_session_id, is_primary, mode, created_at, updated_at
         FROM branch_chats WHERE repo_path = ? AND branch_name = ?
         ORDER BY is_primary DESC, updated_at DESC;
         """
@@ -744,18 +756,21 @@ public final class AgentTraceStore: @unchecked Sendable {
         var out: [BranchChatThread] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             let agent = AgentKind(rawValue: columnText(stmt, 4) ?? "") ?? .antigravity
-            let mode = BranchChatMode(rawValue: columnText(stmt, 7) ?? "") ?? .edit
+            let rawModel = columnText(stmt, 5)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = (rawModel?.isEmpty == false) ? rawModel : nil
+            let mode = BranchChatMode(rawValue: columnText(stmt, 8) ?? "") ?? .edit
             out.append(BranchChatThread(
                 chatID: columnText(stmt, 0) ?? "",
                 repoPath: columnText(stmt, 1) ?? repoPath,
                 branchName: columnText(stmt, 2) ?? branchName,
                 title: columnText(stmt, 3) ?? "Chat",
                 agent: agent,
-                externalSessionID: columnText(stmt, 5),
-                isPrimary: sqlite3_column_int(stmt, 6) != 0,
+                model: model,
+                externalSessionID: columnText(stmt, 6),
+                isPrimary: sqlite3_column_int(stmt, 7) != 0,
                 mode: mode,
-                createdAt: sqlite3_column_double(stmt, 8),
-                updatedAt: sqlite3_column_double(stmt, 9)
+                createdAt: sqlite3_column_double(stmt, 9),
+                updatedAt: sqlite3_column_double(stmt, 10)
             ))
         }
         return out

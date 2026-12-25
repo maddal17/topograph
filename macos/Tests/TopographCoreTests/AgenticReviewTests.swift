@@ -668,6 +668,47 @@ extension TestRunner {
         try assertTrue(snap.changedFilesVsBaseCanonicalPaths.contains(expectedCanon), "Changed file vs base must be included")
         try assertTrue(!snap.changedFilesVsBaseCanonicalPaths.contains(unchangedCanon), "Unchanged file must not be included")
 
+        // 21. Branch Chat model discovery parser, --model CLI args & SQLite persistence
+        let rawAgyModels = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\n\u{001b}[32mclaude-sonnet-5-5-high        Claude Sonnet 5.5 (High)\u{001b}[0m\n"
+        let parsedModels = BranchChatEngine.parseAntigravityModelsOutput(rawAgyModels)
+        try assertEqual(parsedModels.count, 3, "Must prepend Default + parse 2 models despite spinner CR prefix")
+        try assertEqual(parsedModels[0].id, "", "First model option must be Default")
+        try assertEqual(parsedModels[1].id, "gemini-4-neon-high", "Spinner prefix must not corrupt first model ID")
+        try assertEqual(parsedModels[1].displayName, "Gemini Neon (High)", "First model label mismatch")
+        try assertEqual(parsedModels[2].id, "claude-sonnet-5-5-high", "ANSI sequence must be stripped from model ID")
+
+        let agyWithModel = BranchChatEngine.buildCommandArguments(agent: .antigravity, mode: .edit, prompt: "hi", externalSessionID: nil, linkedRepoPaths: [], model: "gemini-4-neon-high")
+        if let mIdx = agyWithModel.firstIndex(of: "--model"), let pIdx = agyWithModel.firstIndex(of: "-p") {
+            try assertEqual(agyWithModel[mIdx + 1], "gemini-4-neon-high", "AGY --model value mismatch")
+            try assertTrue(mIdx < pIdx, "AGY --model must appear before -p")
+        } else {
+            throw NSError(domain: "TestFail", code: 1, userInfo: [NSLocalizedDescriptionKey: "AGY args missing --model or -p"])
+        }
+        let agyNoModel = BranchChatEngine.buildCommandArguments(agent: .antigravity, mode: .plan, prompt: "hi", externalSessionID: nil, linkedRepoPaths: [], model: "")
+        try assertTrue(!agyNoModel.contains("--model"), "Empty model must omit --model flag for AGY")
+
+        let claudeWithModel = BranchChatEngine.buildCommandArguments(agent: .claude, mode: .edit, prompt: "hi", externalSessionID: nil, linkedRepoPaths: [], model: "opus")
+        if let mIdx = claudeWithModel.firstIndex(of: "--model"), let pIdx = claudeWithModel.firstIndex(of: "-p") {
+            try assertEqual(claudeWithModel[mIdx + 1], "opus", "Claude --model value mismatch")
+            try assertTrue(mIdx < pIdx, "Claude --model must appear before -p")
+        } else {
+            throw NSError(domain: "TestFail", code: 1, userInfo: [NSLocalizedDescriptionKey: "Claude args missing --model or -p"])
+        }
+        let claudeNoModel = BranchChatEngine.buildCommandArguments(agent: .claude, mode: .plan, prompt: "hi", externalSessionID: nil, linkedRepoPaths: [], model: nil)
+        try assertTrue(!claudeNoModel.contains("--model"), "nil model must omit --model flag for Claude")
+
+        let modelDBURL = fm.temporaryDirectory.appendingPathComponent("TopographModelTest-\(UUID().uuidString).sqlite")
+        defer { try? fm.removeItem(at: modelDBURL) }
+        let modelStore = AgentTraceStore(databaseURL: modelDBURL)
+        let createdChat = modelStore.primaryOrCreateChat(repoPath: snapRepo.path, branchName: "main", defaultAgent: .antigravity, defaultModel: "gemini-4-neon-high", title: "main")
+        try assertEqual(createdChat.model, "gemini-4-neon-high", "Primary chat must persist initial model")
+        modelStore.updateChatMetadata(chatID: createdChat.chatID, model: "claude-opus-5-5-high")
+        let updatedChat = modelStore.chats(repoPath: snapRepo.path, branchName: "main").first
+        try assertEqual(updatedChat?.model, "claude-opus-5-5-high", "Updated model must persist in SQLite")
+        modelStore.updateChatMetadata(chatID: createdChat.chatID, model: "")
+        let clearedChat = modelStore.chats(repoPath: snapRepo.path, branchName: "main").first
+        try assertEqual(clearedChat?.model, nil, "Updating model to empty string must clear back to Default (nil)")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

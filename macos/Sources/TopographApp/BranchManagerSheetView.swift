@@ -7,6 +7,20 @@ struct BranchManagerSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var mergeSquash: Bool = false
     @State private var mergeDeleteSource: Bool = true
+    @State private var branchSearchQuery: String = ""
+
+    private var filteredBranches: [GitBranchInfo] {
+        let query = branchSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return viewModel.gitSnapshot.branchInfoList
+        }
+        return viewModel.gitSnapshot.branchInfoList.filter { branch in
+            branch.displayTitle.localizedCaseInsensitiveContains(query)
+                || branch.name.localizedCaseInsensitiveContains(query)
+                || (branch.issueID?.localizedCaseInsensitiveContains(query) ?? false)
+                || branch.lastCommitSubject.localizedCaseInsensitiveContains(query)
+        }
+    }
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -163,12 +177,67 @@ struct BranchManagerSheetView: View {
     }
 
     private var branchListCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("LOCAL BRANCHES (\(viewModel.gitSnapshot.branchInfoList.count))")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(theme.tertiaryText)
+        let totalCount = viewModel.gitSnapshot.branchInfoList.count
+        let matches = filteredBranches
+        let isSearching = !branchSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-            ForEach(viewModel.gitSnapshot.branchInfoList) { branch in
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(isSearching ? "LOCAL BRANCHES (\(matches.count)/\(totalCount))" : "LOCAL BRANCHES (\(totalCount))")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(theme.tertiaryText)
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.tertiaryText)
+                TextField("Search branches by title, issue ID, or ref…", text: $branchSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                if !branchSearchQuery.isEmpty {
+                    Button {
+                        branchSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear branch search")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(theme.controlBackground)
+            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+
+            if matches.isEmpty && isSearching {
+                VStack(spacing: 8) {
+                    Text("No branches match \"\(branchSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+                        .font(.caption)
+                        .foregroundStyle(theme.secondaryText)
+                    Button("Clear Search") {
+                        branchSearchQuery = ""
+                    }
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(theme.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(theme.hairline, lineWidth: 1)
+                )
+            }
+
+            ForEach(matches) { branch in
                 HStack(spacing: 10) {
                     Image(systemName: branch.isBaseBranch ? "checkmark.seal.fill" : (branch.isCurrent ? "circle.fill" : "arrow.triangle.branch"))
                         .font(.system(size: 11))
@@ -228,6 +297,7 @@ struct BranchManagerSheetView: View {
 
                     if !branch.isCurrent {
                         Button("Switch") {
+                            branchSearchQuery = ""
                             viewModel.gitSwitchBranch(branch.name)
                             dismiss()
                         }

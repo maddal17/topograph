@@ -139,9 +139,17 @@ struct SessionsSidebarView: View {
                                         .font(.system(size: 11, weight: isActive ? .semibold : .medium))
                                         .foregroundStyle(theme.primaryText)
                                         .lineLimit(1)
-                                    Text("\(chat.agent.displayName) · \(chat.mode.rawValue.capitalized)")
+                                    let modelLabel: String = {
+                                        guard let m = chat.model, !m.isEmpty else { return "" }
+                                        let opts = viewModel.availableModelsByAgent[chat.agent] ?? BranchChatEngine.defaultModelOptions(for: chat.agent)
+                                        let name = opts.first(where: { $0.id == m })?.displayName ?? m
+                                        return " · \(name)"
+                                    }()
+                                    Text("\(chat.agent.displayName) · \(chat.mode.rawValue.capitalized)\(modelLabel)")
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(theme.tertiaryText)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
                                 Spacer()
                             }

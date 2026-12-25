@@ -41,6 +41,9 @@ struct BranchChatPanelView: View {
             if viewModel.activeBranchChat == nil {
                 viewModel.loadBranchChatsForCurrentBranch()
             }
+            if viewModel.branchChatSelectedAgent == .antigravity {
+                viewModel.refreshAvailableChatModels(force: false)
+            }
             if viewModel.inlineCommentDraft != nil {
                 DispatchQueue.main.async { isCommentDraftFocused = true }
             }
@@ -131,6 +134,63 @@ struct BranchChatPanelView: View {
                 .pickerStyle(.segmented)
                 .controlSize(.mini)
                 .frame(width: 78)
+            }
+
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(viewModel.activeAgentModelOptions) { option in
+                        Button {
+                            viewModel.updateActiveChatModel(option.id)
+                        } label: {
+                            if viewModel.branchChatSelectedModel == option.id {
+                                Label(option.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(option.displayName)
+                            }
+                        }
+                    }
+                    if viewModel.branchChatSelectedAgent == .antigravity {
+                        Divider()
+                        Button {
+                            viewModel.refreshAvailableChatModels(force: true)
+                        } label: {
+                            Label("Refresh Models", systemImage: "arrow.clockwise")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if viewModel.isLoadingBranchChatModels && viewModel.branchChatSelectedAgent == .antigravity {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                        }
+                        Text(viewModel.activeModelDisplayName)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(theme.tertiaryText)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(theme.controlBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.cornerRadius)
+                            .stroke(theme.hairline, lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize(horizontal: true, vertical: false)
+                .help("Select model for \(viewModel.branchChatSelectedAgent.displayName)")
+
+                Spacer()
             }
         }
         .padding(.horizontal, 10)

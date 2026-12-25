@@ -29,6 +29,16 @@ public struct BranchChatToolEvent: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct AgentModelOption: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let displayName: String
+
+    public init(id: String, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+}
+
 public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
     public var id: String { chatID }
     public let chatID: String
@@ -36,6 +46,7 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
     public let branchName: String
     public var title: String
     public var agent: AgentKind
+    public var model: String?
     public var externalSessionID: String?
     public let isPrimary: Bool
     public var mode: BranchChatMode
@@ -48,6 +59,7 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
         branchName: String,
         title: String,
         agent: AgentKind = .antigravity,
+        model: String? = nil,
         externalSessionID: String? = nil,
         isPrimary: Bool = true,
         mode: BranchChatMode = .edit,
@@ -59,6 +71,7 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
         self.branchName = branchName
         self.title = title
         self.agent = agent
+        self.model = model
         self.externalSessionID = externalSessionID
         self.isPrimary = isPrimary
         self.mode = mode
@@ -162,18 +175,133 @@ public final class BranchChatEngine: @unchecked Sendable {
         return nil
     }
 
+    public static func defaultModelOptions(for agent: AgentKind) -> [AgentModelOption] {
+        switch agent {
+        case .antigravity:
+            return [
+                AgentModelOption(id: "", displayName: "Default"),
+                AgentModelOption(id: "gemini-4-neon-high", displayName: "Gemini Neon (High)"),
+                AgentModelOption(id: "gemini-4-neon-xhigh", displayName: "Gemini Neon (XHigh)"),
+                AgentModelOption(id: "gemini-4-neon-medium", displayName: "Gemini Neon (Medium)"),
+                AgentModelOption(id: "gemini-helium-high", displayName: "Gemini Helium (High)"),
+                AgentModelOption(id: "gemini-helium-medium", displayName: "Gemini Helium (Medium)"),
+                AgentModelOption(id: "claude-opus-5-5-high", displayName: "Claude Opus 5.5 (High)"),
+                AgentModelOption(id: "claude-sonnet-5-5-high", displayName: "Claude Sonnet 5.5 (High)")
+            ]
+        case .claude:
+            return [
+                AgentModelOption(id: "", displayName: "Default"),
+                AgentModelOption(id: "sonnet", displayName: "Claude Sonnet (Latest)"),
+                AgentModelOption(id: "opus", displayName: "Claude Opus (Latest)"),
+                AgentModelOption(id: "haiku", displayName: "Claude Haiku (Latest)")
+            ]
+        }
+    }
+
+    public static func parseAntigravityModelsOutput(_ raw: String) -> [AgentModelOption] {
+        let ansiRegex = try? NSRegularExpression(pattern: "\u{001b}\\[[0-9;?]*[ -/]*[@-~]")
+        let rowRegex = try? NSRegularExpression(pattern: #"^([A-Za-z0-9._:-]+)\s{2,}(.+)$"#)
+        var seen = Set<String>()
+        var parsed: [AgentModelOption] = []
+
+        for rawLine in raw.components(separatedBy: "\n") {
+            let afterCR: String
+            if let lastCR = rawLine.unicodeScalars.lastIndex(of: "\r") {
+                let nextIdx = rawLine.unicodeScalars.index(after: lastCR)
+                afterCR = String(rawLine.unicodeScalars[nextIdx...])
+            } else {
+                afterCR = rawLine
+            }
+
+            let stripped: String
+            if let ansiRegex {
+                let range = NSRange(location: 0, length: (afterCR as NSString).length)
+                stripped = ansiRegex.stringByReplacingMatches(in: afterCR, options: [], range: range, withTemplate: "")
+            } else {
+                stripped = afterCR
+            }
+
+            let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let rowRegex else { continue }
+            let ns = trimmed as NSString
+            guard let match = rowRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+                  match.numberOfRanges >= 3 else { continue }
+            let id = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            let label = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            guard !id.isEmpty, !label.isEmpty, seen.insert(id).inserted else { continue }
+            parsed.append(AgentModelOption(id: id, displayName: label))
+        }
+
+        if parsed.isEmpty {
+            return defaultModelOptions(for: .antigravity)
+        }
+        return [AgentModelOption(id: "", displayName: "Default")] + parsed
+    }
+
+    public static func fetchAvailableModels(for agent: AgentKind) -> [AgentModelOption] {
+        guard agent == .antigravity else {
+            return defaultModelOptions(for: agent)
+        }
+        guard let binary = resolveAgentBinary(for: .antigravity) else {
+            return defaultModelOptions(for: .antigravity)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = ["models"]
+        var env = ProcessInfo.processInfo.environment
+        let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Gemini.app/Contents/Helpers"]
+        let currentPath = env["PATH"] ?? "/usr/bin:/bin"
+        env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
+        proc.environment = env
+
+        let outPipe = Pipe()
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        let done = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in done.signal() }
+
+        do {
+            try proc.run()
+        } catch {
+            return defaultModelOptions(for: .antigravity)
+        }
+
+        if done.wait(timeout: .now() + 5.0) == .timedOut {
+            proc.terminate()
+            return defaultModelOptions(for: .antigravity)
+        }
+
+        guard proc.terminationStatus == 0 else {
+            return defaultModelOptions(for: .antigravity)
+        }
+
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let text = String(data: data, encoding: .utf8), !text.isEmpty else {
+            return defaultModelOptions(for: .antigravity)
+        }
+        return parseAntigravityModelsOutput(text)
+    }
+
     public static func buildCommandArguments(
         agent: AgentKind,
         mode: BranchChatMode,
         prompt: String,
         externalSessionID: String?,
-        linkedRepoPaths: [String]
+        linkedRepoPaths: [String],
+        model: String? = nil
     ) -> [String] {
+        let cleanModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         var args: [String] = []
         switch agent {
         case .antigravity:
             args.append(contentsOf: ["--output-format", "stream-json"])
             args.append(contentsOf: ["--mode", mode == .plan ? "plan" : "auto"])
+            if let cleanModel, !cleanModel.isEmpty {
+                args.append(contentsOf: ["--model", cleanModel])
+            }
             if mode == .edit {
                 args.append("--dangerously-skip-permissions")
             }
@@ -189,6 +317,9 @@ public final class BranchChatEngine: @unchecked Sendable {
         case .claude:
             args.append(contentsOf: ["--output-format", "stream-json", "--verbose"])
             args.append(contentsOf: ["--permission-mode", mode == .plan ? "plan" : "acceptEdits"])
+            if let cleanModel, !cleanModel.isEmpty {
+                args.append(contentsOf: ["--model", cleanModel])
+            }
             if let sid = externalSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
                 args.append(contentsOf: ["--resume", sid])
             }
@@ -417,6 +548,7 @@ public final class BranchChatEngine: @unchecked Sendable {
         externalSessionID: String?,
         workspaceURL: URL,
         linkedRepoPaths: [String],
+        model: String? = nil,
         onEvent: @escaping @Sendable (BranchChatStreamEvent) -> Void
     ) async {
         guard let binary = Self.resolveAgentBinary(for: agent) else {
@@ -440,7 +572,8 @@ public final class BranchChatEngine: @unchecked Sendable {
             mode: mode,
             prompt: fullPrompt,
             externalSessionID: externalSessionID,
-            linkedRepoPaths: linkedRepoPaths
+            linkedRepoPaths: linkedRepoPaths,
+            model: model
         )
 
         let started = DispatchTime.now().uptimeNanoseconds

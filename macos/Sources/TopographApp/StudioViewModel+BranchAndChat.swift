@@ -375,6 +375,32 @@ extension StudioViewModel {
         }
     }
 
+    public var activeAgentModelOptions: [AgentModelOption] {
+        availableModelsByAgent[branchChatSelectedAgent] ?? BranchChatEngine.defaultModelOptions(for: branchChatSelectedAgent)
+    }
+
+    public var activeModelDisplayName: String {
+        if branchChatSelectedModel.isEmpty {
+            return "Default"
+        }
+        return activeAgentModelOptions.first(where: { $0.id == branchChatSelectedModel })?.displayName ?? branchChatSelectedModel
+    }
+
+    public func refreshAvailableChatModels(force: Bool = false) {
+        guard !isLoadingBranchChatModels else { return }
+        if !force && hasLoadedLiveAgyModels { return }
+        isLoadingBranchChatModels = true
+        Task { [weak self] in
+            let models = await Task.detached(priority: .utility) {
+                BranchChatEngine.fetchAvailableModels(for: .antigravity)
+            }.value
+            guard let self else { return }
+            self.availableModelsByAgent[.antigravity] = models
+            self.hasLoadedLiveAgyModels = true
+            self.isLoadingBranchChatModels = false
+        }
+    }
+
     public func loadBranchChatsForCurrentBranch(defaultAgent: AgentKind? = nil) {
         guard let repoRoot = gitSnapshot.repoRootURL ?? workspaceFolderURL else {
             branchChats = []
@@ -385,6 +411,7 @@ extension StudioViewModel {
         let branch = isGitRepository ? gitSnapshot.branchName : "workspace"
         let display = isGitRepository ? currentBranchDisplayTitle : repoRoot.lastPathComponent
         let preferredAgent = defaultAgent ?? branchChatSelectedAgent
+        let preferredModel = branchChatSelectedModel.isEmpty ? nil : branchChatSelectedModel
 
         let repoPath = repoRoot.path
         Task { [weak self] in
@@ -394,6 +421,7 @@ extension StudioViewModel {
                     repoPath: repoPath,
                     branchName: branch,
                     defaultAgent: preferredAgent,
+                    defaultModel: preferredModel,
                     title: display
                 )
                 let all = store.chats(repoPath: repoPath, branchName: branch)
@@ -404,15 +432,23 @@ extension StudioViewModel {
             self.branchChats = loaded.0
             self.activeBranchChat = loaded.1
             self.branchChatSelectedAgent = loaded.1.agent
+            self.branchChatSelectedModel = loaded.1.model ?? ""
             self.branchChatSelectedMode = loaded.1.mode
             self.branchChatMessages = loaded.2
+            if loaded.1.agent == .antigravity {
+                self.refreshAvailableChatModels(force: false)
+            }
         }
     }
 
     public func selectBranchChat(_ chat: BranchChatThread) {
         activeBranchChat = chat
         branchChatSelectedAgent = chat.agent
+        branchChatSelectedModel = chat.model ?? ""
         branchChatSelectedMode = chat.mode
+        if chat.agent == .antigravity {
+            refreshAvailableChatModels(force: false)
+        }
         let chatID = chat.chatID
         Task { [weak self] in
             let msgs = await Task.detached(priority: .userInitiated) {
@@ -428,10 +464,12 @@ extension StudioViewModel {
         let branch = isGitRepository ? gitSnapshot.branchName : "workspace"
         let count = branchChats.count + 1
         let agent = branchChatSelectedAgent
+        let model = branchChatSelectedModel.isEmpty ? nil : branchChatSelectedModel
         let chat = AgentTraceStore().createSecondaryChat(
             repoPath: repoRoot.path,
             branchName: branch,
             agent: agent,
+            model: model,
             title: "Chat #\(count)"
         )
         branchChats.append(chat)
@@ -440,13 +478,45 @@ extension StudioViewModel {
 
     public func updateActiveChatAgent(_ agent: AgentKind) {
         branchChatSelectedAgent = agent
+        let validOptions = availableModelsByAgent[agent] ?? BranchChatEngine.defaultModelOptions(for: agent)
+        let shouldResetModel = !branchChatSelectedModel.isEmpty && !validOptions.contains(where: { $0.id == branchChatSelectedModel })
+        if shouldResetModel {
+            branchChatSelectedModel = ""
+        }
+        if agent == .antigravity {
+            refreshAvailableChatModels(force: false)
+        }
         guard var chat = activeBranchChat else { return }
-        if chat.agent != agent {
+        if chat.agent != agent || shouldResetModel {
             chat.agent = agent
+            if shouldResetModel {
+                chat.model = nil
+            }
             chat.externalSessionID = nil
             activeBranchChat = chat
-            AgentTraceStore().updateChatMetadata(chatID: chat.chatID, agent: agent, mode: chat.mode, externalSessionID: "")
+            AgentTraceStore().updateChatMetadata(
+                chatID: chat.chatID,
+                agent: agent,
+                model: shouldResetModel ? "" : nil,
+                mode: chat.mode,
+                externalSessionID: ""
+            )
+            if let idx = branchChats.firstIndex(where: { $0.chatID == chat.chatID }) {
+                branchChats[idx] = chat
+            }
         }
+    }
+
+    public func updateActiveChatModel(_ modelID: String) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        branchChatSelectedModel = trimmed
+        guard var chat = activeBranchChat else { return }
+        chat.model = trimmed.isEmpty ? nil : trimmed
+        activeBranchChat = chat
+        if let idx = branchChats.firstIndex(where: { $0.chatID == chat.chatID }) {
+            branchChats[idx] = chat
+        }
+        AgentTraceStore().updateChatMetadata(chatID: chat.chatID, model: trimmed)
     }
 
     public func updateActiveChatMode(_ mode: BranchChatMode) {
@@ -559,6 +629,7 @@ extension StudioViewModel {
 
         let engine = branchChatEngine
         let agent = branchChatSelectedAgent
+        let model = branchChatSelectedModel.isEmpty ? nil : branchChatSelectedModel
         let mode = branchChatSelectedMode
         let extSession = (chat.externalSessionID?.isEmpty == false) ? chat.externalSessionID : nil
         let chatID = chat.chatID
@@ -578,6 +649,7 @@ extension StudioViewModel {
                 externalSessionID: extSession,
                 workspaceURL: wsURL,
                 linkedRepoPaths: linkedPaths,
+                model: model,
                 onEvent: onEvent
             )
         }
