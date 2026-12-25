@@ -28,6 +28,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     private let templatesSubmenu = NSMenu(title: "New From Template")
     private let recentWorkspacesSubmenu = NSMenu(title: "Open Recent Workspace")
     private var isSelfTest = false
+    private var agentEventObserver: NSObjectProtocol?
 
     private var activeSession: StudioWindowSession? {
         if let key = NSApp.keyWindow, let match = sessions.first(where: { $0.window === key }) {
@@ -76,6 +77,16 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         if !isSelfTest {
             Task.detached(priority: .utility) {
                 PlantUMLRenderService.reapOrphanedPicoWebProcesses()
+            }
+            agentEventObserver = DistributedNotificationCenter.default().addObserver(
+                forName: TopographAppBridge.notificationName,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let event = TopographAppBridge.decode(from: notification) else { return }
+                Task { @MainActor [weak self] in
+                    self?.handleAgentEventNotification(event)
+                }
             }
         }
 
@@ -136,6 +147,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         vm.onRequestOpenManual = { [weak self] chapterID in
             self?.openManualWindow(chapterID: chapterID)
         }
+        vm.startAgentFileWatcher()
 
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -183,6 +195,16 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     private func handleExternalOpenURL(_ url: URL) {
+        if let deepLink = TopographDeepLink.parse(url) {
+            if sessions.isEmpty {
+                let session = openNewWindow(initialFolderURL: nil, restoreLastWorkspace: false, useAutosaveFrame: false)
+                session.viewModel.handleDeepLink(deepLink)
+            } else {
+                activeSession?.viewModel.handleDeepLink(deepLink)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         let isDir = ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true) || url.hasDirectoryPath
         if isDir {
             if let active = activeSession,
@@ -202,6 +224,24 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
     }
 
+    private func handleAgentEventNotification(_ event: TopographAgentEvent) {
+        if let ws = event.workspacePath {
+            let wsCanon = WorkspaceScanner.canonicalPath(for: URL(fileURLWithPath: ws))
+            if let match = sessions.first(where: { session in
+                guard let sWS = session.viewModel.workspaceFolderURL else { return false }
+                return WorkspaceScanner.canonicalPath(for: sWS) == wsCanon
+            }) {
+                match.viewModel.handleAgentEvent(event)
+                if event.action == "open" || event.action == "session" {
+                    match.window.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                return
+            }
+        }
+        activeSession?.viewModel.handleAgentEvent(event)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             openNewWindow(initialFolderURL: nil, restoreLastWorkspace: true, useAutosaveFrame: true)
@@ -218,6 +258,10 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         for session in sessions {
             session.viewModel.shutdown(terminateRenderService: false)
+        }
+        if let agentEventObserver {
+            DistributedNotificationCenter.default().removeObserver(agentEventObserver)
+            self.agentEventObserver = nil
         }
         manualWindowController?.close()
         sharedRenderService.terminateSynchronously()
@@ -351,6 +395,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuOpenDocument(_ sender: Any?) { viewModel.openDocumentPanel() }
     @objc private func menuQuickOpen(_ sender: Any?) { viewModel.openQuickOpen() }
     @objc private func menuOpenFolder(_ sender: Any?) { viewModel.openFolderPanel() }
+    @objc private func menuNewGitProject(_ sender: Any?) { viewModel.openNewProjectSheet() }
     @objc private func menuNewFolder(_ sender: Any?) { viewModel.promptNewFolder() }
     @objc private func menuLocateActiveFile(_ sender: Any?) { viewModel.locateActiveFileInSidebar() }
     @objc private func menuNavigateBack(_ sender: Any?) { viewModel.navigateBack() }
@@ -621,6 +666,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         let manageTemplates = fileMenu.addItem(withTitle: "Manage Templates…", action: #selector(menuManageTemplates(_:)), keyEquivalent: "t")
         manageTemplates.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(.separator())
+        let newGitProject = fileMenu.addItem(withTitle: "New Git Project…", action: #selector(menuNewGitProject(_:)), keyEquivalent: "n")
+        newGitProject.keyEquivalentModifierMask = [.command, .control]
         fileMenu.addItem(withTitle: "Open File…", action: #selector(menuOpenDocument(_:)), keyEquivalent: "o")
         fileMenu.addItem(withTitle: "Quick Open…", action: #selector(menuQuickOpen(_:)), keyEquivalent: "p")
         let openFolder = fileMenu.addItem(withTitle: "Open Folder…", action: #selector(menuOpenFolder(_:)), keyEquivalent: "o")
@@ -2126,13 +2173,21 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
             try v3.write(to: serviceFile, atomically: true, encoding: .utf8)
 
             viewModel.openFolder(at: gitWorkspace, autoSelectFirstDiagramIfCleanUntitled: true)
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            for _ in 0..<50 {
+                if viewModel.isGitRepository
+                    && !viewModel.isLoadingGit
+                    && !viewModel.isLoadingActiveFileCommits
+                    && !viewModel.activeFileGitCommits.isEmpty {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
 
             guard viewModel.isGitRepository,
                   viewModel.gitSnapshot.recentCommits.count == 2,
                   viewModel.effectiveGitChanges.contains(where: { $0.fileName == "service.puml" && $0.effectiveStatus == .modified }),
                   !viewModel.activeFileGitCommits.isEmpty else {
-                await failSelfTest("Git inspection failed in self-test: isRepo=\(viewModel.isGitRepository) commits=\(viewModel.gitSnapshot.recentCommits.count) changes=\(viewModel.effectiveGitChanges.count) fileCommits=\(viewModel.activeFileGitCommits.count)")
+                await failSelfTest("Git inspection failed in self-test: isRepo=\(viewModel.isGitRepository) isLoadingGit=\(viewModel.isLoadingGit) commits=\(viewModel.gitSnapshot.recentCommits.count) changes=\(viewModel.effectiveGitChanges.count) fileCommits=\(viewModel.activeFileGitCommits.count)")
             }
 
             viewModel.showGitSidebarTab()

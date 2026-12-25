@@ -42,7 +42,9 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
     public var sandboxFolderName: String
     public var commonFolderName: String
     public var designCodePath: String?
+    public var defaultBaseBranch: String
     public var ignoredPaths: [String]
+    public var linkedRepos: [String: String]
 
     public init(
         enabled: Bool = true,
@@ -60,7 +62,9 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         sandboxFolderName: String = "sandbox",
         commonFolderName: String = "common",
         designCodePath: String? = nil,
-        ignoredPaths: [String] = [".git", "node_modules", ".build", "dist", "bin", "obj"]
+        defaultBaseBranch: String = "main",
+        ignoredPaths: [String] = [".git", "node_modules", ".build", "dist", "bin", "obj"],
+        linkedRepos: [String: String] = [:]
     ) {
         self.enabled = enabled
         self.checkPlantUMLIncludes = checkPlantUMLIncludes
@@ -77,7 +81,9 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.sandboxFolderName = sandboxFolderName
         self.commonFolderName = commonFolderName
         self.designCodePath = designCodePath
+        self.defaultBaseBranch = defaultBaseBranch
         self.ignoredPaths = ignoredPaths
+        self.linkedRepos = linkedRepos
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -96,7 +102,9 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         case sandboxFolderName
         case commonFolderName
         case designCodePath
+        case defaultBaseBranch
         case ignoredPaths
+        case linkedRepos
     }
 
     public init(from decoder: Decoder) throws {
@@ -119,8 +127,11 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.commonFolderName = rawCommon.isEmpty ? "common" : rawCommon
         let rawDC = try c.decodeIfPresent(String.self, forKey: .designCodePath)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.designCodePath = (rawDC?.isEmpty == false) ? rawDC : nil
+        let rawBase = try c.decodeIfPresent(String.self, forKey: .defaultBaseBranch)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.defaultBaseBranch = rawBase.isEmpty ? "main" : rawBase
         self.ignoredPaths = try c.decodeIfPresent([String].self, forKey: .ignoredPaths)
             ?? [".git", "node_modules", ".build", "dist", "bin", "obj"]
+        self.linkedRepos = try c.decodeIfPresent([String: String].self, forKey: .linkedRepos) ?? [:]
     }
 
     public static let configFilename = ".topograph.json"
@@ -144,6 +155,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
       "sandboxFolderName": "sandbox",
       "commonFolderName": "common",
       "designCodePath": "common/design-code",
+      "defaultBaseBranch": "main",
       "checkPlantUMLIncludes": true,
       "checkBPMNCallActivities": true,
       "checkSQLPrimaryKeys": true,
@@ -155,7 +167,8 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
       "plantUMLDisallowHandwritten": false,
       "plantUMLRequireStandalone": false,
       "plantUMLRequireSmetanaForGraphvizDiagrams": false,
-      "ignoredPaths": [".git", "node_modules", ".build", "dist", "bin", "obj"]
+      "ignoredPaths": [".git", "node_modules", ".build", "dist", "bin", "obj"],
+      "linkedRepos": {}
     }
     """
 }
@@ -423,21 +436,121 @@ public enum WorkspaceLintEngine {
         switch mode {
         case .plantUML:
             return lintPlantUML(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot, config: config)
+                + lintLensSidecar(for: standardized, rel: rel, workspaceRoot: workspaceRoot, config: config)
         case .bpmn:
-            guard config.checkBPMNCallActivities else { return [] }
-            let localIDs = knownBPMNProcessIDs.union(extractBPMNProcessIDs(from: content))
-            return lintBPMN(url: standardized, rel: rel, content: content, knownProcessIDs: localIDs)
+            let base = config.checkBPMNCallActivities
+                ? lintBPMN(url: standardized, rel: rel, content: content, knownProcessIDs: knownBPMNProcessIDs.union(extractBPMNProcessIDs(from: content)))
+                : []
+            return base + lintLensSidecar(for: standardized, rel: rel, workspaceRoot: workspaceRoot, config: config)
         case .sqlDDL:
             return lintSQL(url: standardized, rel: rel, content: content, config: config)
         case .swagger:
             guard config.checkOpenAPIRefs else { return [] }
             return lintOpenAPI(url: standardized, rel: rel, content: content)
         case .markdown:
-            guard config.checkMarkdownLinks else { return [] }
-            return lintMarkdownLinks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot)
+            let linkIssues = config.checkMarkdownLinks ? lintMarkdownLinks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot) : []
+            return linkIssues + lintWalkthroughBlocks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot, config: config)
         default:
             return []
         }
+    }
+
+    private static func lintWalkthroughBlocks(
+        url: URL,
+        rel: String,
+        content: String,
+        workspaceRoot: URL?,
+        config: TopographLintConfig
+    ) -> [WorkspaceLintIssue] {
+        guard WalkthroughBoardSupport.isWalkthroughBoard(source: content, fileURL: url) else { return [] }
+        var issues: [WorkspaceLintIssue] = []
+        let resolved = WalkthroughBoardSupport.parseAndResolve(source: content, documentURL: url, workspaceURL: workspaceRoot)
+
+        for peek in resolved.codePeeks {
+            switch peek.freshness {
+            case .fresh:
+                break
+            case .shifted, .stale:
+                issues.append(WorkspaceLintIssue(
+                    id: "walkthrough-stale-code-peek:\(rel):\(peek.blockIndex)",
+                    ruleID: "walkthrough-stale-code-peek",
+                    severity: .warning,
+                    filePath: url.path,
+                    relativePath: rel,
+                    line: 1,
+                    message: "code_peek '\(peek.relativePath)' is \(peek.freshness.rawValue): \(peek.freshnessMessage)",
+                    suggestion: "Update the line range, symbol, or commit anchor in this Walkthrough Board."
+                ))
+            case .missing:
+                issues.append(WorkspaceLintIssue(
+                    id: "walkthrough-stale-code-peek:\(rel):\(peek.blockIndex)",
+                    ruleID: "walkthrough-stale-code-peek",
+                    severity: .error,
+                    filePath: url.path,
+                    relativePath: rel,
+                    line: 1,
+                    message: "code_peek target '\(peek.relativePath)' does not exist.",
+                    suggestion: "Verify the path or configure 'linkedRepos' in .topograph.json."
+                ))
+            }
+        }
+
+        let docDir = url.deletingLastPathComponent()
+        for ev in resolved.evidence {
+            if let path = ev.path, !path.isEmpty {
+                let candidate = docDir.appendingPathComponent(path).standardizedFileURL
+                if !FileManager.default.fileExists(atPath: candidate.path) {
+                    issues.append(WorkspaceLintIssue(
+                        id: "walkthrough-missing-evidence:\(rel):\(ev.blockIndex)",
+                        ruleID: "walkthrough-missing-evidence",
+                        severity: .error,
+                        filePath: url.path,
+                        relativePath: rel,
+                        line: 1,
+                        message: "Evidence file '\(path)' is missing.",
+                        suggestion: "Re-attach using `topograph attach` or remove the broken evidence block."
+                    ))
+                }
+            }
+        }
+        return issues
+    }
+
+    private static func lintLensSidecar(
+        for diagramURL: URL,
+        rel: String,
+        workspaceRoot: URL?,
+        config: TopographLintConfig
+    ) -> [WorkspaceLintIssue] {
+        guard let wsRoot = workspaceRoot,
+              let manifest = DiagramLensStore.load(for: diagramURL) else { return [] }
+        var issues: [WorkspaceLintIssue] = []
+        for lens in manifest.lenses {
+            for step in lens.steps {
+                for target in step.codeTargets {
+                    let resolved = LinkedRepoResolver.resolveFile(
+                        spec: target.filePath,
+                        explicitRepoAlias: target.repoAlias,
+                        workspaceURL: wsRoot,
+                        config: config
+                    )
+                    if resolved?.exists != true {
+                        let label = target.repoAlias.map { "\($0):\(target.filePath)" } ?? target.filePath
+                        issues.append(WorkspaceLintIssue(
+                            id: "lens-broken-target:\(rel):\(lens.id):\(step.stepIndex):\(label)",
+                            ruleID: "lens-broken-target",
+                            severity: .warning,
+                            filePath: DiagramLensStore.sidecarURL(for: diagramURL).path,
+                            relativePath: rel + DiagramLensStore.sidecarSuffix,
+                            line: 1,
+                            message: "Lens '\(lens.title)' step \(step.stepIndex + 1) points to missing file '\(label)'.",
+                            suggestion: "Update the code target via `topograph_lens_upsert` or check `linkedRepos`."
+                        ))
+                    }
+                }
+            }
+        }
+        return issues
     }
 
     // MARK: - PlantUML Rules

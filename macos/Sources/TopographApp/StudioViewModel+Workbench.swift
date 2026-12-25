@@ -2,24 +2,6 @@ import AppKit
 import Foundation
 import TopographCore
 
-public enum WorkspaceScopeFilter: String, CaseIterable, Identifiable, Sendable {
-    case all = "All"
-    case canonical = "Main"
-    case sandbox = "Sandbox"
-
-    public var id: String { rawValue }
-}
-
-public struct PendingPromotionItem: Identifiable, Sendable, Equatable {
-    public var id: String { sourceCanonical }
-    public let sourceURL: URL
-    public let sourceCanonical: String
-    public let sourceRelative: String
-    public let destinationRelative: String
-    public let moduleName: String
-    public let replacesExisting: Bool
-}
-
 extension StudioViewModel {
     // MARK: - Workspace Config & Pinned Files
 
@@ -50,157 +32,15 @@ extension StudioViewModel {
         }
     }
 
-    // MARK: - Workspace Topology Roles & Sandbox Scope
+    // MARK: - Workspace Topology Roles (Single Root Common Sandbox Only)
 
     public func workspaceRole(for url: URL) -> WorkspaceRole {
         guard let wsURL = workspaceFolderURL else { return .root }
         return WorkspaceTopology.role(for: url, workspaceURL: wsURL, config: workspaceLintConfig)
     }
 
-    public func isSandboxFile(_ url: URL) -> Bool {
-        workspaceRole(for: url).isSandbox
-    }
-
-    public func sandboxCounterpart(for url: URL) -> WorkspaceCounterpart? {
-        guard let wsURL = workspaceFolderURL else { return nil }
-        return WorkspaceTopology.counterpartURL(for: url, workspaceURL: wsURL, config: workspaceLintConfig)
-    }
-
-    public func containsMatchingScopeDescendant(_ node: FileTreeNode, wsURL: URL, scope: WorkspaceScopeFilter) -> Bool {
-        for child in node.children {
-            if child.isDirectory {
-                if containsMatchingScopeDescendant(child, wsURL: wsURL, scope: scope) {
-                    return true
-                }
-            } else {
-                let role = WorkspaceTopology.role(for: child.url, workspaceURL: wsURL, config: workspaceLintConfig)
-                if scope == .sandbox && role.isSandbox { return true }
-                if scope == .canonical && !role.isSandbox { return true }
-            }
-        }
-        return false
-    }
-
-    public var canCompareActiveWithModuleBaseline: Bool {
-        guard let fileURL = currentFileURL,
-              documentMode.supportsCompareMode,
-              let cp = sandboxCounterpart(for: fileURL),
-              cp.isSandboxToCanonical,
-              cp.exists else { return false }
-        return true
-    }
-
-    public func compareWithModuleBaseline(sandboxURL: URL? = nil) {
-        guard let targetURL = sandboxURL ?? currentFileURL,
-              let cp = sandboxCounterpart(for: targetURL),
-              cp.isSandboxToCanonical,
-              cp.exists else {
-            showTransientStatus("No parent module baseline found for this sandbox file", isWarning: true)
-            return
-        }
-
-        let targetContent: String
-        if WorkspaceScanner.canonicalPath(for: targetURL) == activeCanonicalFilePath {
-            targetContent = sourceCode
-        } else if let text = try? String(contentsOf: targetURL, encoding: .utf8) {
-            targetContent = text
-        } else {
-            showTransientStatus("Could not read sandbox file", isWarning: true)
-            return
-        }
-
-        guard let baseContent = try? String(contentsOf: cp.url, encoding: .utf8) else {
-            showTransientStatus("Could not read module baseline \(cp.relativePath)", isWarning: true)
-            return
-        }
-
-        let mode = BPMNSupport.detectMode(for: targetURL, content: targetContent)
-        enterCompareMode(
-            baseDescriptor: CompareSideDescriptor(kind: .file, label: "\(cp.relativePath) (Main)", fileURL: cp.url, canonicalPath: WorkspaceScanner.canonicalPath(for: cp.url)),
-            targetDescriptor: CompareSideDescriptor(kind: .file, label: "\(targetURL.lastPathComponent) (Sandbox)", fileURL: targetURL, canonicalPath: WorkspaceScanner.canonicalPath(for: targetURL)),
-            baseSource: baseContent,
-            targetSource: targetContent,
-            baseFileURL: cp.url,
-            targetFileURL: targetURL,
-            documentMode: mode
-        )
-    }
-
-    public func canPromoteToModule(_ url: URL) -> Bool {
-        guard workspaceFolderURL != nil else { return false }
-        if case .moduleSandbox = workspaceRole(for: url) {
-            return true
-        }
-        return false
-    }
-
-    public func openPromoteSheet(for url: URL) {
-        guard let wsURL = workspaceFolderURL,
-              case .moduleSandbox(let moduleName) = workspaceRole(for: url),
-              let cp = sandboxCounterpart(for: url),
-              cp.isSandboxToCanonical else {
-            showTransientStatus("Only files inside <module>/\(workspaceLintConfig.sandboxFolderName)/ can be promoted", isWarning: true)
-            return
-        }
-        let wsPrefix = wsURL.standardizedFileURL.path.hasSuffix("/") ? wsURL.standardizedFileURL.path : wsURL.standardizedFileURL.path + "/"
-        let srcPath = url.standardizedFileURL.path
-        let srcRel = srcPath.hasPrefix(wsPrefix) ? String(srcPath.dropFirst(wsPrefix.count)) : url.lastPathComponent
-        let item = PendingPromotionItem(
-            sourceURL: url.standardizedFileURL,
-            sourceCanonical: WorkspaceScanner.canonicalPath(for: url),
-            sourceRelative: srcRel,
-            destinationRelative: cp.relativePath,
-            moduleName: moduleName,
-            replacesExisting: cp.exists
-        )
-        pendingPromotionItems = [item]
-        let action = cp.exists ? "update" : "add"
-        promoteCommitSummary = "\(action) \(url.lastPathComponent)"
-        promoteCreateGitCommit = isGitRepository
-        promoteErrorMessage = nil
-        isPromoteSheetPresented = true
-    }
-
-    public func executePendingPromotion() {
-        guard let wsURL = workspaceFolderURL, !pendingPromotionItems.isEmpty else { return }
-        if hasAnyUnsavedChanges {
-            let pendingCanon = Set(pendingPromotionItems.map(\.sourceCanonical))
-            if let active = activeCanonicalFilePath, pendingCanon.contains(active), isDirty {
-                guard saveDocument() else { return }
-            }
-            for canon in pendingCanon where unsavedBuffers[canon] != nil {
-                guard saveBuffer(forCanonicalPath: canon) else { return }
-            }
-        }
-
-        let urls = pendingPromotionItems.map(\.sourceURL)
-        let summary = promoteCommitSummary
-        let doCommit = promoteCreateGitCommit && isGitRepository
-        let sandboxName = workspaceLintConfig.sandboxFolderName
-
-        do {
-            let result = try GitService.promoteSandboxFiles(
-                sandboxFileURLs: urls,
-                workspaceRoot: wsURL,
-                sandboxFolderName: sandboxName,
-                summary: summary,
-                createCommit: doCommit
-            )
-            isPromoteSheetPresented = false
-            pendingPromotionItems = []
-            refreshWorkspaceTree(silent: true)
-            refreshGitStatus()
-            if let first = result.promotedFiles.first {
-                openFile(at: first.destinationURL, historyBehavior: .preserve, asPreview: false)
-            }
-            if let shortSHA = result.commitShortHash {
-                showTransientStatus("Promoted & committed (\(shortSHA))")
-            } else {
-                showTransientStatus("Promoted \(result.promotedFiles.count) file(s) to module")
-            }
-        } catch {
-            promoteErrorMessage = error.localizedDescription
-        }
+    public func isCommonSandboxFile(_ url: URL) -> Bool {
+        workspaceRole(for: url).isCommonSandbox
     }
 
     // MARK: - File Git Provenance
@@ -223,6 +63,7 @@ extension StudioViewModel {
             guard let self else { return }
             self.activeFileProvenance = prov
             self.isLoadingFileProvenance = false
+            self.refreshActiveFileLinkedSessions()
         }
     }
 

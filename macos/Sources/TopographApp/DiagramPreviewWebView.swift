@@ -49,8 +49,11 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     var backdrop: CanvasBackdrop
     var zoomFitNonce: UUID
     var reloadNonce: UUID
+    var highlightedSourceLine: Int? = nil
     var resolveHit: (DiagramHitContext) -> DiagramSourceLocation?
     var onNavigateToLocation: (DiagramSourceLocation) -> Void
+    var onAddReviewComment: ((String) -> Void)? = nil
+    var onAskBranchChat: ((String) -> Void)? = nil
     var onReloadRequested: () -> Void
     var onZoomToFitRequested: () -> Void
     var onResetZoomRequested: () -> Void
@@ -108,6 +111,10 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             context.coordinator.lastReloadNonce = reloadNonce
             context.coordinator.reloadViewportHTML()
         }
+        if context.coordinator.lastHighlightedLine != highlightedSourceLine {
+            context.coordinator.lastHighlightedLine = highlightedSourceLine
+            context.coordinator.applyHighlightedSourceLine(highlightedSourceLine)
+        }
     }
 
     static func dismantleNSView(_ nsView: DiagramCanvasWebView, coordinator: Coordinator) {
@@ -128,6 +135,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
         var lastBackdrop: CanvasBackdrop = .grid
         var lastZoomFitNonce: UUID?
         var lastReloadNonce: UUID?
+        var lastHighlightedLine: Int? = nil
 
         var pendingSVG: String = ""
         var pendingZoom: Int = 100
@@ -268,6 +276,28 @@ struct DiagramPreviewWebView: NSViewRepresentable {
                 goToItem.target = self
                 goToItem.isEnabled = true
                 menu.addItem(goToItem)
+
+                if parent.onAddReviewComment != nil {
+                    let commentItem = NSMenuItem(
+                        title: "Add Review Comment on “\(location.displayLabel)”…",
+                        action: #selector(handleAddReviewCommentAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    commentItem.target = self
+                    commentItem.isEnabled = true
+                    menu.addItem(commentItem)
+                }
+
+                if parent.onAskBranchChat != nil {
+                    let chatItem = NSMenuItem(
+                        title: "Ask Branch Chat about “\(location.displayLabel)”",
+                        action: #selector(handleAskBranchChatAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    chatItem.target = self
+                    chatItem.isEnabled = true
+                    menu.addItem(chatItem)
+                }
             } else {
                 let disabledItem = NSMenuItem(
                     title: "Go to Code (Right-click an item)",
@@ -331,6 +361,27 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             guard let location = pendingMenuLocation else { return }
             pendingMenuLocation = nil
             parent.onNavigateToLocation(location)
+        }
+
+        @objc private func handleAddReviewCommentAction(_ sender: NSMenuItem) {
+            guard let location = pendingMenuLocation else { return }
+            pendingMenuLocation = nil
+            parent.onAddReviewComment?("\(location.displayLabel) (Line \(location.line))")
+        }
+
+        @objc private func handleAskBranchChatAction(_ sender: NSMenuItem) {
+            guard let location = pendingMenuLocation else { return }
+            pendingMenuLocation = nil
+            parent.onAskBranchChat?("\(location.displayLabel) (Line \(location.line))")
+        }
+
+        func applyHighlightedSourceLine(_ line: Int?) {
+            guard let webView else { return }
+            if let line, line > 0 {
+                webView.evaluateJavaScript("window.highlightSourceLine && window.highlightSourceLine(\(line));", completionHandler: nil)
+            } else {
+                webView.evaluateJavaScript("window.highlightSourceLine && window.highlightSourceLine(null);", completionHandler: nil)
+            }
         }
 
         @objc private func handleReloadAction(_ sender: Any?) {
@@ -834,6 +885,26 @@ struct DiagramPreviewWebView: NSViewRepresentable {
       applyTransform();
     }
   }, { passive: false });
+
+  // Step scrubbing source-line highlight
+  window.highlightSourceLine = function (oneBasedLine) {
+    const prev = canvas.querySelectorAll('.topo-step-highlight');
+    prev.forEach((el) => el.classList.remove('topo-step-highlight'));
+    if (!oneBasedLine || oneBasedLine < 1) return;
+    const zeroBased = String(oneBasedLine - 1);
+    const candidates = canvas.querySelectorAll('[data-source-line="' + zeroBased + '"], [data-source-line="' + oneBasedLine + '"], [codeLine="' + zeroBased + '"], [codeLine="' + oneBasedLine + '"]');
+    if (!candidates.length) return;
+    candidates.forEach((el) => {
+      el.classList.add('topo-step-highlight');
+      el.style.outline = '2px solid #2563eb';
+      el.style.outlineOffset = '3px';
+      el.style.borderRadius = '4px';
+    });
+    const first = candidates[0];
+    if (first && typeof first.scrollIntoView === 'function') {
+      try { first.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (_) {}
+    }
+  };
 
   // Re-center / initial fit when pane toggles or window resizes
   if (typeof ResizeObserver !== 'undefined') {

@@ -180,6 +180,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
     var resolveCalledProcessLabel: (String) -> String?
     var onOpenCalledProcess: (String, String?, String?) -> Void
     var onNavigateToLine: (Int, String) -> Void
+    var highlightedElementID: String? = nil
     var onReloadRequested: () -> Void
     var onZoomToFitRequested: () -> Void
     var onResetZoomRequested: () -> Void
@@ -285,6 +286,11 @@ struct BPMNPreviewWebView: NSViewRepresentable {
             context.coordinator.lastSimulationResetNonce = simulationResetNonce
             context.coordinator.triggerSimulationReset()
         }
+
+        if context.coordinator.lastHighlightedElementID != highlightedElementID {
+            context.coordinator.lastHighlightedElementID = highlightedElementID
+            context.coordinator.applyHighlightedElementID(highlightedElementID)
+        }
     }
 
     static func dismantleNSView(_ nsView: DiagramCanvasWebView, coordinator: Coordinator) {
@@ -308,6 +314,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         var lastBackdrop: CanvasBackdrop = .grid
         var lastZoomFitNonce: UUID?
         var lastReloadNonce: UUID?
+        var lastHighlightedElementID: String? = nil
         var lastSimulationToggleNonce: UUID?
         var lastSimulationResetNonce: UUID?
 
@@ -391,6 +398,17 @@ struct BPMNPreviewWebView: NSViewRepresentable {
         func triggerSimulationReset() {
             guard isLoaded, let webView else { return }
             webView.evaluateJavaScript("window.resetSimulation();", completionHandler: nil)
+        }
+
+        func applyHighlightedElementID(_ elementID: String?) {
+            guard isLoaded, let webView else { return }
+            if let id = elementID, !id.isEmpty,
+               let data = try? JSONSerialization.data(withJSONObject: [id]),
+               let json = String(data: data, encoding: .utf8) {
+                webView.evaluateJavaScript("window.highlightStepElement && window.highlightStepElement((\(json))[0]);", completionHandler: nil)
+            } else {
+                webView.evaluateJavaScript("window.highlightStepElement && window.highlightStepElement(null);", completionHandler: nil)
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

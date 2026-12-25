@@ -41,6 +41,7 @@ final class MarkdownContentStore: @unchecked Sendable {
     private let lock = NSLock()
     private var markdownData = Data()
     private var embeddedDiagramsData = Data("[]".utf8)
+    private var walkthroughData = Data("{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}".utf8)
     private var documentDirectoryURL: URL?
     private var workspaceRootURL: URL?
 
@@ -62,9 +63,16 @@ final class MarkdownContentStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    func snapshot() -> (data: Data, embeddedData: Data, docDir: URL?, wsRoot: URL?) {
+    func updateWalkthrough(_ json: String) {
+        let data = json.data(using: .utf8) ?? Data("{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}".utf8)
         lock.lock()
-        let res = (markdownData, embeddedDiagramsData, documentDirectoryURL, workspaceRootURL)
+        walkthroughData = data
+        lock.unlock()
+    }
+
+    func snapshot() -> (data: Data, embeddedData: Data, walkthroughData: Data, docDir: URL?, wsRoot: URL?) {
+        lock.lock()
+        let res = (markdownData, embeddedDiagramsData, walkthroughData, documentDirectoryURL, workspaceRootURL)
         lock.unlock()
         return res
     }
@@ -152,6 +160,28 @@ final class MarkdownAssetSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
             )
             urlSchemeTask.didReceive(response)
             urlSchemeTask.didReceive(snap.embeddedData)
+            urlSchemeTask.didFinish()
+            return
+        }
+
+        if relPath == "walkthrough-blocks.json" {
+            let snap = contentStore.snapshot()
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store"
+                ]
+            ) ?? URLResponse(
+                url: url,
+                mimeType: "application/json",
+                expectedContentLength: snap.walkthroughData.count,
+                textEncodingName: "utf-8"
+            )
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(snap.walkthroughData)
             urlSchemeTask.didFinish()
             return
         }
@@ -307,6 +337,8 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var contentRevision: UInt64
     var embeddedDiagramsJSON: String = "[]"
     var embeddedDiagramsRevision: UInt64 = 0
+    var walkthroughJSON: String = "{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}"
+    var walkthroughRevision: UInt64 = 0
     var documentIdentity: String
     var documentURL: URL?
     var workspaceRootURL: URL?
@@ -315,13 +347,16 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var reloadNonce: UUID
     var onRendered: (_ durationMs: Int, _ wordCount: Int) -> Void
     var onOpenLinkedFile: (URL) -> Void
+    var onOpenCodePeek: ((String?, String, Int?) -> Void)? = nil
+    var onOpenLens: ((String) -> Void)? = nil
+    var onCommentAnchor: ((ReviewTargetKind, String) -> Void)? = nil
     var onZoomChangedFromViewport: (Int) -> Void
     var onReloadRequested: () -> Void
     var onResetZoomRequested: () -> Void
     var onCopyText: ((String, String) -> Void)? = nil
     var onAttachExportBridge: ((MarkdownExportBridge?) -> Void)? = nil
 
-    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText"]
+    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText", "openCodePeek", "openLens", "openRelativeFile", "commentAnchor"]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -331,6 +366,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         let store = MarkdownContentStore()
         store.update(source: markdownSource, documentURL: documentURL, workspaceRootURL: workspaceRootURL)
         store.updateEmbeddedDiagrams(embeddedDiagramsJSON)
+        store.updateWalkthrough(walkthroughJSON)
         context.coordinator.contentStore = store
 
         let config = WKWebViewConfiguration()
@@ -393,11 +429,14 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         let docChanged = context.coordinator.lastDocIdentity != documentIdentity
         let revChanged = context.coordinator.lastRevision != contentRevision
         let embedChanged = context.coordinator.lastEmbedRevision != embeddedDiagramsRevision
+        let walkthroughChanged = context.coordinator.lastWalkthroughRevision != walkthroughRevision
         if docChanged || revChanged {
             context.coordinator.pendingEmbedJSON = embeddedDiagramsJSON
             context.coordinator.pendingEmbedRevision = embeddedDiagramsRevision
             context.coordinator.lastEmbedRevision = embeddedDiagramsRevision
             context.coordinator.contentStore?.updateEmbeddedDiagrams(embeddedDiagramsJSON)
+            context.coordinator.contentStore?.updateWalkthrough(walkthroughJSON)
+            context.coordinator.lastWalkthroughRevision = walkthroughRevision
             context.coordinator.loadMarkdown(
                 markdownSource,
                 documentIdentity: documentIdentity,
@@ -406,6 +445,9 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             )
         } else if embedChanged {
             context.coordinator.loadEmbeddedDiagramsOnly(embeddedDiagramsJSON, revision: embeddedDiagramsRevision)
+        }
+        if walkthroughChanged && !(docChanged || revChanged) {
+            context.coordinator.loadWalkthroughOnly(walkthroughJSON, revision: walkthroughRevision)
         }
 
         if context.coordinator.lastZoom != zoomPercent {
@@ -431,6 +473,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
 
         var lastRevision: UInt64 = 0
         var lastEmbedRevision: UInt64 = 0
+        var lastWalkthroughRevision: UInt64 = 0
         var lastDocIdentity: String = ""
         var lastZoom: Int = 100
         var lastBackdrop: CanvasBackdrop = .grid
@@ -544,6 +587,14 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             webView.evaluateJavaScript("window.loadEmbeddedPlantUMLFromURL && window.loadEmbeddedPlantUMLFromURL('\(embedURL)');", completionHandler: nil)
         }
 
+        func loadWalkthroughOnly(_ json: String, revision: UInt64) {
+            lastWalkthroughRevision = revision
+            contentStore?.updateWalkthrough(json)
+            guard isLoaded, let webView else { return }
+            let wtURL = "topograph-markdown://app/walkthrough-blocks.json?rev=\(revision)"
+            webView.evaluateJavaScript("window.loadWalkthroughBlocksFromURL && window.loadWalkthroughBlocksFromURL('\(wtURL)');", completionHandler: nil)
+        }
+
         func applyZoom(_ zoom: Int) {
             lastZoom = zoom
             pendingZoom = zoom
@@ -579,6 +630,43 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             if message.name == "copyText", let body = message.body as? [String: Any], let text = body["text"] as? String {
                 let label = body["label"] as? String ?? "SVG"
                 parent.onCopyText?(text, label)
+                return
+            }
+
+            if message.name == "openCodePeek", let body = message.body as? [String: Any], let path = body["path"] as? String {
+                let repo = body["repoAlias"] as? String
+                let line = (body["line"] as? NSNumber)?.intValue
+                parent.onOpenCodePeek?(repo, path, line)
+                return
+            }
+
+            if message.name == "openLens", let body = message.body as? [String: Any], let lensID = body["lensId"] as? String {
+                parent.onOpenLens?(lensID)
+                return
+            }
+
+            if message.name == "openRelativeFile", let body = message.body as? [String: Any], let rel = body["path"] as? String {
+                if let docDir = parent.documentURL?.deletingLastPathComponent() {
+                    let candidate = docDir.appendingPathComponent(rel).standardizedFileURL
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        parent.onOpenLinkedFile(candidate)
+                        return
+                    }
+                }
+                if let ws = parent.workspaceRootURL {
+                    let candidate = ws.appendingPathComponent(rel).standardizedFileURL
+                    if FileManager.default.fileExists(atPath: candidate.path) {
+                        parent.onOpenLinkedFile(candidate)
+                    }
+                }
+                return
+            }
+
+            if message.name == "commentAnchor", let body = message.body as? [String: Any],
+               let kindStr = body["kind"] as? String,
+               let anchor = body["anchor"] as? String {
+                let kind = ReviewTargetKind(rawValue: kindStr) ?? .markdownSection
+                parent.onCommentAnchor?(kind, anchor)
             }
         }
     }

@@ -59,21 +59,43 @@ struct InspectorPanelView: View {
             if viewModel.isCompareModeActive {
                 CompareDiffInspectorView(viewModel: viewModel)
             } else {
-                switch viewModel.documentMode {
-                case .bpmn:
-                    bpmnInspectorView
-                case .whiteboard:
-                    whiteboardInspectorView
-                case .sqlDDL:
-                    SQLDDLInspectorView(viewModel: viewModel)
-                case .jsonData:
-                    jsonDataInspectorView
-                case .plantUML:
-                    plantUMLInspectorView
-                case .markdown:
-                    MarkdownOutlineInspectorView(viewModel: viewModel)
-                case .swagger, .mermaid:
-                    documentSummaryInspectorView
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Picker("Inspector Tab", selection: $viewModel.inspectorPanelTab) {
+                            Text("Inspector").tag(InspectorPanelTab.inspector)
+                            let cnt = viewModel.openReviewCountForActiveFile
+                            Text(cnt > 0 ? "Reviews (\(cnt))" : "Reviews").tag(InspectorPanelTab.reviews)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(theme.toolbarBackground)
+
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+
+                    if viewModel.inspectorPanelTab == .reviews {
+                        ReviewAnnotationsPanelView(viewModel: viewModel)
+                    } else {
+                        switch viewModel.documentMode {
+                        case .bpmn:
+                            bpmnInspectorView
+                        case .whiteboard:
+                            whiteboardInspectorView
+                        case .sqlDDL:
+                            SQLDDLInspectorView(viewModel: viewModel)
+                        case .jsonData:
+                            jsonDataInspectorView
+                        case .plantUML:
+                            plantUMLInspectorView
+                        case .markdown:
+                            MarkdownOutlineInspectorView(viewModel: viewModel)
+                        case .swagger, .mermaid:
+                            documentSummaryInspectorView
+                        }
+                    }
                 }
             }
         }

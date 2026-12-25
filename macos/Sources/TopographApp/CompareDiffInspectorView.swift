@@ -49,7 +49,13 @@ struct CompareDiffInspectorView: View {
                                         },
                                         onJumpToCode: (item.targetLine ?? item.baseLine) != nil ? {
                                             viewModel.jumpToDiffItemCode(item)
-                                        } : nil
+                                        } : nil,
+                                        onComment: {
+                                            viewModel.startReviewComment(kind: .diffLine, anchor: item.label)
+                                        },
+                                        onAskChat: {
+                                            viewModel.askBranchChatAboutElement(anchor: "\(item.kind.rawValue): \(item.label)")
+                                        }
                                     )
                                 }
                             }
@@ -311,6 +317,8 @@ private struct DiffItemCard: View {
     let isSelected: Bool
     let onSelect: () -> Void
     let onJumpToCode: (() -> Void)?
+    var onComment: (() -> Void)? = nil
+    var onAskChat: (() -> Void)? = nil
 
     private var badgeColor: Color {
         switch item.kind {
@@ -358,6 +366,30 @@ private struct DiffItemCard: View {
                     }
                     .buttonStyle(.plain)
                     .help("Jump to source line")
+                }
+
+                if let onComment {
+                    Button {
+                        onComment()
+                    } label: {
+                        Image(systemName: "plus.bubble")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add review comment on this diff item")
+                }
+
+                if let onAskChat {
+                    Button {
+                        onAskChat()
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Ask Branch Chat about this diff item")
                 }
             }
 

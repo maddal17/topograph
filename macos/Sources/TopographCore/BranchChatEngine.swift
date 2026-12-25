@@ -1,0 +1,514 @@
+import Foundation
+
+public enum BranchChatMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case edit
+    case plan
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .edit: return "Edit"
+        case .plan: return "Plan"
+        }
+    }
+}
+
+public struct BranchChatToolEvent: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(stepIndex):\(toolName):\(summary.prefix(24))" }
+    public let stepIndex: Int
+    public let toolName: String
+    public let summary: String
+    public let isError: Bool
+
+    public init(stepIndex: Int, toolName: String, summary: String, isError: Bool = false) {
+        self.stepIndex = stepIndex
+        self.toolName = toolName
+        self.summary = summary
+        self.isError = isError
+    }
+}
+
+public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { chatID }
+    public let chatID: String
+    public let repoPath: String
+    public let branchName: String
+    public var title: String
+    public var agent: AgentKind
+    public var externalSessionID: String?
+    public let isPrimary: Bool
+    public var mode: BranchChatMode
+    public let createdAt: Double
+    public var updatedAt: Double
+
+    public init(
+        chatID: String = UUID().uuidString,
+        repoPath: String,
+        branchName: String,
+        title: String,
+        agent: AgentKind = .antigravity,
+        externalSessionID: String? = nil,
+        isPrimary: Bool = true,
+        mode: BranchChatMode = .edit,
+        createdAt: Double = Date().timeIntervalSince1970,
+        updatedAt: Double = Date().timeIntervalSince1970
+    ) {
+        self.chatID = chatID
+        self.repoPath = repoPath
+        self.branchName = branchName
+        self.title = title
+        self.agent = agent
+        self.externalSessionID = externalSessionID
+        self.isPrimary = isPrimary
+        self.mode = mode
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct BranchChatMessage: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { messageID }
+    public let messageID: String
+    public let chatID: String
+    public let role: String
+    public var text: String
+    public var toolEvents: [BranchChatToolEvent]
+    public var attachedContext: String?
+    public var status: String
+    public var durationMs: Int?
+    public let createdAt: Double
+
+    public init(
+        messageID: String = UUID().uuidString,
+        chatID: String,
+        role: String,
+        text: String,
+        toolEvents: [BranchChatToolEvent] = [],
+        attachedContext: String? = nil,
+        status: String = "done",
+        durationMs: Int? = nil,
+        createdAt: Double = Date().timeIntervalSince1970
+    ) {
+        self.messageID = messageID
+        self.chatID = chatID
+        self.role = role
+        self.text = text
+        self.toolEvents = toolEvents
+        self.attachedContext = attachedContext
+        self.status = status
+        self.durationMs = durationMs
+        self.createdAt = createdAt
+    }
+}
+
+public enum BranchChatStreamEvent: Sendable, Equatable {
+    case sessionIdentified(String)
+    case textDelta(String)
+    case toolEvent(BranchChatToolEvent)
+    case completed(finalText: String?, durationMs: Int, errorMessage: String?)
+}
+
+/// Live streaming runner for Antigravity (`agy`) and Claude Code (`claude`) tied to a Git branch.
+public final class BranchChatEngine: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeProcess: Process?
+
+    public init() {}
+
+    public static func resolveAgentBinary(for agent: AgentKind) -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates: [String]
+        switch agent {
+        case .antigravity:
+            candidates = [
+                "/Applications/Gemini.app/Contents/Helpers/agy",
+                "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
+                "\(home)/.local/bin/agy",
+                "/opt/homebrew/bin/agy",
+                "/usr/local/bin/agy"
+            ]
+        case .claude:
+            candidates = [
+                "/opt/homebrew/bin/claude",
+                "/usr/local/bin/claude",
+                "\(home)/.local/bin/claude"
+            ]
+        }
+
+        for path in candidates {
+            guard fm.isExecutableFile(atPath: path) else { continue }
+            // Validate wrapper scripts so broken symlinks/exec targets (e.g. stale /opt/homebrew/bin/agy) are skipped
+            if let content = try? String(contentsOfFile: path, encoding: .utf8),
+               content.hasPrefix("#!/bin/sh"),
+               content.contains("exec ") {
+                let targetPath = content
+                    .components(separatedBy: .newlines)
+                    .first { $0.contains("exec ") }
+                    .flatMap { line -> String? in
+                        if let q1 = line.firstIndex(of: "'"),
+                           let q2 = line[line.index(after: q1)...].firstIndex(of: "'") {
+                            return String(line[line.index(after: q1)..<q2])
+                        }
+                        return nil
+                    }
+                if let targetPath, !fm.isExecutableFile(atPath: targetPath) {
+                    continue
+                }
+            }
+            return path
+        }
+        return nil
+    }
+
+    public static func buildCommandArguments(
+        agent: AgentKind,
+        mode: BranchChatMode,
+        prompt: String,
+        externalSessionID: String?,
+        linkedRepoPaths: [String]
+    ) -> [String] {
+        var args: [String] = []
+        switch agent {
+        case .antigravity:
+            args.append(contentsOf: ["--output-format", "stream-json"])
+            args.append(contentsOf: ["--mode", mode == .plan ? "plan" : "auto"])
+            if mode == .edit {
+                args.append("--dangerously-skip-permissions")
+            }
+            if let sid = externalSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+                args.append(contentsOf: ["--conversation", sid])
+            }
+            for repo in linkedRepoPaths where FileManager.default.fileExists(atPath: repo) {
+                args.append(contentsOf: ["--add-dir", repo])
+            }
+            // CRITICAL: `-p` must immediately precede the prompt string
+            args.append(contentsOf: ["-p", prompt])
+
+        case .claude:
+            args.append(contentsOf: ["--output-format", "stream-json", "--verbose"])
+            args.append(contentsOf: ["--permission-mode", mode == .plan ? "plan" : "acceptEdits"])
+            if let sid = externalSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+                args.append(contentsOf: ["--resume", sid])
+            }
+            for repo in linkedRepoPaths where FileManager.default.fileExists(atPath: repo) {
+                args.append(contentsOf: ["--add-dir", repo])
+            }
+            args.append(contentsOf: ["-p", prompt])
+        }
+        return args
+    }
+
+    public static func buildContextPreamble(
+        branchName: String,
+        branchDisplayTitle: String,
+        baseBranch: String,
+        changedFiles: [String],
+        activeFile: String?,
+        linkedRepos: [String: String],
+        openReviewSummary: [String],
+        projectOnboardingMode: Bool = false
+    ) -> String {
+        var lines: [String] = [
+            "[Topograph Branch Context]",
+            "Workspace Branch: \(branchDisplayTitle) (ref: \(branchName), base: \(baseBranch))"
+        ]
+        if !changedFiles.isEmpty {
+            lines.append("Changed Files vs \(baseBranch): \(changedFiles.prefix(15).joined(separator: ", "))")
+        }
+        if let activeFile, !activeFile.isEmpty {
+            lines.append("Active File: \(activeFile)")
+        }
+        if !linkedRepos.isEmpty {
+            let pairs = linkedRepos.keys.sorted().map { "\($0)=\(linkedRepos[$0] ?? "")" }
+            lines.append("Linked Repos: \(pairs.joined(separator: ", "))")
+        }
+        if !openReviewSummary.isEmpty {
+            lines.append("Open Review Threads (\(openReviewSummary.count)):")
+            for item in openReviewSummary.prefix(8) {
+                lines.append("  - \(item)")
+            }
+        }
+        lines.append("Keep edits inside this branch; use Topograph MCP tools (`topograph_project_blueprint`, `topograph_validate`, `topograph_branch_diff`, `topograph_reviews_list`, `topograph_review_resolve`, `topograph_lens_upsert`, `topograph_walkthrough_upsert`) when helpful.")
+        if projectOnboardingMode {
+            lines.append("[Topograph Project Onboarding Mode]")
+            lines.append("The user wants to set up this Topograph Git workspace project. First read the workspace `README.md` AND call `topograph_project_blueprint` so that even if `README.md` was modified or replaced, you follow the authoritative Topograph workspace rules directly from the app.")
+            lines.append("Based on the user's description of what they will be working on and how: create tailored module folders (`<module>/README.md` with YAML frontmatter), update `.topograph.json` (including `linkedRepos` if mentioned), update `common/system-context.puml` and `README.md` (preserving the Workspace Layout and Git Branching Rules sections), create starter diagrams/walkthroughs without polluting diagram syntax, and run `topograph_validate` to confirm 0 errors.")
+            lines.append("[/Topograph Project Onboarding Mode]")
+        }
+        lines.append("[/Topograph Branch Context]")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Parses one NDJSON line emitted by either `agy` or `claude` in `--output-format stream-json` mode.
+    public static func parseStreamJSONLine(_ line: String, agent: AgentKind) -> [BranchChatStreamEvent] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+
+        switch agent {
+        case .antigravity:
+            return parseAntigravityEvent(obj)
+        case .claude:
+            return parseClaudeEvent(obj)
+        }
+    }
+
+    private static func parseAntigravityEvent(_ obj: [String: Any]) -> [BranchChatStreamEvent] {
+        var events: [BranchChatStreamEvent] = []
+        let eventName = (obj["event"] as? String) ?? ""
+
+        if eventName == "init" {
+            if let cid = obj["conversation_id"] as? String, !cid.isEmpty {
+                events.append(.sessionIdentified(cid))
+            }
+            return events
+        }
+
+        if eventName == "step_update", let su = obj["step_update"] as? [String: Any] {
+            if let cid = su["conversation_id"] as? String, !cid.isEmpty {
+                events.append(.sessionIdentified(cid))
+            }
+            let stepType = (su["step_type"] as? String) ?? ""
+            let stepIdx = (su["step_index"] as? Int) ?? 0
+            if stepType == "agent_response", let delta = su["text_delta"] as? String, !delta.isEmpty {
+                events.append(.textDelta(delta))
+            } else if stepType == "tool", let tInfo = su["tool_info"] as? [String: Any] {
+                let name = (tInfo["name"] as? String) ?? (su["tool_name"] as? String) ?? "tool"
+                let params = tInfo["parameters"] as? [String: Any]
+                let summary = params.flatMap { p in
+                    (p["toolSummary"] as? String) ?? (p["Path"] as? String) ?? (p["CommandLine"] as? String) ?? (p["TargetFile"] as? String)
+                } ?? ""
+                let isErr = tInfo["error"] != nil
+                events.append(.toolEvent(BranchChatToolEvent(stepIndex: stepIdx, toolName: name, summary: String(summary.prefix(120)), isError: isErr)))
+            }
+            return events
+        }
+
+        if eventName == "result", let res = obj["result"] as? [String: Any] {
+            if let cid = res["conversation_id"] as? String, !cid.isEmpty {
+                events.append(.sessionIdentified(cid))
+            }
+            let status = (res["status"] as? String) ?? "SUCCESS"
+            let finalText = res["response"] as? String
+            let durSec = (res["duration_seconds"] as? Double) ?? 0
+            let errMsg = (status.uppercased() != "SUCCESS") ? ((res["error"] as? String) ?? status) : nil
+            events.append(.completed(finalText: finalText, durationMs: Int(durSec * 1000), errorMessage: errMsg))
+            return events
+        }
+
+        return events
+    }
+
+    private static func parseClaudeEvent(_ obj: [String: Any]) -> [BranchChatStreamEvent] {
+        var events: [BranchChatStreamEvent] = []
+        let typeStr = (obj["type"] as? String) ?? ""
+
+        if let sid = obj["session_id"] as? String, !sid.isEmpty {
+            events.append(.sessionIdentified(sid))
+        }
+
+        if typeStr == "assistant", let msg = obj["message"] as? [String: Any] {
+            if let blocks = msg["content"] as? [[String: Any]] {
+                for (idx, b) in blocks.enumerated() {
+                    let bType = (b["type"] as? String) ?? ""
+                    if bType == "text", let t = b["text"] as? String, !t.isEmpty {
+                        events.append(.textDelta(t))
+                    } else if bType == "tool_use" {
+                        let name = (b["name"] as? String) ?? "tool"
+                        let input = b["input"] as? [String: Any]
+                        let summary = input.flatMap { inp in
+                            (inp["file_path"] as? String) ?? (inp["command"] as? String) ?? (inp["pattern"] as? String)
+                        } ?? ""
+                        events.append(.toolEvent(BranchChatToolEvent(stepIndex: idx, toolName: name, summary: String(summary.prefix(120)))))
+                    }
+                }
+            }
+            return events
+        }
+
+        if typeStr == "result" {
+            let isErr = (obj["is_error"] as? Bool) ?? false
+            let resultText = obj["result"] as? String
+            let durMs = (obj["duration_ms"] as? Int) ?? 0
+            events.append(.completed(
+                finalText: isErr ? nil : resultText,
+                durationMs: durMs,
+                errorMessage: isErr ? (resultText ?? "Claude returned an error.") : nil
+            ))
+            return events
+        }
+
+        return events
+    }
+
+    public func cancelActiveRun() {
+        lock.lock()
+        let proc = activeProcess
+        activeProcess = nil
+        lock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    public func sendTurn(
+        agent: AgentKind,
+        mode: BranchChatMode,
+        prompt: String,
+        contextPreamble: String?,
+        externalSessionID: String?,
+        workspaceURL: URL,
+        linkedRepoPaths: [String],
+        onEvent: @escaping @Sendable (BranchChatStreamEvent) -> Void
+    ) async {
+        guard let binary = Self.resolveAgentBinary(for: agent) else {
+            onEvent(.completed(
+                finalText: nil,
+                durationMs: 0,
+                errorMessage: "\(agent.displayName) CLI not found. Install it or switch agent in the chat header."
+            ))
+            return
+        }
+
+        let fullPrompt: String
+        if let preamble = contextPreamble, !preamble.isEmpty {
+            fullPrompt = "\(preamble)\n\n\(prompt)"
+        } else {
+            fullPrompt = prompt
+        }
+
+        let args = Self.buildCommandArguments(
+            agent: agent,
+            mode: mode,
+            prompt: fullPrompt,
+            externalSessionID: externalSessionID,
+            linkedRepoPaths: linkedRepoPaths
+        )
+
+        let started = DispatchTime.now().uptimeNanoseconds
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = args
+        proc.currentDirectoryURL = workspaceURL
+
+        var env = ProcessInfo.processInfo.environment
+        let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Gemini.app/Contents/Helpers"]
+        let currentPath = env["PATH"] ?? "/usr/bin:/bin"
+        env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
+        proc.environment = env
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        final class LockedData: @unchecked Sendable {
+            private let lock = NSLock()
+            private var storage = Data()
+            func append(_ data: Data) {
+                guard !data.isEmpty else { return }
+                lock.lock()
+                storage.append(data)
+                lock.unlock()
+            }
+            func snapshot() -> Data {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+        }
+
+        let stderrBuffer = LockedData()
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                defer { continuation.resume() }
+                guard let self else { return }
+
+                stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    if chunk.isEmpty {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    stderrBuffer.append(chunk)
+                }
+
+                self.lock.lock()
+                self.activeProcess = proc
+                self.lock.unlock()
+
+                do {
+                    try proc.run()
+                } catch {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    self.lock.lock()
+                    self.activeProcess = nil
+                    self.lock.unlock()
+                    onEvent(.completed(finalText: nil, durationMs: 0, errorMessage: "Failed to launch \(agent.displayName): \(error.localizedDescription)"))
+                    return
+                }
+
+                var buffer = Data()
+                var sawCompleted = false
+                let outHandle = stdoutPipe.fileHandleForReading
+
+                while true {
+                    let chunk = outHandle.availableData
+                    if chunk.isEmpty { break }
+                    buffer.append(chunk)
+                    while let nl = buffer.firstIndex(of: 0x0A) {
+                        let lineData = buffer[buffer.startIndex..<nl]
+                        buffer.removeSubrange(buffer.startIndex...nl)
+                        if let lineStr = String(data: lineData, encoding: .utf8) {
+                            let parsed = Self.parseStreamJSONLine(lineStr, agent: agent)
+                            for ev in parsed {
+                                if case .completed = ev { sawCompleted = true }
+                                onEvent(ev)
+                            }
+                        }
+                    }
+                }
+
+                // Flush trailing partial line
+                if !buffer.isEmpty, let lineStr = String(data: buffer, encoding: .utf8) {
+                    for ev in Self.parseStreamJSONLine(lineStr, agent: agent) {
+                        if case .completed = ev { sawCompleted = true }
+                        onEvent(ev)
+                    }
+                }
+
+                proc.waitUntilExit()
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
+                stderrBuffer.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+                let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+
+                self.lock.lock()
+                let wasCleared = self.activeProcess == nil
+                self.activeProcess = nil
+                self.lock.unlock()
+
+                if !sawCompleted {
+                    if wasCleared {
+                        onEvent(.completed(finalText: nil, durationMs: elapsedMs, errorMessage: "Stopped by user."))
+                    } else if proc.terminationStatus != 0 {
+                        let errText = String(data: stderrBuffer.snapshot(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        onEvent(.completed(
+                            finalText: nil,
+                            durationMs: elapsedMs,
+                            errorMessage: errText.isEmpty ? "\(agent.displayName) exited with code \(proc.terminationStatus)." : errText
+                        ))
+                    } else {
+                        onEvent(.completed(finalText: nil, durationMs: elapsedMs, errorMessage: nil))
+                    }
+                }
+            }
+        }
+    }
+}

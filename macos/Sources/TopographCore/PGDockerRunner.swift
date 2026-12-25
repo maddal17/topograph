@@ -14,7 +14,7 @@ public struct PGDockerConfig: Codable, Equatable, Sendable {
         user: String = "postgres",
         password: String = "postgres",
         database: String = "sandbox",
-        sandboxDirectory: String = "\(NSHomeDirectory())/iyb_projects/pg-sandbox"
+        sandboxDirectory: String = "\(NSHomeDirectory())/topograph-pg-sandbox"
     ) {
         self.containerName = containerName
         self.port = port

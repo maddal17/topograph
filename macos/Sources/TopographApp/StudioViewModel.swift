@@ -73,6 +73,7 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     case search = "Search"
     case git = "Git"
     case database = "Database"
+    case sessions = "Sessions"
 
     public var id: String { rawValue }
 }
@@ -379,20 +380,88 @@ public final class StudioViewModel: ObservableObject {
     @Published public var gitActionStatusText: String?
     @Published public var gitLastErrorMessage: String?
 
-    // Phase 2 Workbench State (Pinned Files, Scope Filter, Sandbox Promotion, File Provenance)
+    // Workbench State (Pinned Files, File Provenance, Impact Map)
     @Published public var pinnedCanonicalPaths: [String] = []
-    @Published public var explorerScopeFilter: WorkspaceScopeFilter = .all
-    @Published public var isPromoteSheetPresented: Bool = false
-    @Published public var pendingPromotionItems: [PendingPromotionItem] = []
-    @Published public var promoteCreateGitCommit: Bool = true
-    @Published public var promoteCommitSummary: String = ""
-    @Published public var promoteErrorMessage: String? = nil
     @Published public var isProvenancePopoverPresented: Bool = false
     @Published public var activeFileProvenance: GitFileProvenance? = nil
     @Published public var isLoadingFileProvenance: Bool = false
     @Published public var workspaceLintConfig: TopographLintConfig = TopographLintConfig()
     @Published public var isImpactMapPresented: Bool = false
     @Published public var impactGraphJSON: String = "{\"nodes\":[],\"edges\":[]}"
+
+    // New Git Project Wizard State
+    @Published public var isNewProjectSheetPresented: Bool = false
+    @Published public var isProjectOnboardingActive: Bool = false
+    @Published public var newProjectName: String = ""
+    @Published public var newProjectFolderName: String = ""
+    @Published public var newProjectParentPath: String = ""
+    @Published public var newProjectIssuePrefix: String = "MAD"
+    @Published public var newProjectBaseBranch: String = "main"
+    @Published public var newProjectGoal: String = ""
+    @Published public var newProjectModulesText: String = ""
+    @Published public var newProjectLinkedRepos: [NewProjectLinkedRepoDraft] = []
+    @Published public var newProjectEnableDesignCode: Bool = true
+    @Published public var newProjectIncludeStarterDiagram: Bool = true
+    @Published public var newProjectOpenAIChat: Bool = true
+    @Published public var newProjectErrorMessage: String? = nil
+    @Published public var isCreatingProject: Bool = false
+
+    // Branch Management & Live Branch-Scoped Chat State
+    @Published public var isBranchManagerPresented: Bool = false
+    @Published public var newBranchIssueID: String = ""
+    @Published public var newBranchSummary: String = ""
+    @Published public var newBranchAutoOpenChat: Bool = true
+    @Published public var pendingMergeBranch: GitBranchInfo? = nil
+    @Published public var branchManagerErrorMessage: String? = nil
+    @Published public var isBranchChatVisible: Bool = false
+    @Published public var branchChats: [BranchChatThread] = []
+    @Published public var activeBranchChat: BranchChatThread? = nil
+    @Published public var branchChatMessages: [BranchChatMessage] = []
+    @Published public var branchChatComposerText: String = ""
+    @Published public var branchChatSelectedAgent: AgentKind = .antigravity
+    @Published public var branchChatSelectedMode: BranchChatMode = .edit
+    @Published public var branchChatIncludeActiveFile: Bool = true
+    @Published public var isBranchChatStreaming: Bool = false
+    @Published public var branchChatLastError: String? = nil
+    let branchChatEngine = BranchChatEngine()
+
+    // Agentic Review, Traces, Walkthroughs & Code Lens State
+    @Published public var hasExternalDiskConflict: Bool = false
+    @Published public var lastAgentActivityBanner: String? = nil
+    @Published public var agentDoctorReport: AgentDoctorReport? = nil
+    @Published public var isRunningAgentSetup: Bool = false
+    @Published public var agentSessions: [AgentSessionRecord] = []
+    @Published public var isLoadingAgentSessions: Bool = false
+    @Published public var sessionAgentFilter: SessionAgentFilter = .all
+    @Published public var sessionSearchQuery: String = ""
+    @Published public var activeFileLinkedSessions: [AgentSessionRecord] = []
+    @Published public var selectedSessionRecord: AgentSessionRecord? = nil
+    @Published public var selectedSessionTranscript: AgentTranscriptPage? = nil
+    @Published public var isSessionDetailSheetPresented: Bool = false
+    @Published public var isActiveDocWalkthrough: Bool = false
+    @Published public var markdownWalkthroughJSON: String = "{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}"
+    @Published public var markdownWalkthroughRevision: UInt64 = 0
+    @Published public var inspectorPanelTab: InspectorPanelTab = .inspector
+    @Published public var reviewThreads: [ReviewAnnotationThread] = []
+    @Published public var reviewShowAllWorkspace: Bool = false
+    @Published public var draftReviewTargetKind: ReviewTargetKind = .diagramElement
+    @Published public var draftReviewTargetAnchor: String = ""
+    @Published public var draftReviewBody: String = ""
+    @Published public var isCodeLensDrawerVisible: Bool = false
+    @Published public var diagramSteps: [DiagramStepItem] = []
+    @Published public var activeLensManifest: DiagramLensManifest? = nil
+    @Published public var selectedLensID: String = ""
+    @Published public var selectedCodeLensRepoAlias: String = ""
+    @Published public var selectedCodeLensDiffScope: CodeLensDiffScopeChoice = .workingTree
+    @Published public var filterDiffByActiveStep: Bool = false
+    @Published public var activeStepIndex: Int = 0
+    @Published public var isStepScrubPlaying: Bool = false
+    @Published public var highlightedDiagramSourceLine: Int? = nil
+    @Published public var highlightedBPMNElementID: String? = nil
+    @Published public var codeLensDiffResult: CodeDiffResult? = nil
+    @Published public var isLoadingCodeLensDiff: Bool = false
+    let fileWatcher = WorkspaceFileWatcher()
+    var stepScrubTimer: Timer? = nil
 
     var mermaidExportBridge: MermaidExportBridge?
     var compareRevision: UInt64 = 0
@@ -646,21 +715,11 @@ public final class StudioViewModel: ObservableObject {
             searchQuery: sidebarSearchQuery,
             fileTypeFilter: explorerFileTypeFilter
         )
-        guard explorerScopeFilter != .all, let wsURL = workspaceFolderURL else {
-            return base
-        }
         return base.filter { entry in
-            if entry.node.isDirectory {
-                return entry.node.name == workspaceLintConfig.sandboxFolderName
-                    || explorerScopeFilter == .canonical
-                    || containsMatchingScopeDescendant(entry.node, wsURL: wsURL, scope: explorerScopeFilter)
-            }
-            let role = WorkspaceTopology.role(for: entry.node.url, workspaceURL: wsURL, config: workspaceLintConfig)
-            switch explorerScopeFilter {
-            case .all: return true
-            case .canonical: return !role.isSandbox
-            case .sandbox: return role.isSandbox
-            }
+            let name = entry.node.name
+            if name.hasSuffix(DiagramLensStore.sidecarSuffix) { return false }
+            if name == WalkthroughBoardSupport.attachmentsFolderName { return false }
+            return true
         }
     }
 
@@ -1292,6 +1351,7 @@ public final class StudioViewModel: ObservableObject {
         engineErrorMessage = nil
         renderDurationMs = durationMs
         markdownWordCount = wordCount
+        refreshMarkdownWalkthroughBlocks()
     }
 
     func syncActiveBufferDirtyState() {
@@ -4150,6 +4210,7 @@ public final class StudioViewModel: ObservableObject {
         workspaceScanTask?.cancel()
         workspaceSearchTask?.cancel()
         stopWatchingFolder()
+        stopAgentFileWatcher()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
             appActiveObserver = nil
@@ -4177,6 +4238,7 @@ public final class StudioViewModel: ObservableObject {
         workspaceScanTask?.cancel()
         workspaceSearchTask?.cancel()
         stopWatchingFolder()
+        stopAgentFileWatcher()
         if let observer = appActiveObserver {
             NotificationCenter.default.removeObserver(observer)
             appActiveObserver = nil

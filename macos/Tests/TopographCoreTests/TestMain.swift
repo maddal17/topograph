@@ -62,6 +62,10 @@ struct TestRunner {
             try testPhase2DesignCodeAndPinnedFiles()
             try testPhase3MermaidSupport()
             try testPhase4BridgesAndImpactMap()
+            try await testPhase1AgentSetupDoctorHooksAndDeepLinks()
+            try testPhase2RedactorTranscriptParserAndTraceStore()
+            try testPhase3WalkthroughBoardsEvidenceAndReviews()
+            try await testPhase4CodeDiffLensesStepExtractorAndNewMCPTools()
             print("ALL TESTS PASSED")
             exit(0)
         } catch {
@@ -1075,9 +1079,9 @@ struct TestRunner {
         let enterpriseBase = """
         @startuml
         autonumber
-        title mfb-back (Accounts)
+        title orders-api (Accounts)
         actor "Клиент" as Client
-        participant "mfb-back" as Back
+        participant "orders-api" as Back
         database "Oracle" as Oracle
         database "Redis" as Redis
         == 1. Основные счета ==
@@ -1099,9 +1103,9 @@ struct TestRunner {
         let enterpriseTarget = """
         @startuml
         autonumber
-        title mfb-back (Accounts)
+        title orders-api (Accounts)
         actor "Клиент" as Client
-        participant "mfb-back" as Back
+        participant "orders-api" as Back
         database "Oracle" as Oracle
         database "Redis" as Redis
         == 1. Основные счета ==
@@ -2383,20 +2387,20 @@ struct TestRunner {
         // 1. Optional Markdown Frontmatter parsing
         let fmDoc = """
         ---
-        module: merchant-payments
-        repos: [mfb-merchant-payments, mfb-gateway]
+        module: payments
+        repos: [payments-service, api-gateway]
         notes:
           - Draft flow
           - Check timeout
         ---
-        # Merchant Payments
+        # Payments
         Overview body.
         """
         let parsed = MarkdownFrontmatterParser.parse(fmDoc)
         try assertTrue(parsed.hasFrontmatter, "Frontmatter must be detected")
-        try assertEqual(parsed.dictionary["module"], "merchant-payments", "module key mismatch")
-        try assertEqual(parsed.dictionary["repos"], "mfb-merchant-payments, mfb-gateway", "array value mismatch")
-        try assertTrue(parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# Merchant Payments"), "Body must strip frontmatter")
+        try assertEqual(parsed.dictionary["module"], "payments", "module key mismatch")
+        try assertEqual(parsed.dictionary["repos"], "payments-service, api-gateway", "array value mismatch")
+        try assertTrue(parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# Payments"), "Body must strip frontmatter")
 
         let noFM = MarkdownFrontmatterParser.parse("# Plain Doc\nNo header.")
         try assertTrue(!noFM.hasFrontmatter, "Plain markdown has no frontmatter")
@@ -2448,13 +2452,13 @@ struct TestRunner {
         try runGit(["add", "."])
         try runGit(["commit", "-m", "initial baseline"])
 
-        // Topology role & pairing
+        // Topology role: ONLY top-level sandbox/ is commonSandbox; module files are .module
         let (cfg, _) = TopographLintConfig.load(workspaceURL: ws)
-        try assertEqual(WorkspaceTopology.role(for: sandboxURL, workspaceURL: ws, config: cfg), .moduleSandbox(module: "billing"), "Sandbox role mismatch")
-        let cp = WorkspaceTopology.counterpartURL(for: sandboxURL, workspaceURL: ws, config: cfg)
-        try assertTrue(cp?.exists == true && cp?.relativePath == "billing/pay.puml", "Counterpart pairing mismatch")
+        try assertEqual(WorkspaceTopology.role(for: ws.appendingPathComponent("sandbox/notes.md"), workspaceURL: ws, config: cfg), .commonSandbox, "Root sandbox must be .commonSandbox")
+        try assertEqual(WorkspaceTopology.role(for: baselineURL, workspaceURL: ws, config: cfg), .module(name: "billing"), "Module file must be .module")
+        try assertEqual(WorkspaceTopology.role(for: sandboxURL, workspaceURL: ws, config: cfg), .module(name: "billing"), "No module sandbox role anymore")
 
-        // New lint rules
+        // Lint rules
         let stateIssues = WorkspaceLintEngine.lintFile(url: ws.appendingPathComponent("billing/state.puml"), content: try String(contentsOf: ws.appendingPathComponent("billing/state.puml"), encoding: .utf8), workspaceRoot: ws, config: cfg)
         try assertTrue(stateIssues.contains(where: { $0.ruleID == "puml-smetana-required" }), "Must flag missing smetana pragma on state diagram")
 
@@ -2465,10 +2469,10 @@ struct TestRunner {
         try assertTrue(mdIssues.contains(where: { $0.ruleID == "md-broken-link" && $0.message.contains("nope.md") }), "Must flag broken relative markdown link")
         try assertTrue(!mdIssues.contains(where: { $0.message.contains("pay.puml") }), "Valid relative markdown link must pass")
 
-        // Catalog before promote
-        let preCatalog = WorkspaceTopology.catalog(workspaceURL: ws, includeGit: true)
-        try assertEqual(preCatalog.modules.first?.name, "billing", "Catalog must include billing module")
-        try assertEqual(preCatalog.modules.first?.sandboxFiles.count, 1, "Catalog must list 1 sandbox file")
+        // Catalog check
+        let catalog = WorkspaceTopology.catalog(workspaceURL: ws, includeGit: true)
+        try assertEqual(catalog.modules.first?.name, "billing", "Catalog must include billing module")
+        try assertTrue((catalog.modules.first?.files.count ?? 0) >= 4, "Catalog must list billing files")
 
         // MCP server JSON-RPC dispatch tests
         let mcp = TopographMCPServer()
@@ -2481,7 +2485,7 @@ struct TestRunner {
         let listRespData = await mcp.handleJSONLine(Data(listReq.utf8))
         let listResp = try JSONSerialization.jsonObject(with: listRespData ?? Data()) as? [String: Any]
         let tools = ((listResp?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-        try assertTrue(tools.count >= 8, "MCP must expose >= 8 tools, got \(tools.count)")
+        try assertTrue(tools.count >= 20, "MCP must expose >= 20 tools, got \(tools.count)")
 
         let diffCall: [String: Any] = [
             "jsonrpc": "2.0",
@@ -2490,8 +2494,8 @@ struct TestRunner {
             "params": [
                 "name": "topograph_diff",
                 "arguments": [
-                    "sandbox_path": sandboxURL.path,
-                    "workspace_path": ws.path,
+                    "base_path": baselineURL.path,
+                    "target_path": sandboxURL.path,
                     "format": "markdown"
                 ]
             ]
@@ -2501,25 +2505,8 @@ struct TestRunner {
         try assertTrue(diffRespStr.contains("Compare Report"), "MCP topograph_diff markdown output missing")
         await mcp.shutdown()
 
-        // Promote sandbox file & verify atomic promote commit + exact provenance
-        let promoteRes = try GitService.promoteSandboxFiles(
-            sandboxFileURLs: [sandboxURL],
-            workspaceRoot: ws,
-            sandboxFolderName: "sandbox",
-            summary: "new promoted payment flow",
-            createCommit: true
-        )
-        try assertEqual(promoteRes.promotedFiles.count, 1, "Must promote 1 file")
-        try assertTrue(promoteRes.commitHash?.count == 40, "Must return full 40-char commit SHA")
-        try assertTrue(!fm.fileExists(atPath: sandboxURL.path), "Promoted sandbox source file must be removed")
-        try assertTrue(fm.fileExists(atPath: ws.appendingPathComponent("billing/sandbox").path), "Sandbox folder must be preserved")
-        let updatedBody = try String(contentsOf: baselineURL, encoding: .utf8)
-        try assertTrue(updatedBody.contains("New Promoted"), "Baseline file must contain promoted content")
-
         let prov = GitService.fileProvenance(fileURL: baselineURL, repoRootURL: ws)
-        try assertTrue(prov?.isPromotedAhead == true, "Latest commit must be marked promoted ahead")
-        try assertEqual(prov?.latestPromoteCommit?.hash, promoteRes.commitHash, "Provenance promote SHA must match exact commit SHA")
-        try assertEqual(prov?.latestPromoteCommit?.promotedFrom, "billing/sandbox/pay.puml", "Promoted-From trailer must match")
+        try assertTrue(prov?.latestCommit?.hash.count == 40, "Provenance must include full 40-char commit SHA")
 
         // CLI parsing checks for new subcommands
         if case .mcp = try TopographCLI.parse(arguments: ["topograph", "mcp"]) {} else {
@@ -2629,12 +2616,20 @@ struct TestRunner {
 
         try "# Mod A\nSee [Mod B](../modB/README.md)\n".write(to: ws.appendingPathComponent("modA/README.md"), atomically: true, encoding: .utf8)
         try "# Mod B\nBack to [Mod A](../modA/README.md)\n".write(to: ws.appendingPathComponent("modB/README.md"), atomically: true, encoding: .utf8)
-        try "@startuml\nparticipant A\n@enduml\n".write(to: ws.appendingPathComponent("modA/flow.puml"), atomically: true, encoding: .utf8)
-        try "@startuml\nparticipant A\nparticipant B\n@enduml\n".write(to: ws.appendingPathComponent("modA/sandbox/flow.puml"), atomically: true, encoding: .utf8)
+        let flowURL = ws.appendingPathComponent("modA/flow.puml")
+        try "@startuml\nparticipant A\n@enduml\n".write(to: flowURL, atomically: true, encoding: .utf8)
+        let manifest = DiagramLensManifest(diagramPath: "flow.puml", lenses: [
+            DiagramLens(id: "core", title: "Core", steps: [
+                DiagramLensStep(stepIndex: 0, label: "Step 1", codeTargets: [
+                    LensCodeTarget(repoAlias: "backend", filePath: "Payment.swift")
+                ])
+            ])
+        ])
+        try DiagramLensStore.save(manifest, for: flowURL)
 
         let graph = WorkspaceImpactEngine.buildGraph(workspaceURL: ws)
         try assertTrue(graph.edges.contains(where: { $0.kind == .markdownLink && $0.from == "modA/README.md" && $0.to == "modB/README.md" }), "Impact graph must include markdown links")
-        try assertTrue(graph.edges.contains(where: { $0.kind == .sandboxOverride && $0.from == "modA/sandbox/flow.puml" && $0.to == "modA/flow.puml" }), "Impact graph must include sandbox override edges")
+        try assertTrue(graph.edges.contains(where: { $0.kind == .codeLensTarget && $0.from == "modA/flow.puml" && $0.to == "backend:Payment.swift" }), "Impact graph must include diagram-to-code lens edges")
         let sub = graph.neighborhood(around: "modA/README.md", maxHops: 2)
         try assertTrue(sub.nodes.count >= 2, "Cycle-safe neighborhood traversal must terminate cleanly")
 

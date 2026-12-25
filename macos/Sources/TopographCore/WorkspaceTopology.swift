@@ -149,46 +149,26 @@ public enum MarkdownFrontmatterParser {
 public enum WorkspaceRole: Sendable, Equatable {
     case root
     case common
-    case rootSandbox
-    case moduleCanonical(module: String)
-    case moduleSandbox(module: String)
+    case commonSandbox
+    case module(name: String)
 
-    public var isSandbox: Bool {
-        switch self {
-        case .rootSandbox, .moduleSandbox: return true
-        default: return false
-        }
+    public var isCommonSandbox: Bool {
+        if case .commonSandbox = self { return true }
+        return false
     }
 
     public var moduleName: String? {
-        switch self {
-        case .moduleCanonical(let m), .moduleSandbox(let m): return m
-        default: return nil
-        }
+        if case .module(let m) = self { return m }
+        return nil
     }
 
     public var label: String {
         switch self {
         case .root: return "root"
         case .common: return "common"
-        case .rootSandbox: return "sandbox"
-        case .moduleCanonical: return "module"
-        case .moduleSandbox: return "sandbox"
+        case .commonSandbox: return "sandbox"
+        case .module: return "module"
         }
-    }
-}
-
-public struct WorkspaceCounterpart: Sendable, Equatable {
-    public let url: URL
-    public let relativePath: String
-    public let exists: Bool
-    public let isSandboxToCanonical: Bool
-
-    public init(url: URL, relativePath: String, exists: Bool, isSandboxToCanonical: Bool) {
-        self.url = url
-        self.relativePath = relativePath
-        self.exists = exists
-        self.isSandboxToCanonical = isSandboxToCanonical
     }
 }
 
@@ -197,26 +177,18 @@ public struct WorkspaceCatalogFile: Sendable, Equatable {
     public let name: String
     public let kind: String
     public let role: String
-    public let counterpartPath: String?
-    public let counterpartExists: Bool
     public let latestCommitHash: String?
     public let latestCommitShortHash: String?
     public let latestCommitDate: String?
     public let latestCommitSubject: String?
-    public let isPromotedAhead: Bool
 
     public func toDictionary() -> [String: Any] {
         var dict: [String: Any] = [
             "path": relativePath,
             "name": name,
             "kind": kind,
-            "role": role,
-            "isPromotedAhead": isPromotedAhead
+            "role": role
         ]
-        if let counterpartPath {
-            dict["counterpartPath"] = counterpartPath
-            dict["counterpartExists"] = counterpartExists
-        }
         if let latestCommitHash { dict["latestCommitHash"] = latestCommitHash }
         if let latestCommitShortHash { dict["latestCommitShortHash"] = latestCommitShortHash }
         if let latestCommitDate { dict["latestCommitDate"] = latestCommitDate }
@@ -229,16 +201,13 @@ public struct WorkspaceCatalogModule: Sendable, Equatable {
     public let name: String
     public let readmePath: String?
     public let frontmatter: [String: String]
-    public let canonicalFiles: [WorkspaceCatalogFile]
-    public let sandboxFiles: [WorkspaceCatalogFile]
+    public let files: [WorkspaceCatalogFile]
 
     public func toDictionary() -> [String: Any] {
         var dict: [String: Any] = [
             "name": name,
-            "canonicalCount": canonicalFiles.count,
-            "sandboxCount": sandboxFiles.count,
-            "canonicalFiles": canonicalFiles.map { $0.toDictionary() },
-            "sandboxFiles": sandboxFiles.map { $0.toDictionary() }
+            "fileCount": files.count,
+            "files": files.map { $0.toDictionary() }
         ]
         if let readmePath { dict["readmePath"] = readmePath }
         if !frontmatter.isEmpty { dict["frontmatter"] = frontmatter }
@@ -252,27 +221,33 @@ public struct WorkspaceCatalog: Sendable, Equatable {
     public let sandboxFolderName: String
     public let commonFolderName: String
     public let designCodePath: String?
+    public let defaultBaseBranch: String
     public let isGitRepo: Bool
     public let gitBranch: String?
+    public let gitBranchDescription: String?
     public let commonFiles: [WorkspaceCatalogFile]
-    public let rootSandboxFiles: [WorkspaceCatalogFile]
+    public let commonSandboxFiles: [WorkspaceCatalogFile]
     public let rootFiles: [WorkspaceCatalogFile]
     public let modules: [WorkspaceCatalogModule]
+    public let linkedRepos: [LinkedRepoInfo]
 
     public func toDictionary() -> [String: Any] {
         var dict: [String: Any] = [
             "workspacePath": workspacePath,
             "sandboxFolderName": sandboxFolderName,
             "commonFolderName": commonFolderName,
+            "defaultBaseBranch": defaultBaseBranch,
             "isGitRepo": isGitRepo,
             "commonFiles": commonFiles.map { $0.toDictionary() },
-            "rootSandboxFiles": rootSandboxFiles.map { $0.toDictionary() },
+            "commonSandboxFiles": commonSandboxFiles.map { $0.toDictionary() },
             "rootFiles": rootFiles.map { $0.toDictionary() },
-            "modules": modules.map { $0.toDictionary() }
+            "modules": modules.map { $0.toDictionary() },
+            "linkedRepos": linkedRepos.map { $0.toDictionary() }
         ]
         if let configPath { dict["configPath"] = configPath }
         if let designCodePath { dict["designCodePath"] = designCodePath }
         if let gitBranch { dict["gitBranch"] = gitBranch }
+        if let gitBranchDescription { dict["gitBranchDescription"] = gitBranchDescription }
         return dict
     }
 }
@@ -296,66 +271,17 @@ public enum WorkspaceTopology {
         config: TopographLintConfig
     ) -> WorkspaceRole {
         let parts = relPath.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else {
-            if let first = parts.first {
-                if first == config.commonFolderName { return .common }
-                if first == config.sandboxFolderName { return .rootSandbox }
-            }
-            return .root
-        }
-        let top = parts[0]
+        guard let top = parts.first else { return .root }
         if top == config.commonFolderName {
             return .common
         }
         if top == config.sandboxFolderName {
-            return .rootSandbox
+            return .commonSandbox
         }
-        if parts.count >= 2 && parts[1] == config.sandboxFolderName {
-            return .moduleSandbox(module: top)
+        if parts.count >= 2 {
+            return .module(name: top)
         }
-        return .moduleCanonical(module: top)
-    }
-
-    /// Maps `<module>/<sandbox>/<rel>` ↔ `<module>/<rel>` so sandbox drafts pair automatically with their baseline.
-    public static func counterpartURL(
-        for url: URL,
-        workspaceURL: URL,
-        config: TopographLintConfig
-    ) -> WorkspaceCounterpart? {
-        let wsRoot = workspaceURL.standardizedFileURL
-        let wsCanon = WorkspaceScanner.canonicalPath(for: wsRoot)
-        let fileCanon = WorkspaceScanner.canonicalPath(for: url)
-        let prefix = wsCanon.hasSuffix("/") ? wsCanon : wsCanon + "/"
-        guard fileCanon.hasPrefix(prefix) else { return nil }
-        let rel = String(fileCanon.dropFirst(prefix.count))
-        let parts = rel.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return nil }
-
-        let top = parts[0]
-        if top == config.commonFolderName || top == config.sandboxFolderName {
-            return nil
-        }
-
-        let fm = FileManager.default
-        if parts.count >= 3 && parts[1] == config.sandboxFolderName {
-            let targetRel = ([top] + Array(parts.dropFirst(2))).joined(separator: "/")
-            let targetURL = wsRoot.appendingPathComponent(targetRel).standardizedFileURL
-            return WorkspaceCounterpart(
-                url: targetURL,
-                relativePath: targetRel,
-                exists: fm.fileExists(atPath: targetURL.path),
-                isSandboxToCanonical: true
-            )
-        } else {
-            let targetRel = ([top, config.sandboxFolderName] + Array(parts.dropFirst(1))).joined(separator: "/")
-            let targetURL = wsRoot.appendingPathComponent(targetRel).standardizedFileURL
-            return WorkspaceCounterpart(
-                url: targetURL,
-                relativePath: targetRel,
-                exists: fm.fileExists(atPath: targetURL.path),
-                isSandboxToCanonical: false
-            )
-        }
+        return .root
     }
 
     public static func catalog(
@@ -376,14 +302,12 @@ public enum WorkspaceTopology {
         let wsPrefix = wsCanon.hasSuffix("/") ? wsCanon : wsCanon + "/"
 
         var commonFiles: [WorkspaceCatalogFile] = []
-        var rootSandboxFiles: [WorkspaceCatalogFile] = []
+        var commonSandboxFiles: [WorkspaceCatalogFile] = []
         var rootFiles: [WorkspaceCatalogFile] = []
-        var moduleCanonicalMap: [String: [WorkspaceCatalogFile]] = [:]
-        var moduleSandboxMap: [String: [WorkspaceCatalogFile]] = [:]
+        var moduleFilesMap: [String: [WorkspaceCatalogFile]] = [:]
         var moduleReadmeMap: [String: (path: String, frontmatter: [String: String])] = [:]
         var knownModules = Set<String>()
 
-        // Capture empty module directories too (e.g. credits/, payment-orders/)
         for child in scan.rootNode.children where child.isDirectory {
             let name = child.name
             if ignoredSet.contains(name) || name == config.commonFolderName || name == config.sandboxFolderName || name.hasPrefix(".") {
@@ -409,7 +333,6 @@ public enum WorkspaceTopology {
                 if role.moduleName != moduleFilter { continue }
             }
 
-            let counterpart = counterpartURL(for: fileURL, workspaceURL: wsRoot, config: config)
             let lastCommit = gitSnapshot.fileLastCommitByCanonicalPath[canon]
             let kind = BPMNSupport.detectMode(for: fileURL, content: "").rawValue
 
@@ -418,34 +341,28 @@ public enum WorkspaceTopology {
                 name: fileURL.lastPathComponent,
                 kind: kind,
                 role: role.label,
-                counterpartPath: counterpart?.exists == true || role.isSandbox ? counterpart?.relativePath : nil,
-                counterpartExists: counterpart?.exists ?? false,
                 latestCommitHash: lastCommit?.hash,
                 latestCommitShortHash: lastCommit?.shortHash,
                 latestCommitDate: lastCommit?.isoDate,
-                latestCommitSubject: lastCommit?.subject,
-                isPromotedAhead: lastCommit?.isPromoteCommit ?? false
+                latestCommitSubject: lastCommit?.subject
             )
 
             switch role {
             case .common:
                 commonFiles.append(item)
-            case .rootSandbox:
-                rootSandboxFiles.append(item)
+            case .commonSandbox:
+                commonSandboxFiles.append(item)
             case .root:
                 rootFiles.append(item)
-            case .moduleCanonical(let mod):
+            case .module(let mod):
                 knownModules.insert(mod)
-                moduleCanonicalMap[mod, default: []].append(item)
+                moduleFilesMap[mod, default: []].append(item)
                 if parts.count == 2 && fileURL.lastPathComponent.lowercased() == "readme.md" {
                     if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
                         let parsed = MarkdownFrontmatterParser.parse(content)
                         moduleReadmeMap[mod] = (rel, parsed.dictionary)
                     }
                 }
-            case .moduleSandbox(let mod):
-                knownModules.insert(mod)
-                moduleSandboxMap[mod, default: []].append(item)
             }
         }
 
@@ -455,10 +372,12 @@ public enum WorkspaceTopology {
                 name: mod,
                 readmePath: readmeInfo?.path,
                 frontmatter: readmeInfo?.frontmatter ?? [:],
-                canonicalFiles: (moduleCanonicalMap[mod] ?? []).sorted { $0.relativePath < $1.relativePath },
-                sandboxFiles: (moduleSandboxMap[mod] ?? []).sorted { $0.relativePath < $1.relativePath }
+                files: (moduleFilesMap[mod] ?? []).sorted { $0.relativePath < $1.relativePath }
             )
         }
+
+        let linkedRepos = LinkedRepoResolver.resolveRepos(workspaceURL: wsRoot, config: config, inspectGit: includeGit)
+        let branchDesc = gitSnapshot.isGitRepo ? gitSnapshot.currentBranchDescription : nil
 
         return WorkspaceCatalog(
             workspacePath: wsRoot.path,
@@ -466,12 +385,15 @@ public enum WorkspaceTopology {
             sandboxFolderName: config.sandboxFolderName,
             commonFolderName: config.commonFolderName,
             designCodePath: config.designCodePath,
+            defaultBaseBranch: config.defaultBaseBranch,
             isGitRepo: gitSnapshot.isGitRepo,
             gitBranch: gitSnapshot.isGitRepo ? gitSnapshot.branchName : nil,
+            gitBranchDescription: branchDesc,
             commonFiles: commonFiles.sorted { $0.relativePath < $1.relativePath },
-            rootSandboxFiles: rootSandboxFiles.sorted { $0.relativePath < $1.relativePath },
+            commonSandboxFiles: commonSandboxFiles.sorted { $0.relativePath < $1.relativePath },
             rootFiles: rootFiles.sorted { $0.relativePath < $1.relativePath },
-            modules: modules
+            modules: modules,
+            linkedRepos: linkedRepos
         )
     }
 

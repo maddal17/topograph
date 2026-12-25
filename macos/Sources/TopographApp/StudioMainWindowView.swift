@@ -28,8 +28,22 @@ struct StudioMainWindowView: View {
                         .fill(theme.hairline)
                         .frame(height: 1)
 
+                    if viewModel.isGitRepository {
+                        BranchBannerBarView(viewModel: viewModel)
+                        Rectangle()
+                            .fill(theme.hairline)
+                            .frame(height: 1)
+                    }
+
                     GeometryReader { geo in
-                        splitContent(totalWidth: geo.size.width, totalHeight: geo.size.height)
+                        HStack(spacing: 0) {
+                            splitContent(totalWidth: viewModel.isBranchChatVisible ? max(640, geo.size.width - 361) : geo.size.width, totalHeight: geo.size.height)
+                            if viewModel.isBranchChatVisible {
+                                Rectangle().fill(theme.hairline).frame(width: 1)
+                                BranchChatPanelView(viewModel: viewModel)
+                                    .frame(width: 360)
+                            }
+                        }
                     }
 
                     Rectangle()
@@ -68,11 +82,29 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isLintDiagnosticsPresented) {
             LintDiagnosticsSheetView(viewModel: viewModel)
         }
-        .sheet(isPresented: $viewModel.isPromoteSheetPresented) {
-            PromoteSandboxSheetView(viewModel: viewModel)
+        .sheet(isPresented: $viewModel.isBranchManagerPresented) {
+            BranchManagerSheetView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isNewProjectSheetPresented) {
+            NewProjectSheetView(viewModel: viewModel)
         }
         .sheet(isPresented: $viewModel.isImpactMapPresented) {
             WorkspaceImpactMapView(viewModel: viewModel)
+        }
+        .sheet(isPresented: $viewModel.isSessionDetailSheetPresented) {
+            SessionDetailSheetView(viewModel: viewModel)
+        }
+        .onChange(of: viewModel.currentFileURL) { _, _ in
+            viewModel.syncFileWatcherTargets()
+            viewModel.hasExternalDiskConflict = false
+            viewModel.refreshReviewThreads()
+            viewModel.reloadDiagramLensManifestAndSteps()
+            if viewModel.isCodeLensDrawerVisible {
+                viewModel.refreshCodeLensDiff()
+            }
+            if viewModel.documentMode == .markdown {
+                viewModel.refreshMarkdownWalkthroughBlocks()
+            }
         }
     }
 
@@ -176,6 +208,16 @@ struct StudioMainWindowView: View {
                 tooltip: "Database Navigator — Local PostgreSQL (⇧⌘D)"
             ) {
                 viewModel.toggleActivityTab(.database)
+            }
+
+            ActivityBarIconButton(
+                systemImage: "bubble.left.and.text.bubble.right",
+                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .sessions,
+                badgeCount: viewModel.agentSessions.count,
+                theme: theme,
+                tooltip: "Agent Sessions — Antigravity & Claude Traces"
+            ) {
+                viewModel.toggleActivityTab(.sessions)
             }
 
             Spacer(minLength: 0)
@@ -973,6 +1015,33 @@ struct StudioMainWindowView: View {
                 .fill(theme.hairline)
                 .frame(height: 1)
 
+            if viewModel.hasExternalDiskConflict {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .foregroundStyle(theme.accentAmber)
+                    Text("File was modified externally (by an agent or another editor).")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Reload from Disk") {
+                        viewModel.reloadExternalDiskConflict()
+                    }
+                    .controlSize(.small)
+                    Button("Compare") {
+                        viewModel.compareExternalDiskConflict()
+                    }
+                    .controlSize(.small)
+                    Button("Keep Mine") {
+                        viewModel.dismissExternalDiskConflict()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(theme.accentAmber.opacity(0.14))
+                Rectangle().fill(theme.accentAmber.opacity(0.45)).frame(height: 1)
+            }
+
             if viewModel.documentMode == .markdown {
                 MarkdownFormattingToolbarView(viewModel: viewModel, theme: theme)
                 Rectangle()
@@ -1149,44 +1218,24 @@ struct StudioMainWindowView: View {
 
             Spacer(minLength: 8)
 
-            if let fileURL = viewModel.currentFileURL, viewModel.canPromoteToModule(fileURL) {
-                if viewModel.canCompareActiveWithModuleBaseline {
-                    Button {
-                        viewModel.compareWithModuleBaseline(sandboxURL: fileURL)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "square.on.square.dashed")
-                                .font(.system(size: 9.5))
-                            Text("Diff Baseline")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.accentAmber.opacity(0.14))
-                        .foregroundStyle(theme.accentAmber)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Compare this sandbox draft against the module baseline")
-                }
-
+            if viewModel.canCompareActiveFileWithBaseBranch {
                 Button {
-                    viewModel.openPromoteSheet(for: fileURL)
+                    viewModel.compareActiveFileWithBaseBranch()
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: "arrow.up.forward.square")
+                        Image(systemName: "square.on.square.dashed")
                             .font(.system(size: 9.5))
-                        Text("Promote")
+                        Text("vs \(viewModel.gitSnapshot.baseBranchName)")
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(theme.accentNominal.opacity(0.16))
-                    .foregroundStyle(theme.accentNominal)
+                    .background(theme.accentAmber.opacity(0.14))
+                    .foregroundStyle(theme.accentAmber)
                     .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
                 }
                 .buttonStyle(.plain)
-                .help("Promote sandbox draft into module root with an atomic Git commit")
+                .help("Compare this file against \(viewModel.gitSnapshot.baseBranchName)")
             }
 
             if viewModel.isGitRepository, let lastCommit = viewModel.activeFileLastCommit, !lastCommit.shortHash.isEmpty {
@@ -1194,19 +1243,15 @@ struct StudioMainWindowView: View {
                     viewModel.openProvenancePopover()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: lastCommit.isPromoteCommit ? "arrow.up.forward.circle.fill" : "clock.arrow.circlepath")
+                        Image(systemName: "clock.arrow.circlepath")
                             .font(.system(size: 9.5))
                         Text(lastCommit.shortHash)
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        if lastCommit.isPromoteCommit {
-                            Text("PROMOTED")
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        }
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background((lastCommit.isPromoteCommit ? theme.accentNominal : theme.accent).opacity(0.13))
-                    .foregroundStyle(lastCommit.isPromoteCommit ? theme.accentNominal : theme.accent)
+                    .background(theme.accent.opacity(0.13))
+                    .foregroundStyle(theme.accent)
                     .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
                 }
                 .buttonStyle(.plain)
@@ -1593,6 +1638,10 @@ struct StudioMainWindowView: View {
                             idealHeight: viewModel.sqlWorkbenchMode == .split ? 290 : 240,
                             maxHeight: viewModel.sqlWorkbenchMode == .split ? 460 : 380
                         )
+                    } else if viewModel.isCodeLensDrawerVisible {
+                        Divider()
+                        CodeLensDrawerView(viewModel: viewModel)
+                            .frame(minHeight: 200, idealHeight: 270, maxHeight: 420)
                     }
                 }
             }
@@ -1761,6 +1810,23 @@ struct StudioMainWindowView: View {
                     }
                 }
                 .fixedSize()
+
+                Button {
+                    viewModel.toggleCodeLensDrawer()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "scope")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Lens")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(viewModel.isCodeLensDrawerVisible ? theme.accent : nil)
+                .controlSize(.small)
+                .pointingHandCursor()
+                .help("Toggle Code Lens & Step-Scrubbing Diff Drawer")
 
                 if viewModel.documentMode.supportsCompareMode {
                     Divider()
@@ -2181,11 +2247,19 @@ struct StudioMainWindowView: View {
                 backdrop: viewModel.canvasBackdrop,
                 zoomFitNonce: viewModel.zoomFitNonce,
                 reloadNonce: viewModel.previewReloadNonce,
+                highlightedSourceLine: viewModel.highlightedDiagramSourceLine,
                 resolveHit: { hit in
                     viewModel.resolveDiagramHit(hit)
                 },
                 onNavigateToLocation: { location in
+                    viewModel.syncStepFromDiagramClick(sourceLine: location.line, bpmnElementID: nil)
                     viewModel.navigateToDiagramSource(location)
+                },
+                onAddReviewComment: { anchor in
+                    viewModel.startReviewComment(kind: .diagramElement, anchor: anchor)
+                },
+                onAskBranchChat: { anchor in
+                    viewModel.askBranchChatAboutElement(anchor: anchor)
                 },
                 onReloadRequested: {
                     viewModel.reloadDiagramPreview()
@@ -2299,6 +2373,7 @@ struct StudioMainWindowView: View {
                     onNavigateToLine: { line, label in
                         viewModel.navigateToSourceLine(line, label: label)
                     },
+                    highlightedElementID: viewModel.highlightedBPMNElementID,
                     onReloadRequested: {
                         viewModel.reloadDiagramPreview()
                     },
@@ -2429,6 +2504,8 @@ struct StudioMainWindowView: View {
                 contentRevision: viewModel.webPreviewRevision,
                 embeddedDiagramsJSON: viewModel.markdownEmbeddedDiagramsJSON,
                 embeddedDiagramsRevision: viewModel.markdownEmbeddedDiagramsRevision,
+                walkthroughJSON: viewModel.markdownWalkthroughJSON,
+                walkthroughRevision: viewModel.markdownWalkthroughRevision,
                 documentIdentity: viewModel.activeDocumentIdentity,
                 documentURL: viewModel.currentFileURL,
                 workspaceRootURL: viewModel.workspaceFolderURL,
@@ -2442,6 +2519,17 @@ struct StudioMainWindowView: View {
                     if viewModel.confirmDiscardIfDirty() {
                         viewModel.openFile(at: linkedURL)
                     }
+                },
+                onOpenCodePeek: { repoAlias, relPath, line in
+                    viewModel.openCodePeekTarget(repoAlias: repoAlias, relativePath: relPath, line: line)
+                },
+                onOpenLens: { lensID in
+                    viewModel.isCodeLensDrawerVisible = true
+                    viewModel.selectedLensID = lensID
+                    viewModel.refreshCodeLensDiff()
+                },
+                onCommentAnchor: { kind, anchor in
+                    viewModel.startReviewComment(kind: kind, anchor: anchor)
                 },
                 onZoomChangedFromViewport: { newZoom in
                     viewModel.zoomPercent = newZoom

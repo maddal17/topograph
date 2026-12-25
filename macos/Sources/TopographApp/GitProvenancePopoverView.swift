@@ -18,15 +18,6 @@ struct GitProvenancePopoverView: View {
                 Text("File Git Provenance")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                if viewModel.activeFileProvenance?.isPromotedAhead == true {
-                    Text("PROMOTED AHEAD")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.accentNominal.opacity(0.18))
-                        .foregroundStyle(theme.accentNominal)
-                        .clipShape(Capsule())
-                }
             }
 
             Divider()
@@ -41,16 +32,11 @@ struct GitProvenancePopoverView: View {
                 .padding(.vertical, 8)
             } else if let prov = viewModel.activeFileProvenance {
                 if let latest = prov.latestCommit {
-                    commitCard(title: "Latest Commit", commit: latest, highlight: latest.isPromoteCommit)
+                    commitCard(title: "Latest Commit", commit: latest, highlight: false)
                 } else {
                     Text("This file has not been committed yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
-
-                if let promote = prov.latestPromoteCommit,
-                   promote.hash != prov.latestCommit?.hash {
-                    commitCard(title: "Latest Sandbox Promotion", commit: promote, highlight: true)
                 }
 
                 if !prov.recentCommits.isEmpty {
@@ -70,8 +56,8 @@ struct GitProvenancePopoverView: View {
                                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .padding(.horizontal, 4)
                                             .padding(.vertical, 1)
-                                            .background((c.isPromoteCommit ? theme.accentNominal : theme.accent).opacity(0.14))
-                                            .foregroundStyle(c.isPromoteCommit ? theme.accentNominal : theme.accent)
+                                            .background(theme.accent.opacity(0.14))
+                                            .foregroundStyle(theme.accent)
                                             .clipShape(RoundedRectangle(cornerRadius: 3))
                                     }
                                     .buttonStyle(.plain)
@@ -117,6 +103,41 @@ struct GitProvenancePopoverView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            if !viewModel.activeFileLinkedSessions.isEmpty {
+                Divider()
+                Text("AGENT SESSIONS (WHY)")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(viewModel.activeFileLinkedSessions.prefix(4)) { s in
+                        Button {
+                            viewModel.isProvenancePopoverPresented = false
+                            viewModel.openSessionDetail(sessionID: s.sessionID)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(s.agent == .antigravity ? "AGY" : "CLAUDE")
+                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background((s.agent == .antigravity ? theme.accent : theme.accentAmber).opacity(0.16))
+                                    .foregroundStyle(s.agent == .antigravity ? theme.accent : theme.accentAmber)
+                                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                                Text(s.title)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(theme.primaryText)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
         .padding(14)
         .frame(width: 400)
@@ -147,12 +168,6 @@ struct GitProvenancePopoverView: View {
             Text(commit.subject)
                 .font(.system(size: 11.5, weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)
-
-            if let from = commit.promotedFrom {
-                Text("Promoted from: \(from)")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(theme.accentNominal)
-            }
 
             Text("\(commit.authorName) · \(commit.relativeDate) (\(commit.isoDate))")
                 .font(.system(size: 9.5))

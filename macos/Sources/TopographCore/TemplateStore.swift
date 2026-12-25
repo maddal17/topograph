@@ -893,6 +893,56 @@ public final class TemplateStore: Sendable {
             ```
             """,
             isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "walkthrough-board",
+            name: "Walkthrough Board",
+            kind: .markdown,
+            code: """
+            ---
+            type: walkthrough
+            title: Feature Architecture Walkthrough
+            ---
+
+            # Feature Architecture Walkthrough
+
+            > Branch-scoped RFC combining architecture diagrams, live `code_peek` snippets, evidence, and linked lenses.
+
+            ## 1. Flow Overview
+
+            ```plantuml
+            @startuml
+            !pragma layout smetana
+            Client -> Gateway : Request
+            Gateway -> Service : Handle
+            Service --> Client : Response
+            @enduml
+            ```
+
+            ## 2. Key Code Changes
+
+            ```code_peek
+            path: README.md
+            lines: 1-10
+            caption: Anchor a file in this workspace or a configured linkedRepo
+            ```
+
+            ## 3. Evidence
+
+            ```evidence
+            kind: log
+            title: Verification Notes
+            caption: Attach screenshots or outputs with `topograph attach`
+            content: Validation passed locally.
+            ```
+
+            ## 4. Go Deeper
+
+            ```go_deeper
+            [{"title": "Open Module README", "description": "Baseline architecture reference", "path": "README.md"}]
+            ```
+            """,
+            isBuiltIn: true
         )
     ]
 

@@ -41,6 +41,7 @@ echo "[2/6] Building TopographApp..."
 "$SWIFTC" "${COMMON_FLAGS[@]}" \
     -I "$MODULES_DIR" \
     "$BUILD_DIR/libTopographCore.a" \
+    -lsqlite3 \
     "$MACOS_DIR"/Sources/TopographApp/*.swift \
     -o "$BIN_DIR/TopographApp"
 
@@ -49,6 +50,7 @@ echo "[3/6] Building headless CLI (topograph)..."
     -parse-as-library \
     -I "$MODULES_DIR" \
     "$BUILD_DIR/libTopographCore.a" \
+    -lsqlite3 \
     "$MACOS_DIR"/Sources/TopographCLI/*.swift \
     -o "$BIN_DIR/topograph"
 
@@ -158,6 +160,7 @@ echo "[6/6] Building & running automated verification suite..."
     -parse-as-library \
     -I "$MODULES_DIR" \
     "$BUILD_DIR/libTopographCore.a" \
+    -lsqlite3 \
     "$MACOS_DIR"/Tests/TopographCoreTests/*.swift \
     -o "$BIN_DIR/topograph-tests"
 

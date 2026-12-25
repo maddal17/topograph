@@ -162,8 +162,11 @@ public enum TopographDiffRunner {
 public final class TopographMCPServer: @unchecked Sendable {
     private let renderService = PlantUMLRenderService()
     private let protocolVersion = "2024-11-05"
+    let traceStore: AgentTraceStore
 
-    public init() {}
+    public init(traceStore: AgentTraceStore = AgentTraceStore()) {
+        self.traceStore = traceStore
+    }
 
     public func runStdio() async -> Int32 {
         defer {
@@ -270,20 +273,20 @@ public final class TopographMCPServer: @unchecked Sendable {
         [
             [
                 "name": "topograph_workspace_catalog",
-                "description": "Scan a Topograph workspace folder and return common/, root sandbox/, and module canonical vs sandbox files, optional README frontmatter, paired baselines, and Git provenance.",
+                "description": "Scan a Topograph workspace folder and return common/, root common sandbox/, modules, optional README frontmatter, linkedRepos, and current Git branch metadata.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "workspace_path": ["type": "string", "description": "Absolute path to the workspace folder."],
                         "module": ["type": "string", "description": "Optional module folder name filter."],
-                        "include_git": ["type": "boolean", "description": "Include latest Git commit & promotion flags (default true)."]
+                        "include_git": ["type": "boolean", "description": "Include latest Git commit metadata (default true)."]
                     ],
                     "required": ["workspace_path"]
                 ]
             ],
             [
                 "name": "topograph_git_provenance",
-                "description": "Inspect exact Git commit provenance for a file (latest commit SHA, author, ISO date, subject, body, latest sandbox promote commit, and whether the file is promoted ahead of code).",
+                "description": "Inspect exact Git commit provenance for a file (latest commit SHA, author, ISO date, subject, body, and recent commit history).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -323,34 +326,17 @@ public final class TopographMCPServer: @unchecked Sendable {
             ],
             [
                 "name": "topograph_diff",
-                "description": "Run Topograph's structured diff engine on two files, OR pass sandbox_path + workspace_path to auto-compare against the parent module baseline.",
+                "description": "Run Topograph's structured diff engine on two files, OR pass base_branch + file_path + workspace_path to compare the working file against the base branch (e.g. main).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "base_path": ["type": "string", "description": "Absolute path to base/old file."],
                         "target_path": ["type": "string", "description": "Absolute path to target/new file."],
-                        "sandbox_path": ["type": "string", "description": "Absolute path to a file inside <module>/<sandbox>/ to auto-pair against <module>/<file>."],
-                        "workspace_path": ["type": "string", "description": "Workspace root path (used with sandbox_path)."],
+                        "file_path": ["type": "string", "description": "Workspace-relative or absolute path to compare against base_branch."],
+                        "base_branch": ["type": "string", "description": "Git base branch to compare against (default main)."],
+                        "workspace_path": ["type": "string", "description": "Workspace root path (used with file_path + base_branch)."],
                         "format": ["type": "string", "enum": ["json", "markdown"], "description": "Summary format (default json)."]
                     ]
-                ]
-            ],
-            [
-                "name": "topograph_promote_sandbox",
-                "description": "Promote one or more files from <module>/<sandbox>/ into <module>/ (preserving the sandbox folder) and optionally create an atomic Git commit promote(<module>): ... with Promoted-From trailer.",
-                "inputSchema": [
-                    "type": "object",
-                    "properties": [
-                        "workspace_path": ["type": "string", "description": "Absolute path to workspace root."],
-                        "paths": [
-                            "type": "array",
-                            "items": ["type": "string"],
-                            "description": "Absolute paths to sandbox files or directories to promote."
-                        ],
-                        "summary": ["type": "string", "description": "Short commit summary without promote() prefix."],
-                        "create_commit": ["type": "boolean", "description": "Create atomic Git promotion commit (default true)."]
-                    ],
-                    "required": ["workspace_path", "paths"]
                 ]
             ],
             [
@@ -399,7 +385,7 @@ public final class TopographMCPServer: @unchecked Sendable {
                     "properties": [:]
                 ]
             ]
-        ]
+        ] + agentAndReviewToolDefinitions()
     }
 
     // MARK: - Tool Dispatch
@@ -439,21 +425,17 @@ public final class TopographMCPServer: @unchecked Sendable {
                         "isoDate": c.isoDate,
                         "relativeDate": c.relativeDate,
                         "subject": c.subject,
-                        "body": c.body,
-                        "isPromoteCommit": c.isPromoteCommit,
-                        "promotedFrom": c.promotedFrom as Any
+                        "body": c.body
                     ]
                 }
                 var payload: [String: Any] = [
                     "ok": true,
                     "relativePath": prov.relativePath,
                     "branch": snap.branchName,
-                    "isPromotedAhead": prov.isPromotedAhead,
                     "recentCommits": prov.recentCommits.map(mapCommit)
                 ]
                 if let ws = prov.workingStatus { payload["workingStatus"] = ws.rawValue }
                 if let latest = prov.latestCommit { payload["latestCommit"] = mapCommit(latest) }
-                if let promote = prov.latestPromoteCommit { payload["latestPromoteCommit"] = mapCommit(promote) }
                 return toolJSON(payload)
 
             case "topograph_validate":
@@ -621,75 +603,31 @@ public final class TopographMCPServer: @unchecked Sendable {
                 let outFormat = (arguments["format"] as? String ?? "json").lowercased()
                 let baseURL: URL
                 let targetURL: URL
-                if let sandboxPath = arguments["sandbox_path"] as? String, !sandboxPath.isEmpty {
-                    let sURL = expandURL(sandboxPath)
-                    let wsURL = (arguments["workspace_path"] as? String).map(expandURL)
-                        ?? findWorkspaceRoot(startingFrom: sURL.deletingLastPathComponent())
-                    let (cfg, _) = TopographLintConfig.load(workspaceURL: wsURL)
-                    guard let counterpart = WorkspaceTopology.counterpartURL(for: sURL, workspaceURL: wsURL, config: cfg),
-                          counterpart.isSandboxToCanonical else {
-                        return toolError("'\(sandboxPath)' is not inside a module sandbox folder (<module>/\(cfg.sandboxFolderName)/<file>).")
-                    }
-                    guard counterpart.exists else {
-                        let targetSource = try String(contentsOf: sURL, encoding: .utf8)
-                        let mode = BPMNSupport.detectMode(for: sURL, content: targetSource)
-                        let res = TopographDiffRunner.diffSources(
-                            baseSource: "",
-                            targetSource: targetSource,
-                            baseLabel: "\(counterpart.relativePath) (new — no baseline)",
-                            targetLabel: sURL.lastPathComponent,
-                            mode: mode
-                        )
-                        return outFormat == "markdown" ? toolText(res.toMarkdown()) : toolJSON(res.toDictionary())
-                    }
-                    baseURL = counterpart.url
-                    targetURL = sURL
-                } else if let bp = arguments["base_path"] as? String, let tp = arguments["target_path"] as? String {
+                if let bp = arguments["base_path"] as? String, let tp = arguments["target_path"] as? String {
                     baseURL = expandURL(bp)
                     targetURL = expandURL(tp)
+                    let res = try TopographDiffRunner.diffFiles(baseURL: baseURL, targetURL: targetURL)
+                    return outFormat == "markdown" ? toolText(res.toMarkdown()) : toolJSON(res.toDictionary())
+                } else if let fp = arguments["file_path"] as? String, !fp.isEmpty {
+                    let wsURL = (arguments["workspace_path"] as? String).map(expandURL)
+                        ?? findWorkspaceRoot(startingFrom: expandURL(fp).deletingLastPathComponent())
+                    let baseBranch = GitService.detectBaseBranch(repoRootURL: wsURL, preferred: arguments["base_branch"] as? String)
+                    let fileURL = fp.hasPrefix("/") ? expandURL(fp) : wsURL.appendingPathComponent(fp).standardizedFileURL
+                    let rel = GitService.relativePath(for: fileURL, repoRootURL: wsURL) ?? fp
+                    let baseSource = GitService.fileContentAtRevision(revision: baseBranch, relativePath: rel, repoRootURL: wsURL) ?? ""
+                    let targetSource = try String(contentsOf: fileURL, encoding: .utf8)
+                    let mode = BPMNSupport.detectMode(for: fileURL, content: targetSource)
+                    let res = TopographDiffRunner.diffSources(
+                        baseSource: baseSource,
+                        targetSource: targetSource,
+                        baseLabel: "\(rel) (\(baseBranch))",
+                        targetLabel: "\(rel) (current)",
+                        mode: mode
+                    )
+                    return outFormat == "markdown" ? toolText(res.toMarkdown()) : toolJSON(res.toDictionary())
                 } else {
-                    return toolError("Provide either ('base_path' and 'target_path') or 'sandbox_path'.")
+                    return toolError("Provide either ('base_path' and 'target_path') or ('file_path' and optional 'base_branch').")
                 }
-                let res = try TopographDiffRunner.diffFiles(baseURL: baseURL, targetURL: targetURL)
-                return outFormat == "markdown" ? toolText(res.toMarkdown()) : toolJSON(res.toDictionary())
-
-            case "topograph_promote_sandbox":
-                guard let wsPath = arguments["workspace_path"] as? String, !wsPath.isEmpty,
-                      let paths = arguments["paths"] as? [String], !paths.isEmpty else {
-                    return toolError("Missing required arguments 'workspace_path' and 'paths'.")
-                }
-                let wsURL = expandURL(wsPath)
-                let (cfg, _) = TopographLintConfig.load(workspaceURL: wsURL)
-                let urls = paths.map { p -> URL in
-                    let expanded = (p as NSString).expandingTildeInPath
-                    return expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded).standardizedFileURL : wsURL.appendingPathComponent(expanded).standardizedFileURL
-                }
-                let summary = arguments["summary"] as? String
-                let createCommit = (arguments["create_commit"] as? Bool) ?? true
-                let result = try GitService.promoteSandboxFiles(
-                    sandboxFileURLs: urls,
-                    workspaceRoot: wsURL,
-                    sandboxFolderName: cfg.sandboxFolderName,
-                    summary: summary,
-                    createCommit: createCommit
-                )
-                var payload: [String: Any] = [
-                    "ok": true,
-                    "promotedCount": result.promotedFiles.count,
-                    "promotedFiles": result.promotedFiles.map { pair in
-                        [
-                            "from": pair.sourceRelativePath,
-                            "to": pair.destinationRelativePath,
-                            "module": pair.moduleName,
-                            "replacedExistingBaseline": pair.replacedExistingBaseline
-                        ]
-                    },
-                    "warnings": result.warnings
-                ]
-                if let h = result.commitHash { payload["commitHash"] = h }
-                if let sh = result.commitShortHash { payload["commitShortHash"] = sh }
-                if let s = result.commitSubject { payload["commitSubject"] = s }
-                return toolJSON(payload)
 
             case "topograph_impact_map":
                 guard let wsPath = arguments["workspace_path"] as? String, !wsPath.isEmpty else {
@@ -775,6 +713,9 @@ public final class TopographMCPServer: @unchecked Sendable {
                 return toolJSON(["ok": true, "count": list.count, "templates": list])
 
             default:
+                if let handled = callAgentAndReviewTool(name: name, arguments: arguments) {
+                    return handled
+                }
                 return toolError("Unknown tool '\(name)'.")
             }
         } catch {
@@ -784,7 +725,7 @@ public final class TopographMCPServer: @unchecked Sendable {
 
     // MARK: - Helpers
 
-    private func expandURL(_ path: String) -> URL {
+    func expandURL(_ path: String) -> URL {
         URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
     }
 
@@ -803,8 +744,8 @@ public final class TopographMCPServer: @unchecked Sendable {
         return dir.standardizedFileURL
     }
 
-    private func toolJSON(_ object: [String: Any], isError: Bool = false) -> [String: Any] {
-        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
+    func toolJSON(_ object: [String: Any], isError: Bool = false) -> [String: Any] {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
         let text = String(data: data, encoding: .utf8) ?? "{}"
         return [
             "content": [["type": "text", "text": text]],
@@ -812,20 +753,20 @@ public final class TopographMCPServer: @unchecked Sendable {
         ]
     }
 
-    private func toolText(_ text: String, isError: Bool = false) -> [String: Any] {
+    func toolText(_ text: String, isError: Bool = false) -> [String: Any] {
         [
             "content": [["type": "text", "text": text]],
             "isError": isError
         ]
     }
 
-    private func toolError(_ message: String) -> [String: Any] {
+    func toolError(_ message: String) -> [String: Any] {
         toolText("Error: \(message)", isError: true)
     }
 
     private func makeResultResponse(id: Any, result: [String: Any]) -> Data {
         let payload: [String: Any] = ["jsonrpc": "2.0", "id": id, "result": result]
-        return (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data()
+        return (try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])) ?? Data()
     }
 
     private func makeErrorResponse(id: Any, code: Int, message: String) -> Data {
@@ -834,7 +775,7 @@ public final class TopographMCPServer: @unchecked Sendable {
             "id": id,
             "error": ["code": code, "message": message]
         ]
-        return (try? JSONSerialization.data(withJSONObject: payload, options: [])) ?? Data()
+        return (try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])) ?? Data()
     }
 
     private func writeResponseLine(_ data: Data) -> Bool {

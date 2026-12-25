@@ -169,6 +169,17 @@ struct WelcomeStartView: View {
                     }
 
                     WelcomeActionCard(
+                        title: "New Git Project…",
+                        subtitle: "Scaffold a repo with tailored README, defaults & AI setup",
+                        shortcut: "⌃⌘N",
+                        systemImage: "sparkles.rectangle.stack",
+                        isPrimary: false,
+                        theme: theme
+                    ) {
+                        viewModel.openNewProjectSheet()
+                    }
+
+                    WelcomeActionCard(
                         title: "Open Another Folder…",
                         subtitle: "Switch to a different workspace folder",
                         shortcut: "⇧⌘O",
@@ -197,11 +208,22 @@ struct WelcomeStartView: View {
                     spacing: 12
                 ) {
                     WelcomeActionCard(
+                        title: "New Git Project…",
+                        subtitle: "Scaffold a repo with tailored README, defaults & AI setup",
+                        shortcut: "⌃⌘N",
+                        systemImage: "sparkles.rectangle.stack",
+                        isPrimary: true,
+                        theme: theme
+                    ) {
+                        viewModel.openNewProjectSheet()
+                    }
+
+                    WelcomeActionCard(
                         title: "Open Folder…",
                         subtitle: "Explore diagrams, specs, and Git changes",
                         shortcut: "⇧⌘O",
                         systemImage: "folder.badge.plus",
-                        isPrimary: true,
+                        isPrimary: false,
                         theme: theme
                     ) {
                         viewModel.openFolderPanel()

@@ -14,7 +14,8 @@ let package = Package(
     targets: [
         .target(
             name: "TopographCore",
-            path: "Sources/TopographCore"
+            path: "Sources/TopographCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .executableTarget(
             name: "TopographApp",

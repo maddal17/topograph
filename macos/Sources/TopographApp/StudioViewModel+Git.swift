@@ -154,6 +154,7 @@ extension StudioViewModel {
         }
 
         let previousHeadHash = gitSnapshot.recentCommits.first?.hash
+        let previousBranchName = gitSnapshot.branchName
         gitRefreshTask?.cancel()
         isLoadingGit = true
 
@@ -169,6 +170,9 @@ extension StudioViewModel {
             self.gitSnapshot = snapshot
             self.isLoadingGit = false
             self.refreshActiveFileGitHistory()
+            if previousBranchName != snapshot.branchName && self.isBranchChatVisible {
+                self.loadBranchChatsForCurrentBranch()
+            }
         }
     }
 
@@ -740,7 +744,7 @@ extension StudioViewModel {
         return true
     }
 
-    private func reloadActiveFileFromDiskIfClean() {
+    func reloadActiveFileFromDiskIfClean() {
         guard let url = currentFileURL, !isDirty else { return }
         if FileManager.default.fileExists(atPath: url.path) {
             openFile(at: url, historyBehavior: .preserve, asPreview: true)

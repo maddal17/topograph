@@ -4,7 +4,9 @@ public enum TopographCLI {
     public static let version = "2.0.0"
 
     private static let handledSubcommands: Set<String> = [
-        "render", "validate", "encode", "templates", "extract-ddl", "diff", "promote", "provenance", "impact", "mcp", "help", "--help", "-h", "--version", "-v"
+        "render", "validate", "encode", "templates", "extract-ddl", "diff", "branch", "init", "blueprint", "provenance", "impact", "mcp",
+        "setup", "doctor", "status", "uninstall-agent", "hook", "open", "traces", "attach",
+        "help", "--help", "-h", "--version", "-v"
     ]
 
     public static func shouldHandle(arguments: [String]) -> Bool {
@@ -141,11 +143,36 @@ public enum TopographCLI {
         public var jsonOutput: Bool
     }
 
-    public struct PromoteCommandOptions: Sendable, Equatable {
-        public var paths: [String]
+    public struct BranchCommandOptions: Sendable, Equatable {
+        public var action: String
         public var workspacePath: String?
-        public var message: String?
-        public var createCommit: Bool
+        public var issueID: String?
+        public var summary: String?
+        public var branchName: String?
+        public var baseBranch: String?
+        public var targetBranch: String?
+        public var squash: Bool
+        public var deleteSource: Bool
+        public var force: Bool
+        public var jsonOutput: Bool
+    }
+
+    public struct InitCommandOptions: Sendable, Equatable {
+        public var targetDirectory: String
+        public var projectName: String?
+        public var issuePrefix: String?
+        public var baseBranch: String?
+        public var goal: String?
+        public var modules: [String]
+        public var includeStarterDiagram: Bool
+        public var jsonOutput: Bool
+    }
+
+    public struct BlueprintCommandOptions: Sendable, Equatable {
+        public var workspacePath: String?
+        public var projectName: String?
+        public var issuePrefix: String?
+        public var baseBranch: String?
         public var jsonOutput: Bool
     }
 
@@ -169,10 +196,13 @@ public enum TopographCLI {
         case templates(TemplatesCommandOptions)
         case extractDDL(ExtractDDLCommandOptions)
         case diff(DiffCommandOptions)
-        case promote(PromoteCommandOptions)
+        case branch(BranchCommandOptions)
+        case initProject(InitCommandOptions)
+        case blueprint(BlueprintCommandOptions)
         case provenance(ProvenanceCommandOptions)
         case impact(ImpactCommandOptions)
         case mcp
+        case agentCommand(AgentCLICommand)
         case help
         case version
     }
@@ -225,14 +255,20 @@ public enum TopographCLI {
             return try parseExtractDDL(tail)
         case "diff":
             return try parseDiff(tail)
-        case "promote":
-            return try parsePromote(tail)
+        case "branch":
+            return try parseBranch(tail)
+        case "init":
+            return try parseInit(tail)
+        case "blueprint":
+            return try parseBlueprint(tail)
         case "provenance":
             return try parseProvenance(tail)
         case "impact":
             return try parseImpact(tail)
         case "mcp":
             return .mcp
+        case "setup", "doctor", "status", "uninstall-agent", "hook", "open", "traces", "attach":
+            return try parseAgentSubcommand(subcommand, args: tail)
         default:
             throw CLIParseError.invalidArguments("Unknown subcommand '\(arguments[1])'. Run `topograph --help` for usage.")
         }
@@ -558,35 +594,46 @@ public enum TopographCLI {
         return .diff(DiffCommandOptions(basePath: positionals[0], targetPath: positionals[1], outputFormat: format, jsonOutput: jsonOutput))
     }
 
-    private static func parsePromote(_ args: [String]) throws -> CLICommand {
-        var paths: [String] = []
-        var workspacePath: String?
-        var message: String?
-        var createCommit = true
-        var jsonOutput = false
-        var idx = 0
+    private static func parseBranch(_ args: [String]) throws -> CLICommand {
+        guard let first = args.first else {
+            throw CLIParseError.invalidArguments("Usage: topograph branch list|create|switch|merge|delete [options]")
+        }
+        let action = first.lowercased()
+        if action == "-h" || action == "--help" { return .help }
+        var opts = BranchCommandOptions(
+            action: action,
+            workspacePath: nil,
+            issueID: nil,
+            summary: nil,
+            branchName: nil,
+            baseBranch: nil,
+            targetBranch: nil,
+            squash: false,
+            deleteSource: false,
+            force: false,
+            jsonOutput: false
+        )
+        var idx = 1
         while idx < args.count {
             let arg = args[idx]
             switch arg {
             case "-h", "--help": return .help
-            case "--workspace", "-w":
-                workspacePath = try requireValue(for: arg, args: args, idx: &idx)
-            case "--message", "-m":
-                message = try requireValue(for: arg, args: args, idx: &idx)
-            case "--no-commit":
-                createCommit = false
-            case "--json":
-                jsonOutput = true
+            case "--workspace", "-w": opts.workspacePath = try requireValue(for: arg, args: args, idx: &idx)
+            case "--issue", "--epic": opts.issueID = try requireValue(for: arg, args: args, idx: &idx)
+            case "--summary", "-s": opts.summary = try requireValue(for: arg, args: args, idx: &idx)
+            case "--base": opts.baseBranch = try requireValue(for: arg, args: args, idx: &idx)
+            case "--target", "--into": opts.targetBranch = try requireValue(for: arg, args: args, idx: &idx)
+            case "--squash": opts.squash = true
+            case "--delete-source": opts.deleteSource = true
+            case "--force": opts.force = true
+            case "--json": opts.jsonOutput = true
             default:
-                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `promote`.") }
-                paths.append(arg)
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `branch`.") }
+                opts.branchName = arg
             }
             idx += 1
         }
-        guard !paths.isEmpty else {
-            throw CLIParseError.invalidArguments("Usage: topograph promote <sandbox-file-or-dir>... [--workspace <dir>] [--message <msg>] [--no-commit] [--json]")
-        }
-        return .promote(PromoteCommandOptions(paths: paths, workspacePath: workspacePath, message: message, createCommit: createCommit, jsonOutput: jsonOutput))
+        return .branch(opts)
     }
 
     private static func parseProvenance(_ args: [String]) throws -> CLICommand {
@@ -731,8 +778,12 @@ public enum TopographCLI {
                 return executeExtractDDL(opts)
             case .diff(let opts):
                 return executeDiff(opts)
-            case .promote(let opts):
-                return executePromote(opts)
+            case .branch(let opts):
+                return executeBranch(opts)
+            case .initProject(let opts):
+                return executeInit(opts)
+            case .blueprint(let opts):
+                return executeBlueprint(opts)
             case .provenance(let opts):
                 return executeProvenance(opts)
             case .impact(let opts):
@@ -740,6 +791,8 @@ public enum TopographCLI {
             case .mcp:
                 let server = TopographMCPServer()
                 return await server.runStdio()
+            case .agentCommand(let cmd):
+                return executeAgentCommand(cmd, stdinData: stdinData)
             }
         } catch {
             return handleError(error, jsonOutput: wantsJSON)
@@ -1050,47 +1103,209 @@ public enum TopographCLI {
         }
     }
 
-    private static func executePromote(_ opts: PromoteCommandOptions) -> Int32 {
+    private static func executeBranch(_ opts: BranchCommandOptions) -> Int32 {
         do {
             let cwdURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
             let wsURL = opts.workspacePath.map {
                 URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
             } ?? cwdURL
-            let (cfg, _) = TopographLintConfig.load(workspaceURL: wsURL)
-            let urls = opts.paths.map { raw -> URL in
-                let exp = (raw as NSString).expandingTildeInPath
-                return exp.hasPrefix("/") ? URL(fileURLWithPath: exp).standardizedFileURL : wsURL.appendingPathComponent(exp).standardizedFileURL
+
+            switch opts.action {
+            case "list":
+                let list = GitService.listBranches(repoRootURL: wsURL, baseBranch: opts.baseBranch)
+                if opts.jsonOutput {
+                    printJSON(["ok": true, "count": list.count, "branches": list.map { $0.toDictionary() }])
+                } else {
+                    for b in list {
+                        let mark = b.isCurrent ? "* " : "  "
+                        print("\(mark)\(b.displayTitle)  [\(b.name)]  (+\(b.aheadOfBase)/-\(b.behindBase))")
+                    }
+                }
+                return 0
+            case "create":
+                guard let issueID = opts.issueID, let summary = opts.summary else {
+                    throw CLIParseError.invalidArguments("Usage: topograph branch create --issue MAD-544 --summary \"Short English summary\" [--base main] [--workspace <dir>] [--json]")
+                }
+                let created = try GitService.createFeatureBranch(issueID: issueID, summary: summary, baseBranch: opts.baseBranch, checkout: true, repoRootURL: wsURL)
+                if opts.jsonOutput {
+                    printJSON(["ok": true, "branch": created.toDictionary()])
+                } else {
+                    print("Created & checked out \(created.displayTitle) [\(created.name)]")
+                }
+                return 0
+            case "switch", "checkout":
+                guard let name = opts.branchName else {
+                    throw CLIParseError.invalidArguments("Usage: topograph branch switch <branch-name> [--workspace <dir>]")
+                }
+                let res = GitService.checkoutBranch(name, createNew: false, repoRootURL: wsURL)
+                if !res.succeeded { throw CLIExecutionError.ioError(res.displayMessage) }
+                if opts.jsonOutput { printJSON(["ok": true, "branch": name]) } else { print("Switched to \(name)") }
+                return 0
+            case "merge":
+                guard let name = opts.branchName else {
+                    throw CLIParseError.invalidArguments("Usage: topograph branch merge <source-branch> [--into main] [--squash] [--delete-source] [--workspace <dir>]")
+                }
+                let res = GitService.mergeBranch(sourceBranch: name, into: opts.targetBranch, squash: opts.squash, deleteSource: opts.deleteSource, repoRootURL: wsURL)
+                if !res.succeeded { throw CLIExecutionError.ioError(res.displayMessage) }
+                if opts.jsonOutput { printJSON(["ok": true, "merged": name]) } else { print("Merged \(name)") }
+                return 0
+            case "delete":
+                guard let name = opts.branchName else {
+                    throw CLIParseError.invalidArguments("Usage: topograph branch delete <branch-name> [--force] [--workspace <dir>]")
+                }
+                let res = GitService.deleteBranch(name, force: opts.force, repoRootURL: wsURL)
+                if !res.succeeded { throw CLIExecutionError.ioError(res.displayMessage) }
+                if opts.jsonOutput { printJSON(["ok": true, "deleted": name]) } else { print("Deleted \(name)") }
+                return 0
+            default:
+                throw CLIParseError.invalidArguments("Unknown branch action '\(opts.action)'. Expected list|create|switch|merge|delete.")
             }
-            let result = try GitService.promoteSandboxFiles(
-                sandboxFileURLs: urls,
-                workspaceRoot: wsURL,
-                sandboxFolderName: cfg.sandboxFolderName,
-                summary: opts.message,
-                createCommit: opts.createCommit
+        } catch {
+            return handleError(error, jsonOutput: opts.jsonOutput)
+        }
+    }
+
+    private static func parseInit(_ args: [String]) throws -> CLICommand {
+        var targetDir: String?
+        var projectName: String?
+        var issuePrefix: String?
+        var baseBranch: String?
+        var goal: String?
+        var modules: [String] = []
+        var includeStarter = true
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--name": projectName = try requireValue(for: arg, args: args, idx: &idx)
+            case "--prefix": issuePrefix = try requireValue(for: arg, args: args, idx: &idx)
+            case "--base": baseBranch = try requireValue(for: arg, args: args, idx: &idx)
+            case "--goal": goal = try requireValue(for: arg, args: args, idx: &idx)
+            case "--modules":
+                let raw = try requireValue(for: arg, args: args, idx: &idx)
+                modules.append(contentsOf: WorkspaceProjectBlueprint.parseModulesList(raw))
+            case "--no-starter": includeStarter = false
+            case "--json": jsonOutput = true
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `init`.") }
+                targetDir = arg
+            }
+            idx += 1
+        }
+        guard let targetDir, !targetDir.isEmpty else {
+            throw CLIParseError.invalidArguments("Usage: topograph init <target-dir> [--name <name>] [--prefix <MAD>] [--base <main>] [--modules <a,b>] [--goal <text>] [--no-starter] [--json]")
+        }
+        return .initProject(InitCommandOptions(
+            targetDirectory: targetDir,
+            projectName: projectName,
+            issuePrefix: issuePrefix,
+            baseBranch: baseBranch,
+            goal: goal,
+            modules: modules,
+            includeStarterDiagram: includeStarter,
+            jsonOutput: jsonOutput
+        ))
+    }
+
+    private static func parseBlueprint(_ args: [String]) throws -> CLICommand {
+        var workspacePath: String?
+        var projectName: String?
+        var issuePrefix: String?
+        var baseBranch: String?
+        var jsonOutput = false
+        var idx = 0
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "-h", "--help": return .help
+            case "--workspace", "-w": workspacePath = try requireValue(for: arg, args: args, idx: &idx)
+            case "--name": projectName = try requireValue(for: arg, args: args, idx: &idx)
+            case "--prefix": issuePrefix = try requireValue(for: arg, args: args, idx: &idx)
+            case "--base": baseBranch = try requireValue(for: arg, args: args, idx: &idx)
+            case "--json": jsonOutput = true
+            default:
+                if arg.hasPrefix("-") { throw CLIParseError.invalidArguments("Unknown flag '\(arg)' for `blueprint`.") }
+                workspacePath = arg
+            }
+            idx += 1
+        }
+        return .blueprint(BlueprintCommandOptions(
+            workspacePath: workspacePath,
+            projectName: projectName,
+            issuePrefix: issuePrefix,
+            baseBranch: baseBranch,
+            jsonOutput: jsonOutput
+        ))
+    }
+
+    private static func executeInit(_ opts: InitCommandOptions) -> Int32 {
+        do {
+            let targetURL = URL(fileURLWithPath: (opts.targetDirectory as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+            let parentURL = targetURL.deletingLastPathComponent()
+            let folderName = targetURL.lastPathComponent
+            let name = (opts.projectName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? opts.projectName!
+                : folderName.replacingOccurrences(of: "-", with: " ").capitalized
+            let projectOpts = WorkspaceProjectOptions(
+                projectName: name,
+                folderName: folderName,
+                parentDirectoryURL: parentURL,
+                issueIDPrefix: opts.issuePrefix ?? "MAD",
+                defaultBaseBranch: opts.baseBranch ?? "main",
+                projectGoal: opts.goal ?? "",
+                initialModules: opts.modules,
+                includeStarterDiagram: opts.includeStarterDiagram
             )
+            let result = try WorkspaceProjectScaffolder.createProject(projectOpts)
             if opts.jsonOutput {
-                var payload: [String: Any] = [
-                    "ok": true,
-                    "promotedCount": result.promotedFiles.count,
-                    "promotedFiles": result.promotedFiles.map { ["from": $0.sourceRelativePath, "to": $0.destinationRelativePath, "module": $0.moduleName, "replacedExistingBaseline": $0.replacedExistingBaseline] },
-                    "warnings": result.warnings
-                ]
-                if let h = result.commitHash { payload["commitHash"] = h }
-                if let sh = result.commitShortHash { payload["commitShortHash"] = sh }
-                if let s = result.commitSubject { payload["commitSubject"] = s }
+                var payload = result.toDictionary()
+                payload["ok"] = true
                 printJSON(payload)
             } else {
-                for p in result.promotedFiles {
-                    print("Promoted \(p.sourceRelativePath) → \(p.destinationRelativePath)")
-                }
-                if let sh = result.commitShortHash, let s = result.commitSubject {
-                    print("Committed \(sh): \(s)")
+                print("Initialized Topograph Git project at \(result.projectURL.path) (base: \(result.baseBranch))")
+                for file in result.createdRelativePaths {
+                    print("  + \(file)")
                 }
             }
             return 0
         } catch {
             return handleError(error, jsonOutput: opts.jsonOutput)
         }
+    }
+
+    private static func executeBlueprint(_ opts: BlueprintCommandOptions) -> Int32 {
+        let wsURL = opts.workspacePath.map {
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        }
+        let cfg = wsURL.map { TopographLintConfig.load(workspaceURL: $0).config }
+        let projectName = opts.projectName ?? wsURL?.lastPathComponent ?? "Topograph Workspace"
+        let prefix = opts.issuePrefix ?? "MAD"
+        let base = opts.baseBranch ?? cfg?.defaultBaseBranch ?? "main"
+        let readmeExists = wsURL.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("README.md").path) }
+        if opts.jsonOutput {
+            var payload = WorkspaceProjectBlueprint.canonicalBlueprintDictionary(
+                projectName: projectName,
+                issueIDPrefix: prefix,
+                baseBranch: base,
+                linkedRepos: cfg?.linkedRepos ?? [:],
+                workspacePath: wsURL?.path,
+                readmeExists: readmeExists
+            )
+            if let wsURL {
+                payload["readmePath"] = wsURL.appendingPathComponent("README.md").path
+            }
+            printJSON(payload)
+        } else {
+            print(WorkspaceProjectBlueprint.canonicalBlueprintMarkdown(
+                projectName: projectName,
+                issueIDPrefix: prefix,
+                baseBranch: base,
+                linkedRepos: cfg?.linkedRepos ?? [:]
+            ))
+        }
+        return 0
     }
 
     private static func executeProvenance(_ opts: ProvenanceCommandOptions) -> Int32 {
@@ -1107,24 +1322,19 @@ public enum TopographCLI {
         }
         if opts.jsonOutput {
             let mapC: (GitDetailedCommit) -> [String: Any] = { c in
-                ["hash": c.hash, "shortHash": c.shortHash, "authorName": c.authorName, "isoDate": c.isoDate, "relativeDate": c.relativeDate, "subject": c.subject, "body": c.body, "isPromoteCommit": c.isPromoteCommit]
+                ["hash": c.hash, "shortHash": c.shortHash, "authorName": c.authorName, "isoDate": c.isoDate, "relativeDate": c.relativeDate, "subject": c.subject, "body": c.body]
             }
             var payload: [String: Any] = [
                 "ok": true,
                 "relativePath": prov.relativePath,
-                "isPromotedAhead": prov.isPromotedAhead,
                 "recentCommits": prov.recentCommits.map(mapC)
             ]
             if let l = prov.latestCommit { payload["latestCommit"] = mapC(l) }
-            if let p = prov.latestPromoteCommit { payload["latestPromoteCommit"] = mapC(p) }
             printJSON(payload)
         } else {
-            print("File: \(prov.relativePath)\(prov.isPromotedAhead ? " [PROMOTED AHEAD]" : "")")
+            print("File: \(prov.relativePath)")
             if let l = prov.latestCommit {
                 print("Latest: \(l.shortHash) (\(l.isoDate)) — \(l.subject)")
-            }
-            if let p = prov.latestPromoteCommit {
-                print("Last Promote: \(p.shortHash) (\(p.isoDate)) — \(p.subject)")
             }
         }
         return 0
@@ -1370,10 +1580,19 @@ public enum TopographCLI {
       topograph validate [<file-or-dir> | -i <path|-> | --code <text>] [--base-dir <dir>] [--lint] [--strict] [--json]
       topograph extract-ddl <snapshot-or-dir> [-o <out.sql>] [--idempotent|--no-idempotent] [--json]
       topograph diff <base> <target> [--format json|markdown] [--json]
-      topograph promote <sandbox-file-or-dir>... [--workspace <dir>] [--message <msg>] [--no-commit] [--json]
+      topograph init <target-dir> [--name <name>] [--prefix <MAD>] [--base <main>] [--modules <a,b>] [--goal <text>] [--no-starter] [--json]
+      topograph blueprint [--workspace <dir>] [--prefix <MAD>] [--base <main>] [--json]
+      topograph branch list|create|switch|merge|delete [--workspace <dir>] [--issue <ID>] [--summary <text>] [--base <branch>] [--squash] [--delete-source] [--json]
       topograph provenance <file-or-dir> [--workspace <dir>] [--limit N] [--json]
       topograph impact <workspace-dir> [--file <rel-path>] [--json]
       topograph mcp
+      topograph setup [--agent all|antigravity|claude] [--no-mcp] [--no-hooks] [--no-skills] [--dry-run] [--force] [--json]
+      topograph doctor [--json]     (alias: status)
+      topograph uninstall-agent [--agent all|antigravity|claude] [--dry-run] [--json]
+      topograph hook --agent antigravity|claude
+      topograph open <file-or-dir> [--workspace <dir>] [--line N] [--mode board|diff] [--lens <id>]
+      topograph traces [--workspace <dir>] [--agent antigravity|claude] [--commit <sha>] [--scan] [--export <session-id>] [--limit N] [--json]
+      topograph attach <file> --board <board.md> [--label <title>] [--note <caption|text>] [--kind screenshot|log|http] [--json]
       topograph encode [<file.puml> | -i <path|-> | --code <text>] [--json]
       topograph templates [--json]
       topograph --version | --help

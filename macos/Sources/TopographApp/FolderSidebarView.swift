@@ -20,6 +20,8 @@ struct FolderSidebarView: View {
 
             if viewModel.sidebarTab == .database {
                 DatabaseNavigatorSidebarView(viewModel: viewModel)
+            } else if viewModel.sidebarTab == .sessions {
+                SessionsSidebarView(viewModel: viewModel)
             } else if viewModel.sidebarTab == .search {
                 if viewModel.workspaceFolderURL != nil {
                     WorkspaceSearchSidebarView(viewModel: viewModel)
@@ -63,7 +65,9 @@ struct FolderSidebarView: View {
             Text(
                 viewModel.sidebarTab == .database
                     ? "DATABASE"
-                    : (viewModel.sidebarTab == .search ? "SEARCH" : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER"))
+                    : (viewModel.sidebarTab == .sessions
+                        ? "AGENT SESSIONS"
+                        : (viewModel.sidebarTab == .search ? "SEARCH" : (viewModel.sidebarTab == .git ? "SOURCE CONTROL" : "EXPLORER")))
             )
                 .font(.system(size: 10.5, weight: .bold, design: theme.isBlueprint ? .monospaced : .default))
                 .tracking(0.8)
@@ -313,7 +317,7 @@ struct FolderSidebarView: View {
                     ForEach(pinnedURLs, id: \.path) { url in
                         let canon = WorkspaceScanner.canonicalPath(for: url)
                         let isActive = canon == viewModel.activeCanonicalFilePath
-                        let isSandbox = viewModel.isSandboxFile(url)
+                        let isSandbox = viewModel.isCommonSandboxFile(url)
                         HStack(spacing: 5) {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 9))
@@ -431,27 +435,6 @@ struct FolderSidebarView: View {
             .fixedSize()
             .help("Filter Explorer by File Type (\(viewModel.explorerFileTypeFilter.displayName))")
             }
-
-            HStack(spacing: 3) {
-                ForEach(WorkspaceScopeFilter.allCases) { scope in
-                    let selected = viewModel.explorerScopeFilter == scope
-                    Button {
-                        viewModel.explorerScopeFilter = scope
-                    } label: {
-                        Text(scope.rawValue)
-                            .font(.system(size: 9.5, weight: selected ? .bold : .medium, design: .monospaced))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 2)
-                            .background(selected ? theme.accent.opacity(0.18) : Color.clear)
-                            .foregroundStyle(selected ? theme.accent : theme.secondaryText)
-                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2)
-            .background(theme.controlBackground)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -529,13 +512,9 @@ struct FolderSidebarView: View {
                                 : viewModel.fileLastCommit(forCanonicalPath: entry.id)
 
                             let isRowPinned = !entry.node.isDirectory && viewModel.isPinned(canonicalPath: entry.id)
-                            let isRowSandbox = viewModel.isSandboxFile(entry.node.url)
-                            let rowCanPromote = !entry.node.isDirectory && viewModel.canPromoteToModule(entry.node.url)
-                            let rowCanDiffBaseline: Bool = {
-                                guard !entry.node.isDirectory,
-                                      let cp = viewModel.sandboxCounterpart(for: entry.node.url) else { return false }
-                                return cp.isSandboxToCanonical && cp.exists
-                            }()
+                            let isRowCommonSandbox = viewModel.isCommonSandboxFile(entry.node.url)
+                            let relPathForReview = viewModel.relativeWorkspacePath(for: entry.node.url)
+                            let rowReviewCount = entry.node.isDirectory ? 0 : viewModel.openReviewCount(forRelativePath: relPathForReview)
 
                             FileTreeRowView(
                                 entry: entry,
@@ -551,9 +530,8 @@ struct FolderSidebarView: View {
                                 showFileExtension: !entry.node.isDiagramFile || collidingPaths.contains(entry.id),
                                 isCompareBase: viewModel.isCompareModeActive && viewModel.compareBaseDescriptor?.canonicalPath == entry.id,
                                 isPinned: isRowPinned,
-                                isSandboxItem: isRowSandbox,
-                                canPromoteToModule: rowCanPromote,
-                                canCompareWithBaseline: rowCanDiffBaseline,
+                                isSandboxItem: isRowCommonSandbox,
+                                openReviewCount: rowReviewCount,
                                 canCompareWithActive: !entry.node.isDirectory
                                     && viewModel.documentMode.supportsCompareMode
                                     && entry.id != viewModel.activeCanonicalFilePath
@@ -617,12 +595,6 @@ struct FolderSidebarView: View {
                                 },
                                 onTogglePin: {
                                     viewModel.togglePinned(url: entry.node.url)
-                                },
-                                onCompareWithBaseline: {
-                                    viewModel.compareWithModuleBaseline(sandboxURL: entry.node.url)
-                                },
-                                onPromoteToModule: {
-                                    viewModel.openPromoteSheet(for: entry.node.url)
                                 }
                             )
                             .id(entry.id)
@@ -685,6 +657,14 @@ struct FolderSidebarView: View {
                 Label("Open Folder…", systemImage: "folder")
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+
+            Button {
+                viewModel.openNewProjectSheet()
+            } label: {
+                Label("New Git Project…", systemImage: "folder.badge.plus")
+            }
+            .buttonStyle(.bordered)
             .controlSize(.regular)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -758,8 +738,7 @@ private struct FileTreeRowView: View {
     let isCompareBase: Bool
     let isPinned: Bool
     let isSandboxItem: Bool
-    let canPromoteToModule: Bool
-    let canCompareWithBaseline: Bool
+    let openReviewCount: Int
     let canCompareWithActive: Bool
     let canCompareWithGitHead: Bool
     let onSelect: () -> Void
@@ -778,8 +757,6 @@ private struct FileTreeRowView: View {
     let onCompareWithActive: () -> Void
     let onCompareWithGitHead: () -> Void
     let onTogglePin: () -> Void
-    let onCompareWithBaseline: () -> Void
-    let onPromoteToModule: () -> Void
 
     @State private var isHovering = false
 
@@ -909,6 +886,15 @@ private struct FileTreeRowView: View {
                                 .padding(.vertical, 1)
                                 .background(theme.accentAmber.opacity(0.15))
                                 .foregroundStyle(theme.accentAmber)
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                        if openReviewCount > 0 {
+                            Text("💬\(openReviewCount)")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(theme.accent.opacity(0.15))
+                                .foregroundStyle(theme.accent)
                                 .clipShape(RoundedRectangle(cornerRadius: 3))
                         }
                         if isCompareBase {
@@ -1066,19 +1052,6 @@ private struct FileTreeRowView: View {
                     }
                     Button("Discard Unsaved Changes…") {
                         onDiscardChanges()
-                    }
-                    Divider()
-                }
-                if canCompareWithBaseline || canPromoteToModule {
-                    if canCompareWithBaseline {
-                        Button("Compare with Module Baseline") {
-                            onCompareWithBaseline()
-                        }
-                    }
-                    if canPromoteToModule {
-                        Button("Promote to Module…") {
-                            onPromoteToModule()
-                        }
                     }
                     Divider()
                 }

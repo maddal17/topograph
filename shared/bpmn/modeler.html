@@ -522,6 +522,24 @@
       };
     }
 
+    window.highlightStepElement = function(elementId) {
+      try {
+        const registry = modeler.get('elementRegistry');
+        const selection = modeler.get('selection');
+        const canvas = modeler.get('canvas');
+        if (!elementId) {
+          selection.select([]);
+          return;
+        }
+        const el = registry.get(elementId);
+        if (!el) return;
+        selection.select(el);
+        if (canvas && typeof canvas.scrollToElement === 'function') {
+          canvas.scrollToElement(el);
+        }
+      } catch (_) {}
+    };
+
     window.exportBPMNSVG = async function() {
       const { svg } = await modeler.saveSVG();
       const parsed = parseSVGDimensions(svg);

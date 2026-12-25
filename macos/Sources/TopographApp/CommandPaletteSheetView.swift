@@ -79,6 +79,7 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "file.new.json", title: "New Blank JSON Document (.json)", category: "File", systemImage: "curlybraces") { viewModel.createBlankJSONDocument() },
             StudioPaletteCommand(id: "file.new.http", title: "New HTTP Requests File (.http)", category: "File", systemImage: "network") { viewModel.createBlankHTTPDocument() },
             StudioPaletteCommand(id: "file.new.window", title: "New Window", category: "File", shortcut: "⇧⌘N", systemImage: "macwindow.badge.plus") { viewModel.onRequestNewWindow?() },
+            StudioPaletteCommand(id: "file.newGitProject", title: "New Git Project…", category: "File", shortcut: "⌃⌘N", systemImage: "folder.badge.plus") { viewModel.openNewProjectSheet() },
             StudioPaletteCommand(id: "file.open", title: "Open File…", category: "File", shortcut: "⌘O", systemImage: "doc") { viewModel.openDocumentPanel() },
             StudioPaletteCommand(id: "file.openFolder", title: "Open Folder…", category: "File", shortcut: "⇧⌘O", systemImage: "folder") { viewModel.openFolderPanel() },
             StudioPaletteCommand(id: "file.openFolderNewWin", title: "Open Folder in New Window…", category: "File", shortcut: "⌥⇧⌘O", systemImage: "folder.badge.plus") { viewModel.onRequestOpenFolderInNewWindow?(nil) },
@@ -149,17 +150,34 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "db.stopPG", title: "Stop Local PostgreSQL Docker Container", category: "Database", systemImage: "stop.fill", isEnabled: viewModel.pgDockerStatus.containerRunning) { viewModel.stopPGDocker() }
         ])
 
-        // Workbench / PlantUML Design Code & Sandbox Promotion
+        // Workbench / PlantUML Design Code & Branch Management
         if viewModel.hasActiveDocument && viewModel.documentMode == .plantUML {
             cmds.append(StudioPaletteCommand(id: "puml.applyDesignCode", title: "PlantUML: Apply Workspace Design Code", category: "PlantUML", systemImage: "paintbrush") { viewModel.applyWorkspaceDesignCodeToActive() })
             cmds.append(StudioPaletteCommand(id: "puml.copyStandalone", title: "PlantUML: Copy Standalone Source", category: "PlantUML", systemImage: "doc.on.doc") { viewModel.copyStandalonePlantUML() })
         }
-        if let fileURL = viewModel.currentFileURL, viewModel.canPromoteToModule(fileURL) {
-            cmds.append(StudioPaletteCommand(id: "workbench.promote", title: "Workbench: Promote Sandbox File to Module…", category: "Workbench", systemImage: "arrow.up.forward.square") { viewModel.openPromoteSheet(for: fileURL) })
-            if viewModel.canCompareActiveWithModuleBaseline {
-                cmds.append(StudioPaletteCommand(id: "workbench.compareBaseline", title: "Workbench: Compare Sandbox vs. Module Baseline", category: "Workbench", systemImage: "square.on.square.dashed") { viewModel.compareWithModuleBaseline(sandboxURL: fileURL) })
+        // Branch Workbench, Branch Chat & AI Review Controls
+        if viewModel.isGitRepository {
+            cmds.append(StudioPaletteCommand(id: "branch.new", title: "Branch: New Feature Branch…", category: "Branch", systemImage: "plus.circle.fill") { viewModel.openBranchManager(focusCreate: true) })
+            cmds.append(StudioPaletteCommand(id: "branch.manage", title: "Branch: Manage & Switch Branches…", category: "Branch", systemImage: "arrow.triangle.branch") { viewModel.openBranchManager(focusCreate: false) })
+            if viewModel.canCompareActiveFileWithBaseBranch {
+                cmds.append(StudioPaletteCommand(id: "branch.compareBase", title: "Branch: Compare Active File with \(viewModel.gitSnapshot.baseBranchName)", category: "Branch", systemImage: "square.on.square.dashed") { viewModel.compareActiveFileWithBaseBranch() })
+            }
+            if !viewModel.isOnBaseBranch, let cur = viewModel.gitSnapshot.branchInfoList.first(where: { $0.isCurrent }) {
+                cmds.append(StudioPaletteCommand(id: "branch.merge", title: "Branch: Merge into \(viewModel.gitSnapshot.baseBranchName)…", category: "Branch", systemImage: "arrow.triangle.merge") {
+                    viewModel.pendingMergeBranch = cur
+                    viewModel.isBranchManagerPresented = true
+                })
             }
         }
+        cmds.append(StudioPaletteCommand(id: "ai.branchChat", title: "AI: Toggle Branch Chat", category: "AI", shortcut: "⌘L", systemImage: "bubble.left.and.text.bubble.right.fill") { viewModel.toggleBranchChat() })
+        cmds.append(StudioPaletteCommand(id: "ai.setupProject", title: "Branch Chat: Set Up Project with AI", category: "AI", systemImage: "wand.and.stars") { viewModel.activateProjectOnboardingInChat() })
+        cmds.append(StudioPaletteCommand(id: "ai.newChat", title: "AI: New Chat Thread on Current Branch", category: "AI", systemImage: "plus.bubble") {
+            viewModel.isBranchChatVisible = true
+            viewModel.createNewSecondaryBranchChat()
+        })
+        cmds.append(StudioPaletteCommand(id: "ai.resolveReviews", title: "AI: Resolve Open Comments in Branch Chat", category: "AI", systemImage: "checkmark.bubble.fill") { viewModel.resolveAllOpenReviewsInBranchChat() })
+        cmds.append(StudioPaletteCommand(id: "ai.codeLens", title: "AI: Toggle Code Lens & Step-Scrubbing Drawer", category: "AI", systemImage: "scope") { viewModel.toggleCodeLensDrawer() })
+        cmds.append(StudioPaletteCommand(id: "ai.sessions", title: "AI: Open Agent Sessions Sidebar", category: "AI", systemImage: "clock.arrow.circlepath") { viewModel.toggleActivityTab(.sessions) })
         if viewModel.workspaceFolderURL != nil, let fileURL = viewModel.currentFileURL {
             let isPinned = viewModel.isPinned(canonicalPath: WorkspaceScanner.canonicalPath(for: fileURL))
             cmds.append(StudioPaletteCommand(id: "workbench.pin", title: isPinned ? "Workbench: Unpin Active File" : "Workbench: Pin Active File", category: "Workbench", systemImage: isPinned ? "pin.slash" : "pin") { viewModel.togglePinned(url: fileURL) })

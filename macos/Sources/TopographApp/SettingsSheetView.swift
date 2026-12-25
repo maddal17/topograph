@@ -210,7 +210,7 @@ struct SettingsSheetView: View {
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Sandbox Folder (docker-compose.yml)").font(.caption2).foregroundStyle(.secondary)
-                                TextField("~/iyb_projects/pg-sandbox", text: $viewModel.pgDockerConfig.sandboxDirectory)
+                                TextField("~/topograph-pg-sandbox", text: $viewModel.pgDockerConfig.sandboxDirectory)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 11.5, design: .monospaced))
                             }
@@ -225,9 +225,62 @@ struct SettingsSheetView: View {
                             }
                         }
                     }
+
+                    settingsCard(title: "AI Agents (Antigravity & Claude Code)") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let report = viewModel.agentDoctorReport {
+                                ForEach(report.checks.filter { $0.scope == "antigravity" || $0.scope == "claude" || $0.scope == "traces" }) { check in
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(check.status == .ok ? theme.accentNominal : (check.status == .warning ? theme.accentAmber : .red))
+                                            .frame(width: 7, height: 7)
+                                        Text("\(check.scope).\(check.component)")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .frame(width: 145, alignment: .leading)
+                                        Text(check.detail)
+                                            .font(.caption2)
+                                            .foregroundStyle(theme.secondaryText)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                }
+                            } else {
+                                Text("Click Run Health Check to inspect MCP, hooks, and skills.")
+                                    .font(.caption)
+                                    .foregroundStyle(theme.secondaryText)
+                            }
+
+                            HStack(spacing: 6) {
+                                Button("Health Check") {
+                                    viewModel.refreshAgentDoctorReport()
+                                }
+                                .controlSize(.small)
+                                Spacer()
+                                Button("Setup AGY") {
+                                    viewModel.runAgentSetup(target: .antigravity)
+                                }
+                                .controlSize(.small)
+                                .disabled(viewModel.isRunningAgentSetup)
+                                Button("Setup Claude") {
+                                    viewModel.runAgentSetup(target: .claude)
+                                }
+                                .controlSize(.small)
+                                .disabled(viewModel.isRunningAgentSetup)
+                                Button("Setup Both") {
+                                    viewModel.runAgentSetup(target: .all)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(viewModel.isRunningAgentSetup)
+                            }
+                        }
+                    }
                 }
                 .padding(18)
             }
+        }
+        .onAppear {
+            viewModel.refreshAgentDoctorReport()
         }
         .frame(width: 520, height: 620)
         .background(theme.windowBackground)

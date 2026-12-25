@@ -5,7 +5,7 @@ public enum WorkspaceImpactEdgeKind: String, Codable, Sendable, Equatable {
     case plantUMLInclude
     case bpmnCallActivity
     case sqlForeignKey
-    case sandboxOverride
+    case codeLensTarget
 
     public var displayName: String {
         switch self {
@@ -13,7 +13,7 @@ public enum WorkspaceImpactEdgeKind: String, Codable, Sendable, Equatable {
         case .plantUMLInclude: return "PlantUML Include"
         case .bpmnCallActivity: return "BPMN Call Activity"
         case .sqlForeignKey: return "SQL Foreign Key"
-        case .sandboxOverride: return "Sandbox Override"
+        case .codeLensTarget: return "Code Lens Target"
         }
     }
 }
@@ -174,7 +174,7 @@ public enum WorkspaceImpactEngine {
             }
         }
 
-        let nodes: [WorkspaceImpactNode] = entries.map { e in
+        var nodes: [WorkspaceImpactNode] = entries.map { e in
             let parts = e.rel.split(separator: "/").map(String.init)
             let mod = parts.count >= 2 ? parts[0] : "(root)"
             return WorkspaceImpactNode(
@@ -183,9 +183,10 @@ public enum WorkspaceImpactEngine {
                 module: mod,
                 kind: e.mode.rawValue,
                 role: e.role.label,
-                isSandbox: e.role.isSandbox
+                isSandbox: e.role.isCommonSandbox
             )
         }
+        var nodeIDs = Set(nodes.map(\.id))
 
         var edges: [WorkspaceImpactEdge] = []
         var seenEdges = Set<String>()
@@ -195,14 +196,41 @@ public enum WorkspaceImpactEngine {
             guard seenEdges.insert(key).inserted else { return }
             edges.append(WorkspaceImpactEdge(from: from, to: to, kind: kind, detail: detail))
         }
+        func addExternalCodeEdge(from: String, repoAlias: String?, targetFile: String, detail: String?) {
+            let extID = repoAlias.map { "\($0):\(targetFile)" } ?? targetFile
+            if nodeIDs.insert(extID).inserted {
+                nodes.append(WorkspaceImpactNode(
+                    id: extID,
+                    label: (targetFile as NSString).lastPathComponent,
+                    module: repoAlias ?? "code",
+                    kind: "code",
+                    role: "linked-code",
+                    isSandbox: false
+                ))
+            }
+            let key = "\(from)->\(extID):\(WorkspaceImpactEdgeKind.codeLensTarget.rawValue):\(detail ?? "")"
+            guard seenEdges.insert(key).inserted else { return }
+            edges.append(WorkspaceImpactEdge(from: from, to: extID, kind: .codeLensTarget, detail: detail))
+        }
 
         for e in entries {
             let fileDir = e.url.deletingLastPathComponent()
 
-            // 1. Sandbox override pairing
-            if let cp = WorkspaceTopology.counterpartURL(for: e.url, workspaceURL: wsRoot, config: config),
-               cp.isSandboxToCanonical && cp.exists {
-                addEdge(from: e.rel, to: cp.relativePath, kind: .sandboxOverride, detail: "overrides baseline")
+            // 1. Code Lens sidecar targets (Diagram -> Linked Code Repo)
+            if let manifest = DiagramLensStore.load(for: e.url) {
+                for lens in manifest.lenses {
+                    for step in lens.steps {
+                        for target in step.codeTargets {
+                            addExternalCodeEdge(from: e.rel, repoAlias: target.repoAlias, targetFile: target.filePath, detail: lens.title)
+                        }
+                    }
+                }
+            }
+            if e.mode == .markdown && WalkthroughBoardSupport.isWalkthroughBoard(source: e.content, fileURL: e.url) {
+                let wt = WalkthroughBoardSupport.parseAndResolve(source: e.content, documentURL: e.url, workspaceURL: wsRoot)
+                for peek in wt.codePeeks where !peek.relativePath.isEmpty {
+                    addExternalCodeEdge(from: e.rel, repoAlias: peek.repoAlias, targetFile: peek.relativePath, detail: "code_peek")
+                }
             }
 
             // 2. Markdown relative links
