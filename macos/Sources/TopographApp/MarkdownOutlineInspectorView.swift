@@ -3,7 +3,14 @@ import TopographCore
 
 struct MarkdownOutlineInspectorView: View {
     @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var telemetry: EditorTelemetryStore
     @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedHeadingLine: Int? = nil
+
+    init(viewModel: StudioViewModel) {
+        self.viewModel = viewModel
+        self.telemetry = viewModel.editorTelemetry
+    }
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -18,7 +25,10 @@ struct MarkdownOutlineInspectorView: View {
     }
 
     private var activeHeadingLine: Int? {
-        outline.headings.last(where: { $0.line <= viewModel.cursorLine })?.line
+        if viewModel.isTextVisible {
+            return outline.headings.last(where: { $0.line <= telemetry.cursorLine })?.line
+        }
+        return selectedHeadingLine
     }
 
     var body: some View {
@@ -73,34 +83,46 @@ struct MarkdownOutlineInspectorView: View {
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(outline.headings) { heading in
+                            ForEach(Array(outline.headings.enumerated()), id: \.element.id) { idx, heading in
                                 let isActive = activeHeadingLine == heading.line
-                                Button {
-                                    jumpToLine(heading.line)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Text("H\(heading.level)")
-                                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(isActive ? theme.accent : theme.tertiaryText)
-                                            .frame(width: 18, alignment: .leading)
-                                        Text(heading.title)
-                                            .font(.system(size: heading.level == 1 ? 12 : 11.5, weight: isActive || heading.level == 1 ? .semibold : .regular))
-                                            .foregroundStyle(isActive ? theme.accent : theme.primaryText)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-                                        Spacer(minLength: 4)
+                                HStack(spacing: 6) {
+                                    Button {
+                                        jumpToHeading(index: idx, heading: heading)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text("H\(heading.level)")
+                                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                                .foregroundStyle(isActive ? theme.accent : theme.tertiaryText)
+                                                .frame(width: 18, alignment: .leading)
+                                            Text(heading.title)
+                                                .font(.system(size: heading.level == 1 ? 12 : 11.5, weight: isActive || heading.level == 1 ? .semibold : .regular))
+                                                .foregroundStyle(isActive ? theme.accent : theme.primaryText)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Spacer(minLength: 4)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Jump to section in preview")
+
+                                    Button {
+                                        jumpToCodeLine(heading.line)
+                                    } label: {
                                         Text("L\(heading.line)")
                                             .font(.system(size: 9.5, design: .monospaced))
                                             .foregroundStyle(theme.tertiaryText)
+                                            .padding(.horizontal, 3)
+                                            .padding(.vertical, 1)
                                     }
-                                    .padding(.leading, CGFloat(max(0, heading.level - 1)) * 10 + 6)
-                                    .padding(.trailing, 6)
-                                    .padding(.vertical, 4)
-                                    .background(isActive ? theme.accent.opacity(0.12) : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+                                    .help("Jump to line \(heading.line) in source code")
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.leading, CGFloat(max(0, heading.level - 1)) * 10 + 6)
+                                .padding(.trailing, 6)
+                                .padding(.vertical, 4)
+                                .background(isActive ? theme.accent.opacity(0.12) : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                         }
                     }
@@ -132,31 +154,42 @@ struct MarkdownOutlineInspectorView: View {
                             .buttonStyle(.plain)
                         } else {
                             ForEach(Array(diagramBlocks.enumerated()), id: \.offset) { idx, block in
-                                Button {
-                                    jumpToLine(block.startLine)
-                                } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(theme.accent)
-                                        Text("Diagram \(idx + 1)")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(theme.primaryText)
-                                        Spacer()
+                                HStack(spacing: 7) {
+                                    Button {
+                                        jumpToDiagram(index: idx, startLine: block.startLine)
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(theme.accent)
+                                            Text("Diagram \(idx + 1)")
+                                                .font(.system(size: 11.5, weight: .medium))
+                                                .foregroundStyle(theme.primaryText)
+                                            Spacer()
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Jump to diagram in preview")
+
+                                    Button {
+                                        jumpToCodeLine(block.startLine)
+                                    } label: {
                                         Text("L\(block.startLine)")
                                             .font(.system(size: 9.5, design: .monospaced))
                                             .foregroundStyle(theme.tertiaryText)
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(theme.cardBackground)
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .stroke(theme.hairline, lineWidth: 1)
-                                    )
+                                    .buttonStyle(.plain)
+                                    .help("Jump to line \(block.startLine) in source code")
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(theme.cardBackground)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .stroke(theme.hairline, lineWidth: 1)
+                                )
                             }
                         }
                     }
@@ -217,7 +250,34 @@ struct MarkdownOutlineInspectorView: View {
         )
     }
 
-    private func jumpToLine(_ line: Int) {
+    private func jumpToHeading(index: Int, heading: MarkdownOutlineHeading) {
+        selectedHeadingLine = heading.line
+        if viewModel.isDiagramVisible {
+            viewModel.markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: index, title: heading.title))
+        }
+        if viewModel.isTextVisible {
+            viewModel.jumpToLineTrigger = (heading.line, UUID())
+        } else if !viewModel.isDiagramVisible {
+            viewModel.isDiagramVisible = true
+            viewModel.markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: index, title: heading.title))
+        }
+    }
+
+    private func jumpToDiagram(index: Int, startLine: Int) {
+        selectedHeadingLine = startLine
+        if viewModel.isDiagramVisible {
+            viewModel.markdownScrollTarget = MarkdownScrollTarget(kind: .embeddedDiagram(index: index))
+        }
+        if viewModel.isTextVisible {
+            viewModel.jumpToLineTrigger = (startLine, UUID())
+        } else if !viewModel.isDiagramVisible {
+            viewModel.isDiagramVisible = true
+            viewModel.markdownScrollTarget = MarkdownScrollTarget(kind: .embeddedDiagram(index: index))
+        }
+    }
+
+    private func jumpToCodeLine(_ line: Int) {
+        selectedHeadingLine = line
         if !viewModel.isTextVisible {
             viewModel.isTextVisible = true
         }

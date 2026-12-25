@@ -261,6 +261,10 @@ extension StudioViewModel {
     }
 
     public func createFeatureBranchFromManager() {
+        if isBranchChatStreaming {
+            branchManagerErrorMessage = "Stop the active Branch Chat turn before changing branches."
+            return
+        }
         guard let repoRoot = gitSnapshot.repoRootURL else { return }
         branchManagerErrorMessage = nil
         let issueID = newBranchIssueID
@@ -306,6 +310,10 @@ extension StudioViewModel {
     }
 
     public func mergeFeatureBranch(source: GitBranchInfo, squash: Bool, deleteSource: Bool) {
+        if isBranchChatStreaming {
+            branchManagerErrorMessage = "Stop the active Branch Chat turn before merging branches."
+            return
+        }
         guard let repoRoot = gitSnapshot.repoRootURL else { return }
         branchManagerErrorMessage = nil
         let target = gitSnapshot.baseBranchName
@@ -336,6 +344,10 @@ extension StudioViewModel {
     }
 
     public func deleteFeatureBranch(_ branch: GitBranchInfo, force: Bool = false) {
+        if isBranchChatStreaming {
+            branchManagerErrorMessage = "Stop the active Branch Chat turn before deleting branches."
+            return
+        }
         guard let repoRoot = gitSnapshot.repoRootURL else { return }
         branchManagerErrorMessage = nil
         Task { [weak self] in
@@ -353,26 +365,205 @@ extension StudioViewModel {
     }
 
     public func openReviewCount(forRelativePath relPath: String) -> Int {
-        guard let wsURL = workspaceFolderURL else { return 0 }
-        return ReviewAnnotationStore(workspaceURL: wsURL)
-            .threads(forFile: relPath, status: .open, includeGhosts: true)
-            .count
+        openReviewCountsByRelativePath[relPath] ?? 0
     }
 
     public var totalOpenWorkspaceReviews: Int {
-        guard let wsURL = workspaceFolderURL else { return 0 }
-        return ReviewAnnotationStore(workspaceURL: wsURL)
-            .threads(status: .open, includeGhosts: false)
-            .count
+        totalOpenReviewsCached
+    }
+
+    // MARK: - Branch Diff Review Mode (PR-style multi-file review vs base)
+
+    public func startBranchDiffReview() {
+        guard isGitRepository, let repoRoot = gitSnapshot.repoRootURL else {
+            showTransientStatus("Open a Git workspace to review branch changes", isWarning: true)
+            return
+        }
+        let base = gitSnapshot.baseBranchName
+        let files: [GitCommitFileChange]
+        if isOnBaseBranch {
+            files = gitSnapshot.changes.compactMap { ch in
+                guard FileManager.default.fileExists(atPath: ch.fullURL.path) else { return nil }
+                return GitCommitFileChange(
+                    status: ch.effectiveStatus,
+                    relativePath: ch.relativePath,
+                    originalRelativePath: ch.originalRelativePath,
+                    fullURL: ch.fullURL,
+                    isPlantUMLFile: ch.isPlantUMLFile,
+                    isBPMNFile: ch.isBPMNFile
+                )
+            }
+        } else {
+            files = GitService.changedFilesAgainstBase(baseBranch: base, repoRootURL: repoRoot)
+                .filter { FileManager.default.fileExists(atPath: $0.fullURL.path) }
+        }
+        guard !files.isEmpty else {
+            showTransientStatus("No changed files vs \(base)")
+            return
+        }
+        branchReviewFiles = files
+        isBranchReviewModeActive = true
+        branchReviewNavigate(to: 0)
+    }
+
+    public func branchReviewNavigate(to index: Int) {
+        guard !branchReviewFiles.isEmpty else { return }
+        let clamped = max(0, min(branchReviewFiles.count - 1, index))
+        branchReviewIndex = clamped
+        let file = branchReviewFiles[clamped]
+        if !confirmDiscardIfDirty() { return }
+        openFile(at: file.fullURL, historyBehavior: .preserve, asPreview: true)
+        if !isOnBaseBranch && documentMode.supportsCompareMode {
+            compareActiveFileWithBaseBranch()
+        } else if isOnBaseBranch && canCompareActiveWithGitHead {
+            compareActiveWithGitHead()
+        } else if isCompareModeActive {
+            exitCompareMode()
+        }
+    }
+
+    public func branchReviewNext() {
+        guard !branchReviewFiles.isEmpty else { return }
+        branchReviewNavigate(to: (branchReviewIndex + 1) % branchReviewFiles.count)
+    }
+
+    public func branchReviewPrevious() {
+        guard !branchReviewFiles.isEmpty else { return }
+        branchReviewNavigate(to: (branchReviewIndex - 1 + branchReviewFiles.count) % branchReviewFiles.count)
+    }
+
+    public func exitBranchDiffReview() {
+        isBranchReviewModeActive = false
+        branchReviewFiles = []
+        branchReviewIndex = 0
+        if isCompareModeActive {
+            exitCompareMode()
+        }
+    }
+
+    public func sendBranchReviewToChat() {
+        let base = gitSnapshot.baseBranchName
+        let fileList = branchReviewFiles.map(\.relativePath).joined(separator: ", ")
+        let openCount = totalOpenWorkspaceReviews
+        var prompt = "Review all \(branchReviewFiles.count) changed file(s) on this branch relative to `\(base)`: \(fileList). Summarize architectural changes, risks, drift, and concrete improvements."
+        if openCount > 0 {
+            prompt += " Also incorporate the \(openCount) open review comment(s)."
+        }
+        if !isBranchChatVisible {
+            isBranchChatVisible = true
+            loadBranchChatsForCurrentBranch()
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self?.sendBranchChatPrompt(prompt)
+        }
     }
 
     // MARK: - Live Branch-Scoped AI Chat (1 Branch = 1 Primary Chat)
 
     public func toggleBranchChat() {
         isBranchChatVisible.toggle()
-        if isBranchChatVisible {
+        if !isBranchChatVisible {
+            isBranchChatFullScreen = false
+        } else {
             loadBranchChatsForCurrentBranch()
         }
+    }
+
+    public func toggleBranchChatFullScreen() {
+        if !isBranchChatVisible {
+            isBranchChatVisible = true
+            isBranchChatFullScreen = true
+            loadBranchChatsForCurrentBranch()
+        } else {
+            isBranchChatFullScreen.toggle()
+        }
+    }
+
+    public func openBranchChat(fullScreen: Bool) {
+        isBranchChatVisible = true
+        isBranchChatFullScreen = fullScreen
+        if activeBranchChat == nil {
+            loadBranchChatsForCurrentBranch()
+        }
+    }
+
+    public func attachFileToBranchChat(_ relPath: String) {
+        let trimmed = relPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !branchChatAttachedFiles.contains(trimmed) else { return }
+        branchChatAttachedFiles.append(trimmed)
+    }
+
+    public func removeAttachedFileFromBranchChat(_ relPath: String) {
+        branchChatAttachedFiles.removeAll { $0 == relPath }
+    }
+
+    public func openWorkspaceFileFromChat(_ rawPath: String, inSplit: Bool = false) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let fm = FileManager.default
+        let resolvedURL: URL?
+        if trimmed.hasPrefix("/"), fm.fileExists(atPath: trimmed) {
+            resolvedURL = URL(fileURLWithPath: trimmed).standardizedFileURL
+        } else if let wsURL = workspaceFolderURL,
+                  fm.fileExists(atPath: wsURL.appendingPathComponent(trimmed).path) {
+            resolvedURL = wsURL.appendingPathComponent(trimmed).standardizedFileURL
+        } else if let repoRoot = gitSnapshot.repoRootURL,
+                  fm.fileExists(atPath: repoRoot.appendingPathComponent(trimmed).path) {
+            resolvedURL = repoRoot.appendingPathComponent(trimmed).standardizedFileURL
+        } else {
+            resolvedURL = nil
+        }
+
+        guard let targetURL = resolvedURL else {
+            showTransientStatus("File not found: \(trimmed)", isWarning: true)
+            return
+        }
+
+        if isBranchChatFullScreen {
+            isBranchChatFullScreen = false
+        }
+        if inSplit {
+            openInSecondarySplit(targetURL)
+        } else {
+            openFile(at: targetURL, historyBehavior: .preserve, asPreview: true)
+        }
+    }
+
+    public func clearActiveBranchChatMessages() {
+        guard !isBranchChatStreaming, var chat = activeBranchChat else { return }
+        AgentTraceStore.shared.clearMessages(forChatID: chat.chatID)
+        chat.externalSessionID = nil
+        activeBranchChat = chat
+        branchChatMessages = []
+        branchChatLastError = nil
+        if let idx = branchChats.firstIndex(where: { $0.chatID == chat.chatID }) {
+            branchChats[idx] = chat
+        }
+        showTransientStatus("Cleared chat conversation")
+    }
+
+    public func deleteSecondaryBranchChat(_ chat: BranchChatThread) {
+        guard !chat.isPrimary, !isBranchChatStreaming else { return }
+        AgentTraceStore.shared.deleteChat(chatID: chat.chatID)
+        branchChats.removeAll { $0.chatID == chat.chatID }
+        if activeBranchChat?.chatID == chat.chatID {
+            if let primary = branchChats.first(where: \.isPrimary) ?? branchChats.first {
+                selectBranchChat(primary)
+            } else {
+                activeBranchChat = nil
+                branchChatMessages = []
+            }
+        }
+    }
+
+    public func retryBranchChatTurn(assistantMessageID: String) {
+        guard !isBranchChatStreaming,
+              let aIdx = branchChatMessages.firstIndex(where: { $0.messageID == assistantMessageID }),
+              let uMsg = branchChatMessages[..<aIdx].last(where: { $0.role == "user" }) else {
+            return
+        }
+        sendBranchChatPrompt(uMsg.text, clearComposer: false)
     }
 
     public var activeAgentModelOptions: [AgentModelOption] {
@@ -413,10 +604,11 @@ extension StudioViewModel {
         let preferredAgent = defaultAgent ?? branchChatSelectedAgent
         let preferredModel = branchChatSelectedModel.isEmpty ? nil : branchChatSelectedModel
 
+        branchChatLoadTask?.cancel()
         let repoPath = repoRoot.path
-        Task { [weak self] in
+        branchChatLoadTask = Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) { () -> ([BranchChatThread], BranchChatThread, [BranchChatMessage]) in
-                let store = AgentTraceStore()
+                let store = AgentTraceStore.shared
                 let primary = store.primaryOrCreateChat(
                     repoPath: repoPath,
                     branchName: branch,
@@ -428,7 +620,7 @@ extension StudioViewModel {
                 let msgs = store.messages(forChatID: primary.chatID)
                 return (all, primary, msgs)
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.branchChats = loaded.0
             self.activeBranchChat = loaded.1
             self.branchChatSelectedAgent = loaded.1.agent
@@ -449,12 +641,13 @@ extension StudioViewModel {
         if chat.agent == .antigravity {
             refreshAvailableChatModels(force: false)
         }
+        branchChatLoadTask?.cancel()
         let chatID = chat.chatID
-        Task { [weak self] in
+        branchChatLoadTask = Task { [weak self] in
             let msgs = await Task.detached(priority: .userInitiated) {
-                AgentTraceStore().messages(forChatID: chatID)
+                AgentTraceStore.shared.messages(forChatID: chatID)
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.branchChatMessages = msgs
         }
     }
@@ -465,7 +658,7 @@ extension StudioViewModel {
         let count = branchChats.count + 1
         let agent = branchChatSelectedAgent
         let model = branchChatSelectedModel.isEmpty ? nil : branchChatSelectedModel
-        let chat = AgentTraceStore().createSecondaryChat(
+        let chat = AgentTraceStore.shared.createSecondaryChat(
             repoPath: repoRoot.path,
             branchName: branch,
             agent: agent,
@@ -494,7 +687,7 @@ extension StudioViewModel {
             }
             chat.externalSessionID = nil
             activeBranchChat = chat
-            AgentTraceStore().updateChatMetadata(
+            AgentTraceStore.shared.updateChatMetadata(
                 chatID: chat.chatID,
                 agent: agent,
                 model: shouldResetModel ? "" : nil,
@@ -516,7 +709,7 @@ extension StudioViewModel {
         if let idx = branchChats.firstIndex(where: { $0.chatID == chat.chatID }) {
             branchChats[idx] = chat
         }
-        AgentTraceStore().updateChatMetadata(chatID: chat.chatID, model: trimmed)
+        AgentTraceStore.shared.updateChatMetadata(chatID: chat.chatID, model: trimmed)
     }
 
     public func updateActiveChatMode(_ mode: BranchChatMode) {
@@ -524,7 +717,7 @@ extension StudioViewModel {
         guard var chat = activeBranchChat else { return }
         chat.mode = mode
         activeBranchChat = chat
-        AgentTraceStore().updateChatMetadata(chatID: chat.chatID, mode: mode)
+        AgentTraceStore.shared.updateChatMetadata(chatID: chat.chatID, mode: mode)
     }
 
     public func cancelActiveBranchChatTurn() {
@@ -550,7 +743,7 @@ extension StudioViewModel {
         let repoRoot = gitSnapshot.repoRootURL ?? wsURL
         let branch = isGitRepository ? gitSnapshot.branchName : "workspace"
         let display = isGitRepository ? currentBranchDisplayTitle : wsURL.lastPathComponent
-        let store = AgentTraceStore()
+        let store = AgentTraceStore.shared
         let chat: BranchChatThread
         if let existing = activeBranchChat, existing.branchName == branch {
             chat = existing
@@ -560,9 +753,11 @@ extension StudioViewModel {
             branchChats = store.chats(repoPath: repoRoot.path, branchName: branch)
         }
 
+        let extraAttached = branchChatAttachedFiles
         branchChatLastError = nil
         if clearComposer {
             branchChatComposerText = ""
+            branchChatAttachedFiles = []
         }
 
         let useActiveFile = includeActiveFile ?? branchChatIncludeActiveFile
@@ -573,11 +768,19 @@ extension StudioViewModel {
             activeRel = nil
         }
 
-        let bubbleContext: String?
+        var contextParts: [String] = []
+        if let activeRel { contextParts.append(activeRel) }
+        for f in extraAttached where f != activeRel { contextParts.append(f) }
         if let override = attachedContextOverride, !override.isEmpty {
-            bubbleContext = [activeRel, override].compactMap { $0 }.joined(separator: " · ")
+            contextParts.append(override)
+        }
+        let bubbleContext: String? = contextParts.isEmpty ? nil : contextParts.joined(separator: " · ")
+
+        let effectivePrompt: String
+        if !extraAttached.isEmpty {
+            effectivePrompt = "Attached files: \(extraAttached.joined(separator: ", "))\n\n\(prompt)"
         } else {
-            bubbleContext = activeRel
+            effectivePrompt = prompt
         }
 
         let userMsg = BranchChatMessage(
@@ -644,7 +847,7 @@ extension StudioViewModel {
             await engine.sendTurn(
                 agent: agent,
                 mode: mode,
-                prompt: prompt,
+                prompt: effectivePrompt,
                 contextPreamble: preamble,
                 externalSessionID: extSession,
                 workspaceURL: wsURL,
@@ -662,12 +865,13 @@ extension StudioViewModel {
                 if var chat = activeBranchChat, chat.chatID == chatID, chat.externalSessionID != sid {
                     chat.externalSessionID = sid
                     activeBranchChat = chat
-                    AgentTraceStore().updateChatMetadata(chatID: chatID, externalSessionID: sid)
+                    AgentTraceStore.shared.updateChatMetadata(chatID: chatID, externalSessionID: sid)
                 }
             case .textDelta(let delta):
                 branchChatMessages[idx].text += delta
             case .toolEvent(let te):
                 branchChatMessages[idx].toolEvents.append(te)
+                reloadActiveFileFromDiskIfClean()
             case .completed(let finalText, let durationMs, let errorMessage):
                 if branchChatMessages[idx].text.isEmpty, let ft = finalText, !ft.isEmpty {
                     branchChatMessages[idx].text = ft
@@ -681,7 +885,7 @@ extension StudioViewModel {
                     }
                 }
                 isBranchChatStreaming = false
-                AgentTraceStore().upsertMessage(branchChatMessages[idx])
+                AgentTraceStore.shared.upsertMessage(branchChatMessages[idx])
                 refreshGitStatus()
                 refreshReviewThreads()
                 reloadActiveFileFromDiskIfClean()
@@ -692,10 +896,10 @@ extension StudioViewModel {
         // User switched chat/branch while a turn was streaming — keep metadata & streaming flag consistent.
         switch event {
         case .sessionIdentified(let sid):
-            AgentTraceStore().updateChatMetadata(chatID: chatID, externalSessionID: sid)
+            AgentTraceStore.shared.updateChatMetadata(chatID: chatID, externalSessionID: sid)
         case .completed(let finalText, let durationMs, let errorMessage):
             isBranchChatStreaming = false
-            let store = AgentTraceStore()
+            let store = AgentTraceStore.shared
             if var persisted = store.messages(forChatID: chatID).first(where: { $0.messageID == messageID }) {
                 if persisted.text.isEmpty, let ft = finalText, !ft.isEmpty {
                     persisted.text = ft
@@ -983,6 +1187,19 @@ extension StudioViewModel {
                let line = Int(ns.substring(with: match.range(at: 1))), line > 0 {
                 navigateToSourceLine(line, label: thread.targetAnchor)
                 syncStepFromDiagramClick(sourceLine: line, bpmnElementID: nil)
+                return
+            }
+        }
+        if documentMode == .markdown && thread.targetKind == .markdownSection && !thread.targetAnchor.isEmpty {
+            let headingPart = thread.targetAnchor.components(separatedBy: " — ").first ?? thread.targetAnchor
+            let outline = MarkdownOutlineParser.parse(sourceCode)
+            if let idx = outline.headings.firstIndex(where: { $0.title.localizedCaseInsensitiveContains(headingPart) || headingPart.localizedCaseInsensitiveContains($0.title) }) {
+                if !isDiagramVisible {
+                    isDiagramVisible = true
+                }
+                markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: idx, title: outline.headings[idx].title))
+            } else {
+                markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: -1, title: headingPart))
             }
         }
     }

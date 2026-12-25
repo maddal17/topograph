@@ -69,6 +69,19 @@ struct InspectorPanelView: View {
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .controlSize(.small)
+
+                        Button {
+                            viewModel.toggleParamsPane()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(theme.secondaryText)
+                                .frame(width: 22, height: 22)
+                                .background(theme.controlBackground.opacity(0.6))
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Close panel (⌘3)")
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)

@@ -203,7 +203,7 @@ struct BPMNPreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(BPMNAssetSchemeHandler(), forURLScheme: "topograph-bpmn")
 
         let userContentController = WKUserContentController()

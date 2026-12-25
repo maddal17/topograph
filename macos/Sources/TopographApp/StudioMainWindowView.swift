@@ -35,15 +35,15 @@ struct StudioMainWindowView: View {
                             .frame(height: 1)
                     }
 
+                    if viewModel.isBranchReviewModeActive {
+                        branchReviewStrip
+                        Rectangle()
+                            .fill(theme.hairline)
+                            .frame(height: 1)
+                    }
+
                     GeometryReader { geo in
-                        HStack(spacing: 0) {
-                            splitContent(totalWidth: viewModel.isBranchChatVisible ? max(640, geo.size.width - 361) : geo.size.width, totalHeight: geo.size.height)
-                            if viewModel.isBranchChatVisible {
-                                Rectangle().fill(theme.hairline).frame(width: 1)
-                                BranchChatPanelView(viewModel: viewModel)
-                                    .frame(width: 360)
-                            }
-                        }
+                        mainContentLayout(width: geo.size.width, height: geo.size.height)
                     }
 
                     Rectangle()
@@ -85,6 +85,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isBranchManagerPresented) {
             BranchManagerSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isQuickBranchSwitcherPresented) {
+            QuickBranchSwitcherSheetView(viewModel: viewModel)
+        }
         .sheet(isPresented: $viewModel.isNewProjectSheetPresented) {
             NewProjectSheetView(viewModel: viewModel)
         }
@@ -111,7 +114,35 @@ struct StudioMainWindowView: View {
     // MARK: - Dynamic 4-Pane Split Layout
 
     @ViewBuilder
-    private func splitContent(totalWidth: CGFloat, totalHeight: CGFloat) -> some View {
+    private func mainContentLayout(width: CGFloat, height: CGFloat) -> some View {
+        let isFullChat = viewModel.isBranchChatVisible && viewModel.isBranchChatFullScreen
+        let isDockedChat = viewModel.isBranchChatVisible && !viewModel.isBranchChatFullScreen
+        let maxChatW = max(320, min(680, width * 0.55))
+        let chatW = min(max(320, viewModel.branchChatWidth), maxChatW)
+        let dividerW: CGFloat = 7
+        let leftW = isDockedChat ? max(480, width - chatW - dividerW) : width
+
+        HStack(spacing: 0) {
+            splitContent(totalWidth: leftW, totalHeight: height, replaceWorkspaceWithFullChat: isFullChat)
+                .frame(width: leftW)
+
+            if isDockedChat {
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        let next = chatW - delta
+                        viewModel.branchChatWidth = min(max(next, 320), maxChatW)
+                    },
+                    onEnded: {}
+                )
+                BranchChatPanelView(viewModel: viewModel, isFullWorkspace: false)
+                    .frame(width: chatW)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func splitContent(totalWidth: CGFloat, totalHeight: CGFloat, replaceWorkspaceWithFullChat: Bool = false) -> some View {
         let activityBarWidth: CGFloat = 42
         let dividerWidth: CGFloat = 7
         let remainingAfterActivity = max(320, totalWidth - activityBarWidth - 1)
@@ -147,9 +178,19 @@ struct StudioMainWindowView: View {
                     }
                 )
 
-                workspacePanes(totalWidth: contentWidth, totalHeight: totalHeight)
+                if replaceWorkspaceWithFullChat {
+                    BranchChatPanelView(viewModel: viewModel, isFullWorkspace: true)
+                        .frame(width: contentWidth)
+                } else {
+                    workspacePanes(totalWidth: contentWidth, totalHeight: totalHeight)
+                }
             } else {
-                workspacePanes(totalWidth: remainingAfterActivity, totalHeight: totalHeight)
+                if replaceWorkspaceWithFullChat {
+                    BranchChatPanelView(viewModel: viewModel, isFullWorkspace: true)
+                        .frame(width: remainingAfterActivity)
+                } else {
+                    workspacePanes(totalWidth: remainingAfterActivity, totalHeight: totalHeight)
+                }
             }
         }
     }
@@ -307,9 +348,124 @@ struct StudioMainWindowView: View {
         if !viewModel.hasActiveDocument {
             WelcomeStartView(viewModel: viewModel)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if viewModel.secondarySplitFileURL != nil {
+            let minPrimaryW: CGFloat = 420
+            let minSecondaryW: CGFloat = 280
+            let dividerW: CGFloat = 7
+            let avail = max(minPrimaryW + minSecondaryW, totalWidth - dividerW)
+            let targetSecW = min(max(avail * viewModel.secondarySplitRatio, minSecondaryW), max(minSecondaryW, avail - minPrimaryW))
+            let primaryW = max(minPrimaryW, avail - targetSecW)
+
+            HStack(spacing: 0) {
+                documentWorkspacePanes(totalWidth: primaryW, totalHeight: totalHeight)
+                    .frame(width: primaryW)
+
+                PaneSplitDivider(
+                    theme: theme,
+                    onChanged: { delta in
+                        let nextW = targetSecW - delta
+                        let nextRatio = min(max(nextW / max(1, avail), 0.22), 0.60)
+                        viewModel.secondarySplitRatio = nextRatio
+                    },
+                    onEnded: {}
+                )
+
+                SecondarySplitPaneView(viewModel: viewModel)
+                    .frame(width: targetSecW)
+            }
         } else {
             documentWorkspacePanes(totalWidth: totalWidth, totalHeight: totalHeight)
         }
+    }
+
+    private var branchReviewStrip: some View {
+        let files = viewModel.branchReviewFiles
+        let idx = viewModel.branchReviewIndex
+        let currentRel = (idx >= 0 && idx < files.count) ? files[idx].relativePath : ""
+        return HStack(spacing: 8) {
+            Label("BRANCH REVIEW", systemImage: "checklist")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(theme.accent)
+
+            Text("\(min(idx + 1, files.count)) / \(files.count)")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(theme.accent.opacity(0.14))
+                .foregroundStyle(theme.accent)
+                .clipShape(Capsule())
+
+            Menu {
+                ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
+                    let revCount = viewModel.openReviewCount(forRelativePath: f.relativePath)
+                    Button {
+                        viewModel.branchReviewNavigate(to: i)
+                    } label: {
+                        let suffix = revCount > 0 ? " (\(revCount)💬)" : ""
+                        let prefix = i == idx ? "✓ " : ""
+                        Text("\(prefix)\(f.relativePath)\(suffix)")
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(currentRel)
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(theme.controlBackground)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                viewModel.branchReviewPrevious()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(files.count <= 1)
+            .help("Previous changed file")
+
+            Button {
+                viewModel.branchReviewNext()
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(files.count <= 1)
+            .help("Next changed file")
+
+            Spacer()
+
+            Button {
+                viewModel.sendBranchReviewToChat()
+            } label: {
+                Label("Send Review to Chat", systemImage: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            Button("Exit") {
+                viewModel.exitBranchDiffReview()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(theme.accent.opacity(0.06))
     }
 
     @ViewBuilder
@@ -859,7 +1015,7 @@ struct StudioMainWindowView: View {
                 }
 
                 ModernPaneIconToggle(
-                    title: "Show/Hide Inspector Panel",
+                    title: "Show/Hide Outline, Inspector & Comments",
                     systemImage: "sidebar.right",
                     isOn: viewModel.isInspectorVisible,
                     shortcutHint: "⌘3",
@@ -1000,6 +1156,9 @@ struct StudioMainWindowView: View {
                         },
                         onMoveToNewWindow: {
                             viewModel.moveOpenEditorToNewWindow(item)
+                        },
+                        onOpenToSide: {
+                            if let url = item.url { viewModel.openInSecondarySplit(url) }
                         }
                     )
                 }
@@ -1442,8 +1601,7 @@ struct StudioMainWindowView: View {
 
                     telemetryDivider
 
-                    Text("LN \(viewModel.cursorLine):\(viewModel.cursorColumn) • \(lineCount)L • UTF-8")
-                        .foregroundStyle(theme.secondaryText)
+                    EditorStatusTelemetryView(telemetry: viewModel.editorTelemetry, theme: theme)
 
                     telemetryDivider
                 }
@@ -2267,6 +2425,12 @@ struct StudioMainWindowView: View {
                 zoomFitNonce: viewModel.zoomFitNonce,
                 reloadNonce: viewModel.previewReloadNonce,
                 highlightedSourceLine: viewModel.highlightedDiagramSourceLine,
+                openCommentsJSON: viewModel.activeFileCommentsJSON,
+                openCommentsRevision: viewModel.markdownFileCommentsRevision,
+                onCommentPinClicked: { _ in
+                    viewModel.isBranchChatVisible = true
+                    viewModel.isPendingCommentsExpanded = true
+                },
                 resolveHit: { hit in
                     viewModel.resolveDiagramHit(hit)
                 },
@@ -2562,6 +2726,7 @@ struct StudioMainWindowView: View {
                 zoomPercent: viewModel.zoomPercent,
                 backdrop: viewModel.canvasBackdrop,
                 reloadNonce: viewModel.previewReloadNonce,
+                scrollTarget: viewModel.markdownScrollTarget,
                 onRendered: { durationMs, wordCount in
                     viewModel.handleMarkdownRendered(durationMs: durationMs, wordCount: wordCount)
                 },
@@ -2936,6 +3101,7 @@ private struct EditorTabItemView: View {
     let onSave: () -> Void
     let onOpenInNewWindow: () -> Void
     let onMoveToNewWindow: () -> Void
+    let onOpenToSide: () -> Void
 
     @State private var isHovering = false
 
@@ -3008,6 +3174,7 @@ private struct EditorTabItemView: View {
             }
             if item.url != nil {
                 Divider()
+                Button("Open to the Side (Split View)") { onOpenToSide() }
                 Button("Open in New Window") { onOpenInNewWindow() }
                 Button("Move Tab to New Window") { onMoveToNewWindow() }
             }
@@ -3220,5 +3387,15 @@ private struct MenuAnchorViewRepresentable: NSViewRepresentable {
         DispatchQueue.main.async {
             onResolve(nsView)
         }
+    }
+}
+
+private struct EditorStatusTelemetryView: View {
+    @ObservedObject var telemetry: EditorTelemetryStore
+    let theme: StudioThemeColors
+
+    var body: some View {
+        Text("LN \(telemetry.cursorLine):\(telemetry.cursorColumn) • \(telemetry.lineCount)L • UTF-8")
+            .foregroundStyle(theme.secondaryText)
     }
 }

@@ -371,6 +371,15 @@
     color: var(--muted);
     font-style: italic;
   }
+  @keyframes topographScrollPulse {
+    0% { background-color: rgba(14, 165, 233, 0.28); box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.16); }
+    60% { background-color: rgba(14, 165, 233, 0.14); box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.08); }
+    100% { background-color: transparent; box-shadow: none; }
+  }
+  .topograph-scroll-highlight {
+    border-radius: 6px;
+    animation: topographScrollPulse 1.5s ease-out forwards;
+  }
 </style>
 </head>
 <body data-backdrop="grid">
@@ -1137,6 +1146,51 @@
     }
   };
 
+  window.scrollToHeading = function (headingIndex, title) {
+    const root = document.getElementById('md-root');
+    if (!root) return false;
+    const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4'));
+    let target = null;
+    if (typeof headingIndex === 'number' && headingIndex >= 0 && headingIndex < headings.length) {
+      target = headings[headingIndex];
+    }
+    const want = String(title || '').trim().toLowerCase();
+    if (!target || (want && String(target.textContent || '').trim().toLowerCase() !== want)) {
+      if (want) {
+        const exact = headings.find(function (h) {
+          return String(h.textContent || '').trim().toLowerCase() === want;
+        });
+        const partial = exact || headings.find(function (h) {
+          const txt = String(h.textContent || '').trim().toLowerCase();
+          return txt.includes(want) || want.includes(txt);
+        });
+        if (partial) target = partial;
+      }
+    }
+    if (!target) return false;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.classList.remove('topograph-scroll-highlight');
+    void target.offsetWidth;
+    target.classList.add('topograph-scroll-highlight');
+    setTimeout(function () { target.classList.remove('topograph-scroll-highlight'); }, 1600);
+    return true;
+  };
+
+  window.scrollToEmbeddedDiagram = function (diagramIndex) {
+    const root = document.getElementById('md-root');
+    if (!root) return false;
+    const el = root.querySelector('.puml-embed[data-puml-index="' + diagramIndex + '"]')
+      || Array.from(root.querySelectorAll('.puml-embed'))[diagramIndex]
+      || null;
+    if (!el) return false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('topograph-scroll-highlight');
+    void el.offsetWidth;
+    el.classList.add('topograph-scroll-highlight');
+    setTimeout(function () { el.classList.remove('topograph-scroll-highlight'); }, 1600);
+    return true;
+  };
+
   // --- Floating selection Comment pill ---
   const selPill = document.getElementById('md-selection-comment-pill');
   let activeSelectionAnchor = '';
@@ -1230,6 +1284,9 @@
     }
 
     container.innerHTML = '';
+    // Remove stale inline comment pin badges from headings / embedded diagram bars
+    document.querySelectorAll('.md-inline-pin-badge').forEach(function (el) { el.remove(); });
+
     const header = document.createElement('div');
     header.className = 'doc-comments-header';
     const title = document.createElement('span');
@@ -1257,6 +1314,60 @@
     header.appendChild(addBtn);
     container.appendChild(header);
 
+    // Attach clickable visual pin badges onto matching headings / embedded diagram bars
+    const root = document.getElementById('md-root');
+    if (root && openCount > 0) {
+      const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+      const embedBars = Array.from(root.querySelectorAll('.puml-embed-bar'));
+      threads.forEach(function (t) {
+        if (t.status !== 'open' || t.kind === 'file') return;
+        const anchorRaw = String(t.targetAnchor || '').trim();
+        if (!anchorRaw) return;
+        const headingPart = anchorRaw.split(' — ')[0].trim().toLowerCase();
+        if (!headingPart) return;
+
+        let targetHost = null;
+        for (let i = 0; i < headings.length; i++) {
+          const hText = (headings[i].textContent || '').trim().toLowerCase();
+          if (hText && (hText === headingPart || headingPart.includes(hText))) {
+            targetHost = headings[i];
+            break;
+          }
+        }
+        if (!targetHost) {
+          for (let j = 0; j < embedBars.length; j++) {
+            const bar = embedBars[j];
+            const canvas = bar.parentElement ? bar.parentElement.querySelector('.puml-embed-canvas') : null;
+            const meta = canvas ? mediaMetaMap.get(canvas) : null;
+            if (meta && meta.title && meta.title.toLowerCase() === headingPart) {
+              targetHost = bar;
+              break;
+            }
+          }
+        }
+        if (!targetHost) return;
+
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'md-inline-pin-badge';
+        pill.textContent = '💬';
+        pill.title = 'Open comment: ' + anchorRaw;
+        pill.style.cssText = 'margin-left:8px;padding:1px 7px;border-radius:999px;border:1px solid rgba(255,255,255,0.4);background:#d97706;color:#fff;font-size:11px;font-weight:700;cursor:pointer;vertical-align:middle;';
+        pill.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          const cardEl = container.querySelector('[data-comment-id="' + t.id + '"]');
+          if (cardEl) {
+            cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            cardEl.style.boxShadow = '0 0 0 2px #d97706';
+            setTimeout(function () { cardEl.style.boxShadow = ''; }, 1600);
+          } else {
+            container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        });
+        targetHost.appendChild(pill);
+      });
+    }
+
     if (threads.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'doc-comments-empty';
@@ -1268,6 +1379,7 @@
     threads.forEach(function (t) {
       const card = document.createElement('div');
       card.className = 'doc-comment-card' + (t.status === 'resolved' ? ' is-resolved' : '');
+      if (t.id) card.setAttribute('data-comment-id', t.id);
 
       const meta = document.createElement('div');
       meta.className = 'doc-comment-meta';

@@ -18,11 +18,22 @@ struct BranchBannerBarView: View {
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(isBase ? theme.accentNominal : theme.accent)
 
-                Text(isBase ? viewModel.gitSnapshot.branchName.uppercased() : viewModel.currentBranchDisplayTitle)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(theme.primaryText)
-                    .lineLimit(1)
-                    .help(isBase ? "Base branch: \(viewModel.gitSnapshot.branchName)" : "Git ref: \(viewModel.gitSnapshot.branchName)")
+                Button {
+                    viewModel.isQuickBranchSwitcherPresented = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isBase ? viewModel.gitSnapshot.branchName.uppercased() : viewModel.currentBranchDisplayTitle)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(theme.tertiaryText)
+                    }
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help((isBase ? "Base branch: \(viewModel.gitSnapshot.branchName)" : "Git ref: \(viewModel.gitSnapshot.branchName)") + " — Click to switch branch (⇧⌘B)")
 
                 if isBase {
                     Text("Canonical Baseline")
@@ -31,13 +42,20 @@ struct BranchBannerBarView: View {
                 } else {
                     let changedCount = viewModel.gitSnapshot.changedFilesVsBaseCount
                     if changedCount > 0 {
-                        Text("\(changedCount) changed vs \(viewModel.gitSnapshot.baseBranchName)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(theme.accentAmber.opacity(0.18))
-                            .foregroundStyle(theme.accentAmber)
-                            .clipShape(Capsule())
+                        Button {
+                            viewModel.startBranchDiffReview()
+                        } label: {
+                            Text("\(changedCount) changed vs \(viewModel.gitSnapshot.baseBranchName)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(theme.accentAmber.opacity(0.18))
+                                .foregroundStyle(theme.accentAmber)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor()
+                        .help("Open Branch Diff Review mode across all \(changedCount) changed files")
                     }
                 }
             }

@@ -470,7 +470,7 @@ struct SQLDDLPreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(SQLDDLAssetSchemeHandler(), forURLScheme: "topograph-sqlddl")
 
         let userContentController = WKUserContentController()

@@ -452,7 +452,9 @@ public enum MarkdownOutlineParser {
                 }
                 if level >= 1 && level <= 4 && i < trimmed.endIndex && trimmed[i] == " " {
                     let rawTitle = String(trimmed[trimmed.index(after: i)...]).trimmingCharacters(in: .whitespaces)
-                    let cleanTitle = rawTitle.replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression)
+                    let cleanTitle = stripInlineMarkdown(
+                        rawTitle.replacingOccurrences(of: #"\s+#+\s*$"#, with: "", options: .regularExpression)
+                    )
                     if !cleanTitle.isEmpty {
                         headings.append(MarkdownOutlineHeading(
                             id: "h:\(idx + 1):\(cleanTitle)",
@@ -470,5 +472,23 @@ public enum MarkdownOutlineParser {
 
         let minutes = max(wordCount == 0 ? 0 : 1, Int(ceil(Double(wordCount) / 200.0)))
         return MarkdownDocumentOutline(headings: headings, wordCount: wordCount, readingMinutes: minutes)
+    }
+
+    public static func stripInlineMarkdown(_ raw: String) -> String {
+        var result = raw
+        // Images ![alt](url) -> alt
+        result = result.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        // Links [label](url) -> label
+        result = result.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        // Reference links [label][ref] -> label
+        result = result.replacingOccurrences(of: #"\[([^\]]+)\]\[[^\]]*\]"#, with: "$1", options: .regularExpression)
+        // Inline code `code` -> code
+        result = result.replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
+        // Bold / italic / strikethrough markers
+        result = result.replacingOccurrences(of: #"\*\*([^*]+)\*\*"#, with: "$1", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"__([^_]+)__"#, with: "$1", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"~~([^~]+)~~"#, with: "$1", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\*([^*]+)\*"#, with: "$1", options: .regularExpression)
+        return result.trimmingCharacters(in: .whitespaces)
     }
 }

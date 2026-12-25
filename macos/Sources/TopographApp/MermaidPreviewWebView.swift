@@ -142,7 +142,7 @@ struct MermaidPreviewWebView: NSViewRepresentable {
         store.update(source)
         context.coordinator.contentStore = store
 
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(MermaidAssetSchemeHandler(contentStore: store), forURLScheme: "topograph-mermaid")
         let ucc = WKUserContentController()
         let proxy = WeakScriptMessageProxy(target: context.coordinator)

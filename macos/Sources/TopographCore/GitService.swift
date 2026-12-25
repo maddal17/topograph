@@ -346,8 +346,46 @@ public struct GitRepositorySnapshot: Sendable, Equatable {
     }
 }
 
+private final class FileLastCommitCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cache: [String: (headHash: String, commits: [String: GitFileLastCommit])] = [:]
+
+    func get(repoPath: String, headHash: String) -> [String: GitFileLastCommit]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = cache[repoPath], entry.headHash == headHash else { return nil }
+        return entry.commits
+    }
+
+    func set(repoPath: String, headHash: String, commits: [String: GitFileLastCommit]) {
+        guard !headHash.isEmpty else { return }
+        lock.lock()
+        cache[repoPath] = (headHash: headHash, commits: commits)
+        lock.unlock()
+    }
+}
+
 public enum GitService {
     private static let logFormat = "%H%x1f%h%x1f%an%x1f%at%x1f%ar%x1f%D%x1f%s"
+    private static let fileCommitCache = FileLastCommitCache()
+
+    /// Cheap zero-subprocess fingerprint of repository metadata to detect changes across app focus.
+    public static func repoStateFingerprint(repoRootURL: URL) -> String {
+        let fm = FileManager.default
+        let gitDir = repoRootURL.appendingPathComponent(".git", isDirectory: true)
+        let paths = [
+            gitDir.appendingPathComponent("HEAD").path,
+            gitDir.appendingPathComponent("index").path,
+            gitDir.appendingPathComponent("packed-refs").path,
+            gitDir.appendingPathComponent("refs/heads").path
+        ]
+        return paths.map { p in
+            guard let attrs = try? fm.attributesOfItem(atPath: p) else { return "0:0" }
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            return "\(Int64(mtime * 1000)):\(size)"
+        }.joined(separator: "|")
+    }
 
     public static func inspectRepository(workspaceURL: URL, maxCommits: Int = 40) -> GitRepositorySnapshot {
         let topResult = runGit(["rev-parse", "--show-toplevel"], workingDirectory: workspaceURL)
@@ -418,7 +456,16 @@ public enum GitService {
         // Recent repository commits
         let logRes = runGit(["log", "-n", "\(maxCommits)", "--format=\(logFormat)"], workingDirectory: repoRootURL)
         let recentCommits = logRes.exitCode == 0 ? parseCommitLog(logRes.stdout) : []
-        let fileLastCommits = fetchFileLastCommits(repoRootURL: repoRootURL, maxCommits: 500)
+        let repoCanon = WorkspaceScanner.canonicalPath(for: repoRootURL)
+        let headHash = recentCommits.first?.hash ?? ""
+        let fileLastCommits: [String: GitFileLastCommit]
+        if !headHash.isEmpty, let cached = fileCommitCache.get(repoPath: repoCanon, headHash: headHash) {
+            fileLastCommits = cached
+        } else {
+            let fetched = fetchFileLastCommits(repoRootURL: repoRootURL, maxCommits: 500)
+            fileCommitCache.set(repoPath: repoCanon, headHash: headHash, commits: fetched)
+            fileLastCommits = fetched
+        }
         let branchDescs = allBranchDescriptions(repoRootURL: repoRootURL)
         let branchInfos = listBranches(
             repoRootURL: repoRootURL,

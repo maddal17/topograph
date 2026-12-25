@@ -156,6 +156,9 @@ struct FolderSidebarView: View {
                             },
                             onMoveToNewWindow: {
                                 viewModel.moveOpenEditorToNewWindow(item)
+                            },
+                            onOpenToSide: {
+                                if let url = item.url { viewModel.openInSecondarySplit(url) }
                             }
                         )
                     }
@@ -322,15 +325,12 @@ struct FolderSidebarView: View {
 
             if isPinnedExpanded {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(pinnedURLs, id: \.path) { url in
-                        let canon = WorkspaceScanner.canonicalPath(for: url)
+                    ForEach(viewModel.pinnedItems) { pinned in
+                        let url = pinned.url
+                        let canon = pinned.canonicalPath
                         let isActive = canon == viewModel.activeCanonicalFilePath
                         let isSandbox = viewModel.isCommonSandboxFile(url)
-                        let isDir: Bool = {
-                            var flag: ObjCBool = false
-                            FileManager.default.fileExists(atPath: url.path, isDirectory: &flag)
-                            return flag.boolValue
-                        }()
+                        let isDir = pinned.isDirectory
                         HStack(spacing: 5) {
                             Image(systemName: isDir ? "folder.fill" : "pin.fill")
                                 .font(.system(size: 9))
@@ -367,6 +367,9 @@ struct FolderSidebarView: View {
                                     viewModel.onRequestOpenFolderInNewWindow?(url)
                                 }
                             } else {
+                                Button("Open to the Side (Split View)") {
+                                    viewModel.openInSecondarySplit(url)
+                                }
                                 Button("Open in New Window") {
                                     viewModel.openFileInNewWindow(url)
                                 }
@@ -661,6 +664,11 @@ struct FolderSidebarView: View {
                                     } else {
                                         viewModel.openFileInNewWindow(entry.node.url)
                                     }
+                                },
+                                onOpenToSide: {
+                                    if !entry.node.isDirectory {
+                                        viewModel.openInSecondarySplit(entry.node.url)
+                                    }
                                 }
                             )
                             .id(entry.id)
@@ -824,6 +832,7 @@ private struct FileTreeRowView: View {
     let onCompareWithGitHead: () -> Void
     let onTogglePin: () -> Void
     let onOpenInNewWindow: () -> Void
+    let onOpenToSide: () -> Void
 
     @State private var isHovering = false
 
@@ -1148,6 +1157,9 @@ private struct FileTreeRowView: View {
                     Button("Open in Editor") {
                         onSelect()
                     }
+                    Button("Open to the Side (Split View)") {
+                        onOpenToSide()
+                    }
                     Button("Open in New Window") {
                         onOpenInNewWindow()
                     }
@@ -1269,6 +1281,7 @@ private struct OpenEditorSidebarRow: View {
     let onCloseAll: () -> Void
     let onOpenInNewWindow: () -> Void
     let onMoveToNewWindow: () -> Void
+    let onOpenToSide: () -> Void
 
     @State private var isHovering = false
 
@@ -1363,6 +1376,9 @@ private struct OpenEditorSidebarRow: View {
             }
             if item.url != nil {
                 Divider()
+                Button("Open to the Side (Split View)") {
+                    onOpenToSide()
+                }
                 Button("Open in New Window") {
                     onOpenInNewWindow()
                 }

@@ -140,7 +140,7 @@ struct JSONDataPreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(JSONDataAssetSchemeHandler(), forURLScheme: "topograph-json")
 
         let controller = WKUserContentController()

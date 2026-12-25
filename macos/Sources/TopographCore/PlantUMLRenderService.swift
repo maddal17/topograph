@@ -88,13 +88,20 @@ private final class PicoWebProcessRegistry: @unchecked Sendable {
         if let pid {
             var waited = 0
             while waited < 12 {
-                let alive = (proc?.isRunning == true) || (Darwin.kill(pid, 0) == 0)
+                let alive = Darwin.kill(pid, 0) == 0
                 if !alive { break }
                 usleep(20_000)
                 waited += 1
             }
-            if (proc?.isRunning == true) || (Darwin.kill(pid, 0) == 0) {
+            if Darwin.kill(pid, 0) == 0 {
                 Darwin.kill(pid, SIGKILL)
+                var killWaited = 0
+                while killWaited < 20 && Darwin.kill(pid, 0) == 0 {
+                    usleep(20_000)
+                    killWaited += 1
+                }
+            }
+            if Darwin.kill(pid, 0) != 0, proc?.isRunning == true {
                 proc?.waitUntilExit()
             }
             Self.removeRecord(childPID: pid)
@@ -152,7 +159,7 @@ private final class PicoWebProcessRegistry: @unchecked Sendable {
         }
     }
 
-    static func readProcessOutput(executable: String, arguments: [String]) -> String {
+    private static func readProcessOutput(executable: String, arguments: [String]) -> String {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
@@ -242,15 +249,242 @@ private final class PicoWebProcessRegistry: @unchecked Sendable {
     }
 }
 
+/// Safely inlines simple local `!include` directives so diagrams can render through the warm
+/// PicoWeb daemon (~50ms) instead of spawning a cold JVM pipe process (~1s).
+public enum PlantUMLIncludeInliner {
+    public struct InlineResult: Sendable, Equatable {
+        public let source: String
+        public let didInline: Bool
+        public let requiresPipeFallback: Bool
+    }
+
+    private static let includeDirectiveRegex = try! NSRegularExpression(
+        pattern: #"^(\s*)!(include|include_once|include_many)\s+(.+?)\s*$"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func inlineLocalIncludes(
+        source: String,
+        documentURL: URL?,
+        maxDepth: Int = 12
+    ) -> InlineResult {
+        guard let documentURL else {
+            return InlineResult(source: source, didInline: false, requiresPipeFallback: false)
+        }
+        let lower = source.lowercased()
+        if lower.contains("!include_sub ") || lower.contains("!includeurl ") {
+            return InlineResult(source: source, didInline: false, requiresPipeFallback: true)
+        }
+        guard lower.contains("!include") else {
+            return InlineResult(source: source, didInline: false, requiresPipeFallback: false)
+        }
+
+        let rootURL = documentURL.resolvingSymlinksInPath().standardizedFileURL
+        var visitedOnce = Set<String>([rootURL.path])
+        var activeStack = Set<String>([rootURL.path])
+        var didInline = false
+        var requiresFallback = false
+
+        let result = expand(
+            source: source,
+            baseDirectory: rootURL.deletingLastPathComponent(),
+            depth: 0,
+            maxDepth: maxDepth,
+            isIncludedChild: false,
+            visitedOnce: &visitedOnce,
+            activeStack: &activeStack,
+            didInline: &didInline,
+            requiresFallback: &requiresFallback
+        )
+
+        if requiresFallback {
+            return InlineResult(source: source, didInline: false, requiresPipeFallback: true)
+        }
+        return InlineResult(source: result, didInline: didInline, requiresPipeFallback: false)
+    }
+
+    private static func expand(
+        source: String,
+        baseDirectory: URL,
+        depth: Int,
+        maxDepth: Int,
+        isIncludedChild: Bool,
+        visitedOnce: inout Set<String>,
+        activeStack: inout Set<String>,
+        didInline: inout Bool,
+        requiresFallback: inout Bool
+    ) -> String {
+        if requiresFallback { return source }
+        if depth > maxDepth {
+            requiresFallback = true
+            return source
+        }
+
+        let normalized = source
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines = normalized.components(separatedBy: "\n")
+
+        if isIncludedChild {
+            // Strip outer @startuml / @enduml wrapper lines from included child fragments.
+            if let firstNonEmpty = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+               lines[firstNonEmpty].trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("@start") {
+                lines.remove(at: firstNonEmpty)
+            }
+            if let lastNonEmpty = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+               lines[lastNonEmpty].trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("@end") {
+                lines.remove(at: lastNonEmpty)
+            }
+        }
+
+        var outputLines: [String] = []
+        outputLines.reserveCapacity(lines.count)
+
+        for line in lines {
+            if requiresFallback { return source }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmedLower = trimmed.lowercased()
+            if trimmedLower.hasPrefix("!include_sub ") || trimmedLower.hasPrefix("!includeurl ") {
+                requiresFallback = true
+                return source
+            }
+            // Commented line
+            if trimmed.hasPrefix("'") || trimmed.hasPrefix("//") {
+                outputLines.append(line)
+                continue
+            }
+
+            let ns = line as NSString
+            guard let match = includeDirectiveRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+                  match.numberOfRanges >= 4 else {
+                outputLines.append(line)
+                continue
+            }
+
+            let directive = ns.substring(with: match.range(at: 2)).lowercased()
+            var target = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
+            // Strip trailing inline comment if separated by whitespace + single quote
+            if let commentRange = target.range(of: " '") {
+                target = String(target[..<commentRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+
+            // Stdlib <C4/C4_Container> or remote URL includes pass straight through to PicoWeb.
+            if target.hasPrefix("<") && target.hasSuffix(">") {
+                outputLines.append(line)
+                continue
+            }
+            let targetLower = target.lowercased()
+            if targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://") {
+                outputLines.append(line)
+                continue
+            }
+
+            // Strip surrounding quotes if present
+            if (target.hasPrefix("\"") && target.hasSuffix("\"")) || (target.hasPrefix("'") && target.hasSuffix("'")) {
+                target = String(target.dropFirst().dropLast())
+            }
+
+            // Sub-section syntax like `file.puml!0` or `file.puml!MyBlock` falls back to PlantUML pipe.
+            if target.contains("!") {
+                requiresFallback = true
+                return source
+            }
+
+            let candidateURL = URL(fileURLWithPath: target, relativeTo: baseDirectory)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+            let canon = candidateURL.path
+
+            guard FileManager.default.fileExists(atPath: canon) else {
+                requiresFallback = true
+                return source
+            }
+
+            if activeStack.contains(canon) {
+                // Prevent infinite circular include recursion safely
+                requiresFallback = true
+                return source
+            }
+
+            if directive == "include_once" || directive == "include" {
+                if visitedOnce.contains(canon) {
+                    didInline = true
+                    continue
+                }
+                visitedOnce.insert(canon)
+            }
+
+            guard let childContent = try? String(contentsOf: candidateURL, encoding: .utf8) else {
+                requiresFallback = true
+                return source
+            }
+
+            didInline = true
+            activeStack.insert(canon)
+            let expanded = expand(
+                source: childContent,
+                baseDirectory: candidateURL.deletingLastPathComponent(),
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                isIncludedChild: true,
+                visitedOnce: &visitedOnce,
+                activeStack: &activeStack,
+                didInline: &didInline,
+                requiresFallback: &requiresFallback
+            )
+            activeStack.remove(canon)
+            outputLines.append(expanded)
+        }
+
+        return outputLines.joined(separator: "\n")
+    }
+}
+
+private final class BoundedLogBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxBytes: Int
+    private var storage = Data()
+
+    init(maxBytes: Int = 16_384) {
+        self.maxBytes = maxBytes
+    }
+
+    func append(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        storage.append(data)
+        if storage.count > maxBytes {
+            storage.removeFirst(storage.count - maxBytes)
+        }
+        lock.unlock()
+    }
+
+    func snapshotString() -> String {
+        lock.lock()
+        let copy = storage
+        lock.unlock()
+        return String(data: copy, encoding: .utf8) ?? ""
+    }
+}
+
 public actor PlantUMLRenderService {
     private var serverProcess: Process?
     private var serverPort: Int?
     private var launchGeneration: UInt64 = 0
     private var launchTask: Task<Int, Error>?
+    private var idleShutdownTask: Task<Void, Never>?
+    private var cachedJarVersionKey: String?
+    private let idleTimeoutSeconds: TimeInterval?
+    private let svgCache: PlantUMLSVGCache?
     private let processRegistry = PicoWebProcessRegistry()
     private let session: URLSession
 
-    public init() {
+    public init(
+        idleTimeoutSeconds: TimeInterval? = nil,
+        svgCache: PlantUMLSVGCache? = PlantUMLSVGCache()
+    ) {
+        self.idleTimeoutSeconds = idleTimeoutSeconds
+        self.svgCache = svgCache
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 20
@@ -259,7 +493,37 @@ public actor PlantUMLRenderService {
     }
 
     deinit {
+        idleShutdownTask?.cancel()
         processRegistry.terminateSynchronously()
+    }
+
+    private func touchIdleTimer() {
+        idleShutdownTask?.cancel()
+        idleShutdownTask = nil
+        guard let timeout = idleTimeoutSeconds, timeout > 0 else { return }
+        let ns = UInt64(timeout * 1_000_000_000)
+        idleShutdownTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: ns)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.shutdown()
+        }
+    }
+
+    private func runtimeVersionKey() -> String {
+        if let cachedJarVersionKey { return cachedJarVersionKey }
+        if let paths = try? resolveRuntimePaths(),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: paths.jarPath) {
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let key = "\(paths.jarPath):\(size):\(Int64(mtime))"
+            cachedJarVersionKey = key
+            return key
+        }
+        return "plantuml-default"
     }
 
     public nonisolated var activeServerPID: pid_t? {
@@ -279,6 +543,8 @@ public actor PlantUMLRenderService {
     }
 
     private func terminateServerImmediately() {
+        idleShutdownTask?.cancel()
+        idleShutdownTask = nil
         launchGeneration &+= 1
         launchTask?.cancel()
         launchTask = nil
@@ -288,6 +554,8 @@ public actor PlantUMLRenderService {
     }
 
     public func shutdown() async {
+        idleShutdownTask?.cancel()
+        idleShutdownTask = nil
         launchGeneration &+= 1
         launchTask?.cancel()
         launchTask = nil
@@ -299,7 +567,29 @@ public actor PlantUMLRenderService {
     public func renderSVG(source: String, documentURL: URL? = nil) async throws -> RenderResult {
         let start = DispatchTime.now()
 
-        if needsLocalFileIncludePipe(source: source, documentURL: documentURL), let docURL = documentURL {
+        let inlineResult = PlantUMLIncludeInliner.inlineLocalIncludes(source: source, documentURL: documentURL)
+        let effectiveSource = inlineResult.source
+        let usePipeFallback = inlineResult.requiresPipeFallback
+
+        // Hybrid content-hash LRU cache check (skip when falling back to raw include pipe)
+        let cacheKey: String? = (!usePipeFallback && svgCache != nil)
+            ? svgCache?.cacheKey(versionKey: runtimeVersionKey(), source: effectiveSource)
+            : nil
+        if let cacheKey, let cachedSVG = svgCache?.lookup(key: cacheKey) {
+            let dims = parseSVGDimensions(cachedSVG)
+            return RenderResult(
+                svgData: Data(cachedSVG.utf8),
+                svgString: cachedSVG,
+                diagramWidth: dims.width,
+                diagramHeight: dims.height,
+                diagramDescription: nil,
+                syntaxError: nil,
+                renderDurationMs: 0,
+                sourceLineOffset: 0
+            )
+        }
+
+        if usePipeFallback, let docURL = documentURL {
             let svgData = try await renderViaPipe(
                 source: source,
                 formatFlag: "-tsvg",
@@ -320,8 +610,9 @@ public actor PlantUMLRenderService {
             )
         }
 
-        let payload = PlantUMLTranscoder.prepareAndEncode(source)
+        let payload = PlantUMLTranscoder.prepareAndEncode(effectiveSource)
         let (data, httpResponse) = try await fetchFromPicoWeb(pathPrefix: "/plantuml/svg/", encodedPayload: payload.encoded)
+        touchIdleTimer()
 
         let svgString = String(data: data, encoding: .utf8) ?? ""
         let headerWidth = httpResponse.value(forHTTPHeaderField: "X-PlantUML-Diagram-Width").flatMap(Int.init)
@@ -338,6 +629,10 @@ public actor PlantUMLRenderService {
             syntaxError = DiagramSyntaxError(line: 1, message: "PlantUML syntax error (HTTP \(httpResponse.statusCode))")
         } else {
             syntaxError = nil
+        }
+
+        if syntaxError == nil, let cacheKey, svgString.contains("<svg") {
+            svgCache?.store(key: cacheKey, svg: svgString)
         }
 
         let fallbackDims = parseSVGDimensions(svgString)
@@ -744,10 +1039,30 @@ public actor PlantUMLRenderService {
         process.environment = buildChildEnvironment(dotPath: paths.dotPath)
 
         let stderrPipe = Pipe()
+        let stderrBuffer = BoundedLogBuffer(maxBytes: 16_384)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderrPipe
 
         try process.run()
+        try? stderrPipe.fileHandleForWriting.close()
+        let readHandle = stderrPipe.fileHandleForReading
+        DispatchQueue.global(qos: .utility).async {
+            var buf = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = buf.withUnsafeMutableBytes { raw in
+                    Darwin.read(readHandle.fileDescriptor, raw.baseAddress, raw.count)
+                }
+                if n > 0 {
+                    stderrBuffer.append(Data(buf[0..<n]))
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            try? readHandle.close()
+        }
+
         guard launchGeneration == gen && !Task.isCancelled else {
             process.terminate()
             throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
@@ -765,9 +1080,9 @@ public actor PlantUMLRenderService {
                 throw PlantUMLServiceError.serverStartupFailed("Render service startup cancelled.")
             }
             if !process.isRunning {
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                let errText = String(data: errData, encoding: .utf8) ?? "Process terminated unexpectedly."
-                throw PlantUMLServiceError.serverStartupFailed(errText)
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                let errText = stderrBuffer.snapshotString().trimmingCharacters(in: .whitespacesAndNewlines)
+                throw PlantUMLServiceError.serverStartupFailed(errText.isEmpty ? "Process terminated unexpectedly." : errText)
             }
             if isLocalPortReachable(port: port) {
                 return
@@ -803,14 +1118,34 @@ public actor PlantUMLRenderService {
                     process.standardError = errPipe
 
                     try process.run()
+
+                    // Read stdout and stderr concurrently to prevent pipe buffer deadlocks.
+                    final class DataBox: @unchecked Sendable { var data = Data() }
+                    let outBox = DataBox()
+                    let errBox = DataBox()
+                    let group = DispatchGroup()
+
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+
                     if let inputData = source.data(using: .utf8) {
                         inPipe.fileHandleForWriting.write(inputData)
                     }
                     try inPipe.fileHandleForWriting.close()
 
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    group.wait()
                     process.waitUntilExit()
+
+                    let outData = outBox.data
+                    let errData = errBox.data
 
                     let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     if process.terminationStatus == 200 && !errText.isEmpty {

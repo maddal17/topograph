@@ -39,6 +39,7 @@ struct CodeEditorView: NSViewRepresentable {
         context.coordinator.lastIsDark = isDark
 
         textView.string = text
+        context.coordinator.rebuildLineStartOffsets(for: text as NSString)
         context.coordinator.applyHighlighting(errorLine: errorLine)
         host.gutterView.errorLine = errorLine
         host.syncTextViewWidthAndGutter()
@@ -84,6 +85,7 @@ struct CodeEditorView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: EditorHostView, coordinator: Coordinator) {
+        coordinator.cancelPendingHighlight()
         coordinator.dismissAutocomplete()
     }
 
@@ -112,6 +114,7 @@ struct CodeEditorView: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
             context.coordinator.isApplyingExternalUpdate = false
+            context.coordinator.rebuildLineStartOffsets(for: textView.string as NSString)
             context.coordinator.applyHighlighting(errorLine: errorLine)
             host.syncTextViewWidthAndGutter()
             context.coordinator.notifyCursorPosition()
@@ -137,6 +140,7 @@ struct CodeEditorView: NSViewRepresentable {
                 textView.setSelectedRanges(clamped, affinity: .downstream, stillSelecting: false)
             }
             context.coordinator.isApplyingExternalUpdate = false
+            context.coordinator.rebuildLineStartOffsets(for: textView.string as NSString)
             context.coordinator.applyHighlighting(errorLine: errorLine)
             host.syncTextViewWidthAndGutter()
             context.coordinator.notifyCursorPosition()
@@ -199,6 +203,9 @@ struct CodeEditorView: NSViewRepresentable {
         var lastMarkdownFormatNonce: UUID?
         var lastEditorUtilityNonce: UUID?
         private var lastReportedCursor: (line: Int, col: Int) = (1, 1)
+        private var lineStartOffsets: [Int] = [0]
+        private var highlightDebounceWorkItem: DispatchWorkItem?
+        private var cachedLineOffsetsLength: Int = -1
 
         private lazy var autocompletePanel = AutocompletePopupController { [weak self] item in
             self?.acceptCompletion(item)
@@ -208,6 +215,53 @@ struct CodeEditorView: NSViewRepresentable {
 
         init(parent: CodeEditorView) {
             self.parent = parent
+        }
+
+        func cancelPendingHighlight() {
+            highlightDebounceWorkItem?.cancel()
+            highlightDebounceWorkItem = nil
+        }
+
+        func rebuildLineStartOffsets(for nsText: NSString) {
+            let len = nsText.length
+            var offsets: [Int] = [0]
+            offsets.reserveCapacity(max(16, len / 32))
+            var i = 0
+            while i < len {
+                let ch = nsText.character(at: i)
+                if ch == 10 { // \n
+                    offsets.append(i + 1)
+                    i += 1
+                } else if ch == 13 { // \r or \r\n
+                    if i + 1 < len && nsText.character(at: i + 1) == 10 {
+                        offsets.append(i + 2)
+                        i += 2
+                    } else {
+                        offsets.append(i + 1)
+                        i += 1
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            lineStartOffsets = offsets
+            cachedLineOffsetsLength = len
+        }
+
+        private func binarySearchLineIndex(for offset: Int) -> Int {
+            var low = 0
+            var high = lineStartOffsets.count - 1
+            var result = 0
+            while low <= high {
+                let mid = (low + high) >> 1
+                if lineStartOffsets[mid] <= offset {
+                    result = mid
+                    low = mid + 1
+                } else {
+                    high = mid - 1
+                }
+            }
+            return result
         }
 
         func dismissAutocomplete() {
@@ -297,7 +351,20 @@ struct CodeEditorView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternalUpdate, let textView else { return }
             let updated = textView.string
-            applyHighlighting(errorLine: parent.errorLine)
+            let ns = updated as NSString
+            rebuildLineStartOffsets(for: ns)
+            if ns.length > 8_192 {
+                cancelPendingHighlight()
+                let errLine = parent.errorLine
+                let work = DispatchWorkItem { [weak self] in
+                    self?.applyHighlighting(errorLine: errLine)
+                }
+                highlightDebounceWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+            } else {
+                cancelPendingHighlight()
+                applyHighlighting(errorLine: parent.errorLine)
+            }
             gutterView?.needsDisplay = true
             parent.onTextEdited(updated)
             dismissedForOffset = nil
@@ -323,30 +390,13 @@ struct CodeEditorView: NSViewRepresentable {
         func notifyCursorPosition() {
             guard let textView else { return }
             let nsText = textView.string as NSString
+            if cachedLineOffsetsLength != nsText.length || lineStartOffsets.isEmpty {
+                rebuildLineStartOffsets(for: nsText)
+            }
             let offset = min(max(0, textView.selectedRange().location), nsText.length)
-            var line = 1
-            var lineStart = 0
-            var pos = 0
-            while pos < offset {
-                let lr = nsText.lineRange(for: NSRange(location: pos, length: 0))
-                let nextPos = NSMaxRange(lr)
-                if nextPos <= offset {
-                    pos = nextPos
-                    lineStart = pos
-                    line += 1
-                } else {
-                    lineStart = lr.location
-                    break
-                }
-                if nextPos == pos { break }
-            }
-            if pos == offset && offset > 0 && offset <= nsText.length {
-                // Check if offset is on an existing line after trailing text
-                let lr = nsText.lineRange(for: NSRange(location: min(offset, max(0, nsText.length - 1)), length: 0))
-                if offset < NSMaxRange(lr) || (offset == nsText.length && nsText.character(at: offset - 1) != 10) {
-                    lineStart = lr.location
-                }
-            }
+            let zeroBasedLine = binarySearchLineIndex(for: offset)
+            let line = zeroBasedLine + 1
+            let lineStart = lineStartOffsets[zeroBasedLine]
             let col = (offset - lineStart) + 1
             gutterView?.activeLine = line
             if lastReportedCursor.line != line || lastReportedCursor.col != col {
@@ -461,15 +511,12 @@ struct CodeEditorView: NSViewRepresentable {
             guard let textView else { return }
             let nsText = textView.string as NSString
             guard nsText.length > 0 else { return }
-
-            var currentLine = 1
-            var offset = 0
-            while offset < nsText.length && currentLine < oneBasedLine {
-                let lineRange = nsText.lineRange(for: NSRange(location: offset, length: 0))
-                offset = NSMaxRange(lineRange)
-                currentLine += 1
+            if cachedLineOffsetsLength != nsText.length || lineStartOffsets.isEmpty {
+                rebuildLineStartOffsets(for: nsText)
             }
 
+            let clampedIdx = min(max(0, oneBasedLine - 1), max(0, lineStartOffsets.count - 1))
+            let offset = lineStartOffsets[clampedIdx]
             let safeLoc = min(offset, max(0, nsText.length - 1))
             let fullLineRange = nsText.lineRange(for: NSRange(location: safeLoc, length: 0))
             var contentRange = NSRange(location: fullLineRange.location, length: 0)

@@ -174,6 +174,43 @@ public enum CanvasBackdrop: String, CaseIterable, Identifiable, Sendable {
 }
 
 @MainActor
+public final class EditorTelemetryStore: ObservableObject {
+    @Published public var cursorLine: Int = 1
+    @Published public var cursorColumn: Int = 1
+    @Published public var lineCount: Int = 1
+
+    public init() {}
+}
+
+public struct PinnedWorkspaceItem: Identifiable, Sendable, Equatable {
+    public var id: String { canonicalPath }
+    public let canonicalPath: String
+    public let url: URL
+    public let isDirectory: Bool
+
+    public init(canonicalPath: String, url: URL, isDirectory: Bool) {
+        self.canonicalPath = canonicalPath
+        self.url = url
+        self.isDirectory = isDirectory
+    }
+}
+
+public struct MarkdownScrollTarget: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case heading(index: Int, title: String)
+        case embeddedDiagram(index: Int)
+    }
+
+    public let kind: Kind
+    public let nonce: UUID
+
+    public init(kind: Kind, nonce: UUID = UUID()) {
+        self.kind = kind
+        self.nonce = nonce
+    }
+}
+
+@MainActor
 public final class StudioViewModel: ObservableObject {
     @Published public var sourceCode: String
     @Published public var params: DiagramParameters
@@ -248,8 +285,15 @@ public final class StudioViewModel: ObservableObject {
         }
     }
     @Published public var appearanceTheme: StudioAppearanceTheme = .system
-    @Published public var cursorLine: Int = 1
-    @Published public var cursorColumn: Int = 1
+    public let editorTelemetry = EditorTelemetryStore()
+    public var cursorLine: Int {
+        get { editorTelemetry.cursorLine }
+        set { if editorTelemetry.cursorLine != newValue { editorTelemetry.cursorLine = newValue } }
+    }
+    public var cursorColumn: Int {
+        get { editorTelemetry.cursorColumn }
+        set { if editorTelemetry.cursorColumn != newValue { editorTelemetry.cursorColumn = newValue } }
+    }
     @Published public var bpmnElementCount: Int = 0
     @Published public var webPreviewRevision: UInt64 = 0
     @Published public var swaggerEndpointCount: Int = 0
@@ -257,7 +301,10 @@ public final class StudioViewModel: ObservableObject {
     @Published public var markdownWordCount: Int = 0
     @Published public var markdownEmbeddedDiagramsJSON: String = "[]"
     @Published public var markdownEmbeddedDiagramsRevision: UInt64 = 0
-    @Published public private(set) var lineCount: Int = 1
+    public var lineCount: Int {
+        get { editorTelemetry.lineCount }
+        set { if editorTelemetry.lineCount != newValue { editorTelemetry.lineCount = newValue } }
+    }
     @Published public var isSidebarVisible: Bool = true
     @Published public var isTextVisible: Bool = true
     @Published public var isDiagramVisible: Bool = true
@@ -312,6 +359,7 @@ public final class StudioViewModel: ObservableObject {
     @Published public private(set) var navigationForwardStack: [NavigationHistoryEntry] = []
     @Published public var callActivityNavigationError: CallActivityNavigationError?
     @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
+    @Published public var markdownScrollTarget: MarkdownScrollTarget?
     @Published public var zoomFitNonce: UUID = UUID()
     @Published public var previewReloadNonce: UUID = UUID()
 
@@ -384,8 +432,23 @@ public final class StudioViewModel: ObservableObject {
     @Published public var gitActionStatusText: String?
     @Published public var gitLastErrorMessage: String?
 
-    // Workbench State (Pinned Files, File Provenance, Impact Map)
+    // Workbench State (Pinned Files/Folders, File Provenance, Impact Map, Split View, Branch Review)
     @Published public var pinnedCanonicalPaths: [String] = []
+    @Published public var pinnedItems: [PinnedWorkspaceItem] = []
+    @Published public var openReviewCountsByRelativePath: [String: Int] = [:]
+    @Published public var totalOpenReviewsCached: Int = 0
+    @Published public var isQuickBranchSwitcherPresented: Bool = false
+    @Published public var isBranchReviewModeActive: Bool = false
+    @Published public var branchReviewFiles: [GitCommitFileChange] = []
+    @Published public var branchReviewIndex: Int = 0
+    @Published public var secondarySplitFileURL: URL? = nil
+    @Published public var secondarySplitSource: String = ""
+    @Published public var secondarySplitMode: DiagramDocumentMode = .markdown
+    @Published public var secondarySplitSVG: String = ""
+    @Published public var secondarySplitRevision: UInt64 = 0
+    @Published public var secondarySplitMarkdownEmbedsJSON: String = "[]"
+    @Published public var secondarySplitMarkdownEmbedsRevision: UInt64 = 0
+    @Published public var secondarySplitRatio: CGFloat = 0.40
     @Published public var isProvenancePopoverPresented: Bool = false
     @Published public var activeFileProvenance: GitFileProvenance? = nil
     @Published public var isLoadingFileProvenance: Bool = false
@@ -418,6 +481,9 @@ public final class StudioViewModel: ObservableObject {
     @Published public var pendingMergeBranch: GitBranchInfo? = nil
     @Published public var branchManagerErrorMessage: String? = nil
     @Published public var isBranchChatVisible: Bool = false
+    @Published public var isBranchChatFullScreen: Bool = false
+    @Published public var branchChatWidth: CGFloat = 420
+    @Published public var branchChatAttachedFiles: [String] = []
     @Published public var branchChats: [BranchChatThread] = []
     @Published public var activeBranchChat: BranchChatThread? = nil
     @Published public var branchChatMessages: [BranchChatMessage] = []
@@ -577,8 +643,15 @@ public final class StudioViewModel: ObservableObject {
     weak var jsonDataBridge: JSONDataBridge?
     private var statusClearTask: Task<Void, Never>?
     private var workspaceScanTask: Task<Void, Never>?
-    private var folderWatchSource: DispatchSourceFileSystemObject?
     private var folderWatchRefreshTask: Task<Void, Never>?
+    var branchChatLoadTask: Task<Void, Never>?
+    var agentSessionsTask: Task<Void, Never>?
+    var linkedSessionsTask: Task<Void, Never>?
+    var walkthroughTask: Task<Void, Never>?
+    var fileProvenanceTask: Task<Void, Never>?
+    var secondarySplitRenderTask: Task<Void, Never>?
+    var lastAppActiveRefreshTime: Date = .distantPast
+    var lastKnownGitFingerprint: String = ""
     private var appActiveObserver: NSObjectProtocol?
     private var recentWorkspacesObserver: NSObjectProtocol?
 
@@ -651,7 +724,17 @@ public final class StudioViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.workspaceFolderURL != nil else { return }
-                self.refreshWorkspaceTree(silent: true)
+                let now = Date()
+                guard now.timeIntervalSince(self.lastAppActiveRefreshTime) >= 3.0 else { return }
+                self.lastAppActiveRefreshTime = now
+                if let repoRoot = self.gitSnapshot.repoRootURL {
+                    let fp = GitService.repoStateFingerprint(repoRootURL: repoRoot)
+                    if fp != self.lastKnownGitFingerprint {
+                        self.lastKnownGitFingerprint = fp
+                        self.refreshGitStatus()
+                    }
+                }
+                self.refreshWorkspaceTree(silent: true, runLint: false)
             }
         }
 
@@ -792,6 +875,29 @@ public final class StudioViewModel: ObservableObject {
             }
         }
         return result
+    }
+
+    public var workspaceRelativeFilePaths: [String] {
+        guard let scan = workspaceScanResult else { return [] }
+        var out: [String] = []
+        func walk(_ nodes: [FileTreeNode], prefix: String) {
+            for node in nodes {
+                let rel = prefix.isEmpty ? node.name : "\(prefix)/\(node.name)"
+                if node.isDirectory {
+                    if node.name == WalkthroughBoardSupport.attachmentsFolderName { continue }
+                    walk(node.children, prefix: rel)
+                } else {
+                    if node.name.hasSuffix(DiagramLensStore.sidecarSuffix) { continue }
+                    out.append(rel)
+                }
+            }
+        }
+        walk(scan.rootNode.children, prefix: "")
+        return out
+    }
+
+    public var workspaceRelativeFilePathSet: Set<String> {
+        Set(workspaceRelativeFilePaths)
     }
 
     public var activeCanonicalFilePath: String? {
@@ -2009,9 +2115,11 @@ public final class StudioViewModel: ObservableObject {
         }
     }
 
-    public func refreshWorkspaceTree(silent: Bool = false) {
+    public func refreshWorkspaceTree(silent: Bool = false, runLint: Bool = true) {
         guard let rootURL = workspaceFolderURL else { return }
-        refreshGitStatus()
+        if !silent {
+            refreshGitStatus()
+        }
         workspaceScanTask?.cancel()
         isScanningWorkspace = true
 
@@ -2023,7 +2131,9 @@ public final class StudioViewModel: ObservableObject {
 
             self.workspaceScanResult = scan
             self.isScanningWorkspace = false
-            self.runWorkspaceLint(silent: true)
+            if runLint {
+                self.runWorkspaceLint(silent: true)
+            }
             if !silent {
                 self.showTransientStatus("Refreshed \(rootURL.lastPathComponent) (\(scan.plantUMLFiles) diagrams)")
             }
@@ -2687,40 +2797,21 @@ public final class StudioViewModel: ObservableObject {
     }
 
     private func startWatchingFolder(_ url: URL) {
-        stopWatchingFolder()
-        let fd = Darwin.open(url.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .delete, .rename, .extend],
-            queue: DispatchQueue.main
-        )
-        source.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.scheduleFolderWatchRefresh()
-            }
-        }
-        source.setCancelHandler {
-            Darwin.close(fd)
-        }
-        self.folderWatchSource = source
-        source.resume()
+        // Recursive FSEvents watching is now consolidated inside WorkspaceFileWatcher.
+        syncFileWatcherTargets()
     }
 
     private func stopWatchingFolder() {
         folderWatchRefreshTask?.cancel()
         folderWatchRefreshTask = nil
-        folderWatchSource?.cancel()
-        folderWatchSource = nil
     }
 
-    private func scheduleFolderWatchRefresh() {
+    func scheduleFolderWatchRefresh() {
         folderWatchRefreshTask?.cancel()
         folderWatchRefreshTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000)
             guard let self, !Task.isCancelled, self.workspaceFolderURL != nil else { return }
-            self.refreshWorkspaceTree(silent: true)
+            self.refreshWorkspaceTree(silent: true, runLint: false)
         }
     }
 
@@ -2902,6 +2993,15 @@ public final class StudioViewModel: ObservableObject {
         sourceCode = code
         refreshLineCount()
         currentFileURL = url
+        syncFileWatcherTargets()
+        if draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draftReviewTargetAnchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch detectedMode {
+            case .plantUML, .mermaid, .bpmn, .whiteboard, .likeC4:
+                draftReviewTargetKind = .diagramElement
+            case .markdown, .swagger, .sqlDDL, .jsonData:
+                draftReviewTargetKind = .file
+            }
+        }
         if let url {
             registerOpenEditor(url, asPreview: asPreview && !dirty)
         }
@@ -4324,6 +4424,14 @@ public final class StudioViewModel: ObservableObject {
 
     public func shutdown(terminateRenderService: Bool = true) {
         persistWindowLayoutPreferences()
+        branchChatEngine.cancelActiveRun()
+        isBranchChatStreaming = false
+        branchChatLoadTask?.cancel()
+        agentSessionsTask?.cancel()
+        linkedSessionsTask?.cancel()
+        walkthroughTask?.cancel()
+        fileProvenanceTask?.cancel()
+        secondarySplitRenderTask?.cancel()
         compareTask?.cancel()
         gitRefreshTask?.cancel()
         gitFileHistoryTask?.cancel()
@@ -4352,6 +4460,14 @@ public final class StudioViewModel: ObservableObject {
 
     public func shutdownAsync(terminateRenderService: Bool = true) async {
         persistWindowLayoutPreferences()
+        branchChatEngine.cancelActiveRun()
+        isBranchChatStreaming = false
+        branchChatLoadTask?.cancel()
+        agentSessionsTask?.cancel()
+        linkedSessionsTask?.cancel()
+        walkthroughTask?.cancel()
+        fileProvenanceTask?.cancel()
+        secondarySplitRenderTask?.cancel()
         compareTask?.cancel()
         gitRefreshTask?.cancel()
         gitFileHistoryTask?.cancel()

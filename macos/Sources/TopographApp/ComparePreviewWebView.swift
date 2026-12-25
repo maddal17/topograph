@@ -138,7 +138,7 @@ struct ComparePreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(CompareAssetSchemeHandler(), forURLScheme: "topograph-compare")
 
         let ucc = WKUserContentController()

@@ -81,6 +81,21 @@ final class MarkdownMediaWindowViewModel: ObservableObject {
     var canGoPrev: Bool { gallery.count > 1 && currentIndex > 0 }
     var canGoNext: Bool { gallery.count > 1 && currentIndex + 1 < gallery.count }
 
+    func clearOnClose() {
+        renderTask?.cancel()
+        renderTask = nil
+        statusTask?.cancel()
+        statusTask = nil
+        gallery = []
+        currentIndex = 0
+        item = nil
+        resolvedSVGString = nil
+        renderError = nil
+        statusMessage = nil
+        isRendering = false
+        contentRevision &+= 1
+    }
+
     func goPrevious() {
         guard canGoPrev else { return }
         currentIndex -= 1
@@ -485,7 +500,7 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
         store.update(fileURL: item?.imageFileURL)
         context.coordinator.assetStore = store
 
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(MediaSchemeHandler(assetStore: store), forURLScheme: "topograph-media")
         let ucc = WKUserContentController()
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
@@ -1260,6 +1275,13 @@ final class MarkdownMediaWindowController: NSObject, NSWindowDelegate {
 
     func close() {
         window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        viewModel.clearOnClose()
+        window?.delegate = nil
+        window?.contentViewController = nil
+        window = nil
     }
 
     private func applyAppearance(_ theme: StudioAppearanceTheme, to window: NSWindow) {

@@ -50,6 +50,9 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     var zoomFitNonce: UUID
     var reloadNonce: UUID
     var highlightedSourceLine: Int? = nil
+    var openCommentsJSON: String = "[]"
+    var openCommentsRevision: UInt64 = 0
+    var onCommentPinClicked: ((String) -> Void)? = nil
     var resolveHit: (DiagramHitContext) -> DiagramSourceLocation?
     var onNavigateToLocation: (DiagramSourceLocation) -> Void
     var onCommentOnElement: ((DiagramSourceLocation) -> Void)? = nil
@@ -65,12 +68,13 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         let userContentController = WKUserContentController()
         let proxy = WeakScriptMessageProxy(target: context.coordinator)
         userContentController.add(proxy, name: "zoomChanged")
         userContentController.add(proxy, name: "contextMenuRequested")
         userContentController.add(proxy, name: "openExternalURL")
+        userContentController.add(proxy, name: "commentPinClicked")
         config.userContentController = userContentController
 
         let webView = DiagramCanvasWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 640), configuration: config)
@@ -114,6 +118,10 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             context.coordinator.lastHighlightedLine = highlightedSourceLine
             context.coordinator.applyHighlightedSourceLine(highlightedSourceLine)
         }
+        if context.coordinator.lastCommentsRevision != openCommentsRevision {
+            context.coordinator.lastCommentsRevision = openCommentsRevision
+            context.coordinator.applyCommentPins(openCommentsJSON)
+        }
     }
 
     static func dismantleNSView(_ nsView: DiagramCanvasWebView, coordinator: Coordinator) {
@@ -121,6 +129,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "zoomChanged")
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "contextMenuRequested")
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "openExternalURL")
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "commentPinClicked")
     }
 
     @MainActor
@@ -135,6 +144,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
         var lastZoomFitNonce: UUID?
         var lastReloadNonce: UUID?
         var lastHighlightedLine: Int? = nil
+        var lastCommentsRevision: UInt64 = 0
 
         var pendingSVG: String = ""
         var pendingZoom: Int = 100
@@ -155,6 +165,7 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             if pendingZoom != 100 {
                 applyZoom(pendingZoom)
             }
+            applyCommentPins(parent.openCommentsJSON)
         }
 
         func reloadViewportHTML() {
@@ -173,6 +184,13 @@ struct DiagramPreviewWebView: NSViewRepresentable {
             guard isLoaded, let webView else { return }
             let b64 = Data(svg.utf8).base64EncodedString()
             webView.evaluateJavaScript("window.setSVG('\(b64)');", completionHandler: nil)
+            applyCommentPins(parent.openCommentsJSON)
+        }
+
+        func applyCommentPins(_ json: String) {
+            guard isLoaded, let webView else { return }
+            let b64 = Data(json.utf8).base64EncodedString()
+            webView.evaluateJavaScript("window.setCommentPinsB64 && window.setCommentPinsB64('\(b64)');", completionHandler: nil)
         }
 
         func applyZoom(_ zoom: Int) {
@@ -208,6 +226,11 @@ struct DiagramPreviewWebView: NSViewRepresentable {
 
             if message.name == "openExternalURL", let rawURL = message.body as? String {
                 _ = openExternalURLIfSafe(rawURL)
+                return
+            }
+
+            if message.name == "commentPinClicked", let threadID = message.body as? String {
+                parent.onCommentPinClicked?(threadID)
             }
         }
 
@@ -494,13 +517,64 @@ struct DiagramPreviewWebView: NSViewRepresentable {
     color: rgba(203, 213, 225, 0.78);
     background: rgba(15, 23, 42, 0.65);
   }
+  #topo-pin-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 20;
+  }
+  .topo-comment-pin {
+    position: absolute;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1.5px solid #ffffff;
+    background: #d97706;
+    color: #ffffff;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.25;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.28);
+    cursor: pointer;
+    transform: translate(-50%, -100%);
+    transition: transform 0.12s ease, background 0.12s ease;
+  }
+  .topo-comment-pin:hover {
+    background: #b45309;
+    transform: translate(-50%, -100%) scale(1.1);
+  }
+  .topo-doc-pin-banner {
+    position: fixed;
+    left: 12px;
+    top: 12px;
+    z-index: 30;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.4);
+    background: rgba(217, 119, 6, 0.94);
+    color: #ffffff;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.25);
+    cursor: pointer;
+  }
 </style>
 </head>
 <body class="backdrop-grid">
   <div id="viewport">
     <div id="canvas">
       <div id="svg-host"><div id="empty-state">Rendering diagram preview…</div></div>
+      <div id="topo-pin-layer"></div>
     </div>
+    <button id="topo-doc-pin-banner" type="button"></button>
     <div id="hint">Right-click item for Go to Code • Drag or scroll to pan • ⌘+Scroll to zoom</div>
   </div>
 <script>
@@ -887,6 +961,118 @@ struct DiagramPreviewWebView: NSViewRepresentable {
       try { first.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' }); } catch (_) {}
     }
   };
+
+  // Visual comment pin overlays mapped to SVG elements / lines
+  let lastCommentPins = [];
+
+  window.setCommentPinsB64 = function(b64) {
+    try {
+      const jsonStr = b64 ? decodeBase64UTF8(b64) : '[]';
+      const parsed = JSON.parse(jsonStr);
+      lastCommentPins = Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      lastCommentPins = [];
+    }
+    renderCommentPins();
+  };
+
+  function renderCommentPins() {
+    const layer = document.getElementById('topo-pin-layer');
+    const banner = document.getElementById('topo-doc-pin-banner');
+    if (!layer || !banner) return;
+    layer.innerHTML = '';
+    banner.style.display = 'none';
+
+    const openPins = lastCommentPins.filter(function(t) { return t && t.status === 'open'; });
+    if (openPins.length === 0) return;
+
+    const svg = host.querySelector('svg');
+    const canvasRect = canvas.getBoundingClientRect();
+    const unplaced = [];
+    const grouped = new Map();
+
+    openPins.forEach(function(thread) {
+      if (!svg || thread.kind === 'file') {
+        unplaced.push(thread);
+        return;
+      }
+      const anchor = String(thread.targetAnchor || '');
+      let targetEl = null;
+
+      const lineMatch = anchor.match(/\\(Line\\s+(\\d+)\\)/i);
+      if (lineMatch) {
+        const oneBased = Number(lineMatch[1]);
+        const zeroBased = String(oneBased - 1);
+        targetEl = svg.querySelector(
+          '[data-source-line="' + zeroBased + '"], [data-source-line="' + oneBased + '"], [codeLine="' + zeroBased + '"], [codeLine="' + oneBased + '"]'
+        );
+      }
+
+      if (!targetEl && anchor) {
+        const cleanNeedle = anchor.replace(/\\s*\\(Line\\s+\\d+\\)\\s*$/i, '').trim().toLowerCase();
+        if (cleanNeedle.length >= 2) {
+          const texts = Array.from(svg.querySelectorAll('text'));
+          for (let i = 0; i < texts.length; i++) {
+            const val = (texts[i].textContent || '').trim().toLowerCase();
+            if (val && (val === cleanNeedle || val.includes(cleanNeedle) || cleanNeedle.includes(val))) {
+              targetEl = texts[i];
+              break;
+            }
+          }
+        }
+      }
+
+      if (!targetEl) {
+        unplaced.push(thread);
+        return;
+      }
+
+      if (!grouped.has(targetEl)) {
+        grouped.set(targetEl, []);
+      }
+      grouped.get(targetEl).push(thread);
+    });
+
+    if (svg && canvasRect.width > 0 && canvasRect.height > 0 && scale > 0) {
+      grouped.forEach(function(threads, el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+          threads.forEach(function(t) { unplaced.push(t); });
+          return;
+        }
+        const x = (rect.right - canvasRect.left) / scale;
+        const y = (rect.top - canvasRect.top) / scale;
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = 'topo-comment-pin';
+        pin.style.left = Math.max(10, x) + 'px';
+        pin.style.top = Math.max(10, y) + 'px';
+        pin.textContent = threads.length > 1 ? ('💬 ' + threads.length) : '💬';
+        pin.title = threads.map(function(t) {
+          const first = (t.messages && t.messages[0] && t.messages[0].body) ? t.messages[0].body : '';
+          return (t.targetAnchor || 'Comment') + ': ' + first;
+        }).join('\\n');
+        pin.addEventListener('click', function(ev) {
+          ev.stopPropagation();
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.commentPinClicked) {
+            window.webkit.messageHandlers.commentPinClicked.postMessage(threads[0].id || '');
+          }
+        });
+        layer.appendChild(pin);
+      });
+    }
+
+    if (unplaced.length > 0) {
+      banner.textContent = '💬 ' + unplaced.length + ' open comment' + (unplaced.length === 1 ? '' : 's');
+      banner.title = 'Click to open Comments in Branch Chat';
+      banner.style.display = 'inline-flex';
+      banner.onclick = function() {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.commentPinClicked) {
+          window.webkit.messageHandlers.commentPinClicked.postMessage(unplaced[0].id || '');
+        }
+      };
+    }
+  }
 
   // Re-center / initial fit when pane toggles or window resizes
   if (typeof ResizeObserver !== 'undefined') {

@@ -185,7 +185,7 @@ struct LikeC4PreviewWebView: NSViewRepresentable {
         pushSnapshot(to: store)
         context.coordinator.store = store
 
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(LikeC4AssetSchemeHandler(store: store), forURLScheme: "topograph-likec4")
         let ucc = WKUserContentController()
         let proxy = WeakScriptMessageProxy(target: context.coordinator)

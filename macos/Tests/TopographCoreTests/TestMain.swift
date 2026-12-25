@@ -1856,7 +1856,7 @@ struct TestRunner {
 
     static func testPlantUMLSyncShutdown() async throws {
         print("Running testPlantUMLSyncShutdown...")
-        let service = PlantUMLRenderService()
+        let service = PlantUMLRenderService(svgCache: nil)
         let result = try await service.renderSVG(source: "@startuml\nA -> B : Ping\n@enduml")
         try assertTrue(result.syntaxError == nil, "Simple diagram should render cleanly")
         guard let pid = service.activeServerPID else {
@@ -2379,6 +2379,15 @@ struct TestRunner {
         try assertEqual(outline.headings[1].title, "Data Flow", "Second heading title")
         try assertEqual(outline.headings[2].level, 3, "Third heading H3")
         try assertTrue(outline.wordCount > 0 && outline.readingMinutes >= 1, "Word count & reading time must be computed")
+
+        let linkedMD = """
+        # Epic: [MAD-544](https://example.com/browse/MAD-544)
+        ### 1. [MAD-545](https://example.com/browse/MAD-545) — `Payments` **Flow**
+        """
+        let linkedOutline = MarkdownOutlineParser.parse(linkedMD)
+        try assertEqual(linkedOutline.headings.count, 2, "Linked outline heading count")
+        try assertEqual(linkedOutline.headings[0].title, "Epic: MAD-544", "Outline must strip markdown link URL")
+        try assertEqual(linkedOutline.headings[1].title, "1. MAD-545 — Payments Flow", "Outline must strip inline code and bold markers")
 
         print("  PASS testEditorUtilitiesAndMarkdownOutline")
     }

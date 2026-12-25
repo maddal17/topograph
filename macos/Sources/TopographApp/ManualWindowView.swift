@@ -265,6 +265,12 @@ final class ManualWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
+    func windowWillClose(_ notification: Notification) {
+        window?.delegate = nil
+        window?.contentViewController = nil
+        window = nil
+    }
+
     private func applyAppearance(_ theme: StudioAppearanceTheme, to window: NSWindow) {
         switch theme {
         case .dark: window.appearance = NSAppearance(named: .darkAqua)

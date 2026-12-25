@@ -14,6 +14,7 @@ extension StudioViewModel {
         guard let wsURL = workspaceFolderURL else {
             workspaceLintConfig = TopographLintConfig()
             pinnedCanonicalPaths = []
+            pinnedItems = []
             return
         }
         workspaceLintConfig = TopographLintConfig.load(workspaceURL: wsURL).config
@@ -22,11 +23,13 @@ extension StudioViewModel {
             branchName: currentPinBranchName,
             userDefaults: userDefaults
         )
+        rebuildPinnedItems()
     }
 
     public func reloadPinnedItemsForCurrentBranch() {
         guard let wsURL = workspaceFolderURL else {
             pinnedCanonicalPaths = []
+            pinnedItems = []
             return
         }
         pinnedCanonicalPaths = PinnedFilesStore.loadPinnedPaths(
@@ -34,6 +37,20 @@ extension StudioViewModel {
             branchName: currentPinBranchName,
             userDefaults: userDefaults
         )
+        rebuildPinnedItems()
+    }
+
+    private func rebuildPinnedItems() {
+        let fm = FileManager.default
+        pinnedItems = pinnedCanonicalPaths.compactMap { path in
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { return nil }
+            return PinnedWorkspaceItem(
+                canonicalPath: path,
+                url: URL(fileURLWithPath: path, isDirectory: isDir.boolValue),
+                isDirectory: isDir.boolValue
+            )
+        }
     }
 
     public func isPinned(canonicalPath: String) -> Bool {
@@ -49,9 +66,98 @@ extension StudioViewModel {
             branchName: currentPinBranchName,
             userDefaults: userDefaults
         )
+        rebuildPinnedItems()
         let label = isPinned(canonicalPath: canon) ? "Pinned" : "Unpinned"
         let branchSuffix = currentPinBranchName.map { " on \($0)" } ?? ""
         showTransientStatus("\(label) \(url.lastPathComponent)\(branchSuffix)")
+    }
+
+    // MARK: - Dual-File Side-by-Side Split View
+
+    public func openInSecondarySplit(_ url: URL) {
+        secondarySplitRenderTask?.cancel()
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+            showTransientStatus("Could not read \(url.lastPathComponent)", isWarning: true)
+            return
+        }
+        let mode = BPMNSupport.detectMode(for: url, content: content)
+        secondarySplitFileURL = url
+        secondarySplitSource = content
+        secondarySplitMode = mode
+        secondarySplitSVG = ""
+        secondarySplitRevision &+= 1
+        secondarySplitMarkdownEmbedsJSON = "[]"
+        secondarySplitMarkdownEmbedsRevision &+= 1
+        syncFileWatcherTargets()
+
+        if mode == .plantUML {
+            secondarySplitRenderTask = Task { [weak self] in
+                guard let self else { return }
+                let res = try? await self.renderService.renderSVG(source: content, documentURL: url)
+                guard !Task.isCancelled, self.secondarySplitFileURL == url else { return }
+                self.secondarySplitSVG = res?.svgString ?? ""
+            }
+        } else if mode == .markdown {
+            let blocks = MarkdownPlantUMLSupport.extractBlocks(from: content)
+            guard !blocks.isEmpty else { return }
+            secondarySplitRenderTask = Task { [weak self] in
+                guard let self else { return }
+                var entries: [MarkdownEmbeddedDiagramEntry] = []
+                for block in blocks {
+                    guard !Task.isCancelled, self.secondarySplitFileURL == url else { return }
+                    if let res = try? await self.renderService.renderSVG(source: block.normalizedSource, documentURL: url) {
+                        entries.append(MarkdownEmbeddedDiagramEntry(
+                            index: block.index,
+                            hash: block.contentHash,
+                            svg: res.syntaxError == nil ? res.svgString : nil,
+                            error: res.syntaxError.map { "Line \($0.line): \($0.message)" },
+                            startLine: block.startLine,
+                            pending: false
+                        ))
+                    }
+                }
+                guard !Task.isCancelled, self.secondarySplitFileURL == url else { return }
+                if let data = try? JSONEncoder().encode(entries), let json = String(data: data, encoding: .utf8) {
+                    self.secondarySplitMarkdownEmbedsJSON = json
+                    self.secondarySplitMarkdownEmbedsRevision &+= 1
+                }
+            }
+        }
+    }
+
+    public func closeSecondarySplit() {
+        secondarySplitRenderTask?.cancel()
+        secondarySplitRenderTask = nil
+        secondarySplitFileURL = nil
+        secondarySplitSource = ""
+        secondarySplitSVG = ""
+        secondarySplitMarkdownEmbedsJSON = "[]"
+        syncFileWatcherTargets()
+    }
+
+    public func refreshSecondarySplitFromDiskIfChanged() {
+        guard let url = secondarySplitFileURL,
+              let diskText = try? String(contentsOf: url, encoding: .utf8) else {
+            return
+        }
+        guard diskText != secondarySplitSource else {
+            fileWatcher.acknowledgeSecondaryFileOnDisk(url)
+            return
+        }
+        fileWatcher.acknowledgeSecondaryFileOnDisk(url)
+        openInSecondarySplit(url)
+    }
+
+    public func swapPrimaryAndSecondarySplit() {
+        guard let secondaryURL = secondarySplitFileURL else { return }
+        let oldPrimary = currentFileURL
+        guard confirmDiscardIfDirty() else { return }
+        openFile(at: secondaryURL, historyBehavior: .preserve, asPreview: false)
+        if let oldPrimary {
+            openInSecondarySplit(oldPrimary)
+        } else {
+            closeSecondarySplit()
+        }
     }
 
     public func openPinnedItem(url: URL) {
@@ -118,13 +224,14 @@ extension StudioViewModel {
         guard isGitRepository,
               let repoRoot = gitSnapshot.repoRootURL,
               let fileURL = currentFileURL else { return }
+        fileProvenanceTask?.cancel()
         isProvenancePopoverPresented = true
         isLoadingFileProvenance = true
-        Task { [weak self] in
+        fileProvenanceTask = Task { [weak self] in
             let prov = await Task.detached(priority: .userInitiated) {
                 GitService.fileProvenance(fileURL: fileURL, repoRootURL: repoRoot, maxCommits: 20)
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.activeFileProvenance = prov
             self.isLoadingFileProvenance = false
             self.refreshActiveFileLinkedSessions()

@@ -320,7 +320,7 @@ struct WhiteboardPreviewWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DiagramCanvasWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(WhiteboardAssetSchemeHandler(), forURLScheme: "topograph-drawio")
 
         let userContentController = WKUserContentController()

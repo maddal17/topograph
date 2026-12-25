@@ -181,7 +181,7 @@ struct SwaggerPreviewWebView: NSViewRepresentable {
         specStore.update(source: specSource)
         context.coordinator.specStore = specStore
 
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(SwaggerAssetSchemeHandler(specStore: specStore), forURLScheme: "topograph-swagger")
 
         let userContentController = WKUserContentController()

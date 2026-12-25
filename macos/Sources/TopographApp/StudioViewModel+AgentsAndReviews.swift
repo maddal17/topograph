@@ -49,6 +49,10 @@ extension StudioViewModel {
             guard let self else { return }
             self.handleExternalFileChange(url: url)
         }
+        fileWatcher.onSecondaryFileChangedExternally = { [weak self] _ in
+            guard let self else { return }
+            self.refreshSecondarySplitFromDiskIfChanged()
+        }
         fileWatcher.onReviewsChangedExternally = { [weak self] in
             self?.refreshReviewThreads()
         }
@@ -58,7 +62,17 @@ extension StudioViewModel {
                 self?.refreshCodeLensDiff()
             }
         }
-        fileWatcher.updateTargets(activeFileURL: currentFileURL, workspaceURL: workspaceFolderURL)
+        fileWatcher.onWorkspaceTreeChangedExternally = { [weak self] in
+            self?.scheduleFolderWatchRefresh()
+        }
+        fileWatcher.onGitMetadataChangedExternally = { [weak self] in
+            guard let self else { return }
+            if let root = self.gitSnapshot.repoRootURL {
+                self.lastKnownGitFingerprint = GitService.repoStateFingerprint(repoRootURL: root)
+            }
+            self.refreshGitStatus()
+        }
+        fileWatcher.updateTargets(activeFileURL: currentFileURL, secondaryFileURL: secondarySplitFileURL, workspaceURL: workspaceFolderURL)
         fileWatcher.start()
     }
 
@@ -68,10 +82,10 @@ extension StudioViewModel {
     }
 
     public func syncFileWatcherTargets() {
-        fileWatcher.updateTargets(activeFileURL: currentFileURL, workspaceURL: workspaceFolderURL)
+        fileWatcher.updateTargets(activeFileURL: currentFileURL, secondaryFileURL: secondarySplitFileURL, workspaceURL: workspaceFolderURL)
     }
 
-    private func handleExternalFileChange(url: URL) {
+    func handleExternalFileChange(url: URL, quietIfUnchanged: Bool = false) {
         guard let activeURL = currentFileURL,
               WorkspaceScanner.canonicalPath(for: activeURL) == WorkspaceScanner.canonicalPath(for: url) else {
             return
@@ -79,15 +93,20 @@ extension StudioViewModel {
         guard let diskText = try? String(contentsOf: url, encoding: .utf8) else { return }
         if diskText == sourceCode {
             hasExternalDiskConflict = false
+            fileWatcher.acknowledgeActiveFileOnDisk(activeURL)
             return
         }
         if !isDirty {
             let mode = BPMNSupport.detectMode(for: url, content: diskText)
-            loadFreshContent(diskText, url: url, savedBaseline: diskText, dirty: false, preferredMode: mode)
+            fileWatcher.acknowledgeActiveFileOnDisk(activeURL)
+            loadFreshContent(diskText, url: activeURL, savedBaseline: diskText, dirty: false, preferredMode: mode)
             hasExternalDiskConflict = false
-            showTransientStatus("Reloaded external edit: \(url.lastPathComponent)")
+            showTransientStatus("Updated from disk: \(activeURL.lastPathComponent)")
         } else {
             hasExternalDiskConflict = true
+            if !quietIfUnchanged {
+                showTransientStatus("\(activeURL.lastPathComponent) changed on disk — review conflict banner", isWarning: true)
+            }
         }
     }
 
@@ -266,31 +285,33 @@ extension StudioViewModel {
         let wsURL = workspaceFolderURL
         let filterKind = sessionAgentFilter.agentKind
         let query = sessionSearchQuery
+        agentSessionsTask?.cancel()
         isLoadingAgentSessions = true
-        Task { [weak self] in
+        agentSessionsTask = Task { [weak self] in
             let list = await Task.detached(priority: .userInitiated) {
-                let store = AgentTraceStore()
+                let store = AgentTraceStore.shared
                 let repoPaths = wsURL.map { LinkedRepoResolver.allCanonicalRepoPaths(workspaceURL: $0) } ?? []
                 if scanLocal {
                     _ = store.scanAndIndexLocalSessions(matchingRepos: repoPaths, limit: 60)
                 }
                 return store.sessions(matchingRepos: repoPaths, agent: filterKind, query: query.isEmpty ? nil : query, limit: 60)
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.agentSessions = list
             self.isLoadingAgentSessions = false
         }
     }
 
     public func refreshActiveFileLinkedSessions() {
+        linkedSessionsTask?.cancel()
         guard let fileURL = currentFileURL else {
             activeFileLinkedSessions = []
             return
         }
         let commitSHAs = activeFileProvenance?.recentCommits.map(\.hash) ?? []
-        Task { [weak self] in
+        linkedSessionsTask = Task { [weak self] in
             let linked = await Task.detached(priority: .userInitiated) {
-                let store = AgentTraceStore()
+                let store = AgentTraceStore.shared
                 var byID: [String: AgentSessionRecord] = [:]
                 for s in store.sessions(forFilePath: fileURL.path, limit: 10) {
                     byID[s.sessionID] = s
@@ -302,7 +323,7 @@ extension StudioViewModel {
                 }
                 return Array(byID.values).sorted { $0.updatedAt > $1.updatedAt }
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.activeFileLinkedSessions = linked
         }
     }
@@ -310,7 +331,7 @@ extension StudioViewModel {
     public func openSessionDetail(sessionID: String) {
         Task { [weak self] in
             let detail = await Task.detached(priority: .userInitiated) { () -> (AgentSessionRecord, AgentTranscriptPage)? in
-                let store = AgentTraceStore()
+                let store = AgentTraceStore.shared
                 guard let rec = store.session(id: sessionID) else { return nil }
                 let page: AgentTranscriptPage
                 if let path = rec.transcriptPath, FileManager.default.fileExists(atPath: path) {
@@ -338,7 +359,7 @@ extension StudioViewModel {
     }
 
     public func copyRedactedSessionSummary(_ session: AgentSessionRecord) {
-        let bundle = AgentTraceStore().exportRedactedBundle(sessionID: session.sessionID, maxTurns: 30)
+        let bundle = AgentTraceStore.shared.exportRedactedBundle(sessionID: session.sessionID, maxTurns: 30)
         if let bundle,
            let data = try? JSONSerialization.data(withJSONObject: bundle, options: [.prettyPrinted, .sortedKeys]),
            let str = String(data: data, encoding: .utf8) {
@@ -349,6 +370,7 @@ extension StudioViewModel {
     // MARK: - Walkthrough Boards (Phase 3)
 
     public func refreshMarkdownWalkthroughBlocks() {
+        walkthroughTask?.cancel()
         guard documentMode == .markdown else {
             markdownWalkthroughJSON = "{\"isWalkthrough\":false,\"codePeeks\":[],\"evidence\":[],\"goDeeper\":[],\"pages\":[]}"
             markdownWalkthroughRevision &+= 1
@@ -357,11 +379,11 @@ extension StudioViewModel {
         let src = sourceCode
         let docURL = currentFileURL
         let wsURL = workspaceFolderURL
-        Task { [weak self] in
+        walkthroughTask = Task { [weak self] in
             let res = await Task.detached(priority: .userInitiated) {
                 WalkthroughBoardSupport.parseAndResolve(source: src, documentURL: docURL, workspaceURL: wsURL)
             }.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.isActiveDocWalkthrough = res.isWalkthrough
             self.markdownWalkthroughJSON = res.toJSONString()
             self.markdownWalkthroughRevision &+= 1
@@ -394,6 +416,12 @@ extension StudioViewModel {
             reviewThreads = ephemeralPendingComments
             workspacePendingComments = ephemeralPendingComments
             workspaceAllComments = ephemeralPendingComments
+            var counts: [String: Int] = [:]
+            for t in ephemeralPendingComments where t.status == .open {
+                counts[t.filePath, default: 0] += 1
+            }
+            openReviewCountsByRelativePath = counts
+            totalOpenReviewsCached = ephemeralPendingComments.filter { $0.status == .open && !$0.isGhostSuggestion }.count
             let validIDs = Set(ephemeralPendingComments.map(\.id))
             excludedPendingCommentIDs = excludedPendingCommentIDs.intersection(validIDs)
             sentPendingCommentIDs = sentPendingCommentIDs.intersection(validIDs)
@@ -403,6 +431,16 @@ extension StudioViewModel {
         let store = ReviewAnnotationStore(workspaceURL: wsURL)
         let all = store.loadAll()
         workspaceAllComments = all
+        var counts: [String: Int] = [:]
+        var totalOpenNonGhost = 0
+        for t in all where t.status == .open {
+            counts[t.filePath, default: 0] += 1
+            if !t.isGhostSuggestion {
+                totalOpenNonGhost += 1
+            }
+        }
+        openReviewCountsByRelativePath = counts
+        totalOpenReviewsCached = totalOpenNonGhost
         if reviewShowAllWorkspace {
             reviewThreads = all
         } else if let fileURL = currentFileURL {
@@ -420,10 +458,9 @@ extension StudioViewModel {
     }
 
     public var openReviewCountForActiveFile: Int {
-        guard let wsURL = workspaceFolderURL, let fileURL = currentFileURL else { return 0 }
-        let store = ReviewAnnotationStore(workspaceURL: wsURL)
-        let rel = store.relativePath(for: fileURL)
-        return store.threads(forFile: rel, status: .open, includeGhosts: true).count
+        guard let fileURL = currentFileURL else { return 0 }
+        let rel = workspaceFolderURL.map { ReviewAnnotationStore(workspaceURL: $0).relativePath(for: fileURL) } ?? fileURL.lastPathComponent
+        return openReviewCountsByRelativePath[rel] ?? 0
     }
 
     public func startReviewComment(kind: ReviewTargetKind, anchor: String) {

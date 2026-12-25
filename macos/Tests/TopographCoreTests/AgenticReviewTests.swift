@@ -709,6 +709,93 @@ extension TestRunner {
         let clearedChat = modelStore.chats(repoPath: snapRepo.path, branchName: "main").first
         try assertEqual(clearedChat?.model, nil, "Updating model to empty string must clear back to Default (nil)")
 
+        // 22. Hybrid PlantUMLSVGCache (LRU memory + disk persistence + version-key isolation)
+        let cacheDir = fm.temporaryDirectory.appendingPathComponent("TopographSVGCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: cacheDir) }
+        let memCache = PlantUMLSVGCache(diskCacheDirectory: cacheDir, maxMemoryEntries: 2, maxMemoryBytes: 64 * 1024, maxDiskFiles: 10, maxDiskBytes: 64 * 1024)
+        let k1 = memCache.cacheKey(versionKey: "v1", source: "@startuml\nA->B\n@enduml")
+        let k2 = memCache.cacheKey(versionKey: "v1", source: "@startuml\nB->C\n@enduml")
+        let k3 = memCache.cacheKey(versionKey: "v1", source: "@startuml\nC->D\n@enduml")
+        let k1v2 = memCache.cacheKey(versionKey: "v2", source: "@startuml\nA->B\n@enduml")
+        try assertTrue(k1 != k1v2, "Cache key must change when runtime versionKey changes")
+        memCache.store(key: k1, svg: "<svg id=\"1\"></svg>")
+        memCache.store(key: k2, svg: "<svg id=\"2\"></svg>")
+        _ = memCache.lookup(key: k1) // refresh k1 as MRU
+        memCache.store(key: k3, svg: "<svg id=\"3\"></svg>") // evicts k2 from memory
+        try assertEqual(memCache.lookup(key: k1), "<svg id=\"1\"></svg>", "k1 must hit cache")
+        // Verify disk fallback on fresh instance (after async write settles briefly)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let coldCache = PlantUMLSVGCache(diskCacheDirectory: cacheDir)
+        try assertEqual(coldCache.lookup(key: k3), "<svg id=\"3\"></svg>", "Disk SVG cache must survive fresh instance")
+
+        // 23. PlantUMLIncludeInliner (recursive local include, include_once, stdlib pass-through, cycle & subsection fallback)
+        let incDir = fm.temporaryDirectory.appendingPathComponent("TopographInc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: incDir) }
+        try fm.createDirectory(at: incDir, withIntermediateDirectories: true)
+        let rootDiag = incDir.appendingPathComponent("main.puml")
+        let leafDiag = incDir.appendingPathComponent("leaf.puml")
+        let midDiag = incDir.appendingPathComponent("mid.puml")
+        try "@startuml\nskinparam shadowing false\n@enduml\n".write(to: leafDiag, atomically: true, encoding: .utf8)
+        try "@startuml\n!include leaf.puml\nA -> B\n@enduml\n".write(to: midDiag, atomically: true, encoding: .utf8)
+        let rootSrc = "@startuml\n!include <C4/C4_Container>\n!include mid.puml\n!include_once leaf.puml\n@enduml"
+        try rootSrc.write(to: rootDiag, atomically: true, encoding: .utf8)
+        let inlined = PlantUMLIncludeInliner.inlineLocalIncludes(source: rootSrc, documentURL: rootDiag)
+        try assertTrue(inlined.didInline && !inlined.requiresPipeFallback, "Valid recursive local includes must inline cleanly")
+        try assertTrue(inlined.source.contains("skinparam shadowing false") && inlined.source.contains("A -> B"), "Expanded source must contain nested includes")
+        try assertTrue(inlined.source.contains("!include <C4/C4_Container>"), "Stdlib angle-bracket includes must pass through")
+        try assertEqual(inlined.source.components(separatedBy: "skinparam shadowing false").count - 1, 1, "Duplicate !include_once must not inline twice")
+        let subInlined = PlantUMLIncludeInliner.inlineLocalIncludes(source: "@startuml\n!include mid.puml!MySub\n@enduml", documentURL: rootDiag)
+        try assertTrue(subInlined.requiresPipeFallback, "Sub-section include syntax must fall back to pipe mode")
+        let missingInlined = PlantUMLIncludeInliner.inlineLocalIncludes(source: "@startuml\n!include does-not-exist.puml\n@enduml", documentURL: rootDiag)
+        try assertTrue(missingInlined.requiresPipeFallback, "Missing local include must fall back to pipe mode")
+
+        // 24. Circular include protection
+        let cycA = incDir.appendingPathComponent("cycA.puml")
+        let cycB = incDir.appendingPathComponent("cycB.puml")
+        try "!include cycB.puml".write(to: cycA, atomically: true, encoding: .utf8)
+        try "!include cycA.puml".write(to: cycB, atomically: true, encoding: .utf8)
+        let cycRes = PlantUMLIncludeInliner.inlineLocalIncludes(source: "!include cycB.puml", documentURL: cycA)
+        try assertTrue(cycRes.requiresPipeFallback, "Circular include must safely trigger fallback instead of infinite recursion")
+
+        // 25. GitService single-pass ahead/behind & repoStateFingerprint
+        let branches = GitService.listBranches(repoRootURL: snapRepo, baseBranch: "main")
+        if let feat = branches.first(where: { $0.name == "MAD-77/filter-changed-files" }) {
+            try assertEqual(feat.aheadOfBase, 1, "Single-pass ahead count mismatch")
+            try assertEqual(feat.behindBase, 0, "Single-pass behind count mismatch")
+        } else {
+            throw NSError(domain: "TestFail", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected MAD-77 branch in listBranches"])
+        }
+        let fp1 = GitService.repoStateFingerprint(repoRootURL: snapRepo)
+        try assertTrue(!fp1.isEmpty && fp1.contains("|"), "repoStateFingerprint must produce non-empty composite fingerprint")
+
+        // 26. ChatMarkdownParser blocks (including streaming unclosed fence)
+        let mdSample = "# Summary\n\nUpdated **auth** logic.\n\n- Added token refresh\n- Updated `credits/flow.puml`\n\n1. First step\n2. Second step\n\n> Keep timeout low\n\n```plantuml\n@startuml\nA -> B : Refresh\n"
+        let blocks = ChatMarkdownParser.parse(mdSample)
+        try assertTrue(blocks.contains(where: { if case .heading(_, 1, "Summary") = $0 { return true }; return false }), "Must parse h1 heading")
+        try assertTrue(blocks.contains(where: { if case .bulletList(_, let items) = $0 { return items.count == 2 }; return false }), "Must parse 2 bullet items")
+        try assertTrue(blocks.contains(where: { if case .numberedList(_, let items) = $0 { return items.count == 2 }; return false }), "Must parse 2 numbered items")
+        try assertTrue(blocks.contains(where: { if case .blockquote(_, let t) = $0 { return t.contains("timeout") }; return false }), "Must parse blockquote")
+        try assertTrue(blocks.contains(where: { if case .codeBlock(_, "plantuml", let c) = $0 { return c.contains("A -> B : Refresh") }; return false }), "Streaming unclosed code fence must render as codeBlock")
+
+        // 27. ChatMarkdownParser referenced workspace files extraction
+        let validSet: Set<String> = ["credits/flow.puml", "auth/login.md", "README.md"]
+        let extracted = ChatMarkdownParser.extractReferencedWorkspaceFiles(
+            text: "See `credits/flow.puml:12` and `missing/file.puml` plus auth/login.md.",
+            toolSummaries: ["/Users/demo/repo/README.md"],
+            validRelativePaths: validSet
+        )
+        try assertEqual(extracted, ["README.md", "credits/flow.puml", "auth/login.md"], "Must extract valid relative/suffix-matched workspace files in priority order")
+
+        // 28. AgentTraceStore.clearMessages resets messages and externalSessionID
+        let clearChat = modelStore.createSecondaryChat(repoPath: snapRepo.path, branchName: "main", agent: .antigravity, title: "Temp")
+        modelStore.updateChatMetadata(chatID: clearChat.chatID, externalSessionID: "ext-123")
+        modelStore.upsertMessage(BranchChatMessage(chatID: clearChat.chatID, role: "user", text: "Hello"))
+        try assertEqual(modelStore.messages(forChatID: clearChat.chatID).count, 1, "Message must exist before clear")
+        modelStore.clearMessages(forChatID: clearChat.chatID)
+        try assertEqual(modelStore.messages(forChatID: clearChat.chatID).count, 0, "clearMessages must delete all messages")
+        let afterClear = modelStore.chats(repoPath: snapRepo.path, branchName: "main").first(where: { $0.chatID == clearChat.chatID })
+        try assertEqual(afterClear?.externalSessionID, nil, "clearMessages must reset externalSessionID")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

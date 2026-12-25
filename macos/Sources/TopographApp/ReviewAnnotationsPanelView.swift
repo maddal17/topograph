@@ -10,26 +10,87 @@ struct ReviewAnnotationsPanelView: View {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
     }
 
+    private var availableTargetKinds: [ReviewTargetKind] {
+        switch viewModel.documentMode {
+        case .markdown:
+            return [.file, .markdownSection, .diffLine]
+        case .plantUML, .mermaid, .bpmn, .whiteboard, .likeC4:
+            return [.diagramElement, .diagramStep, .diffLine, .file]
+        case .swagger, .sqlDDL, .jsonData:
+            return [.file, .diffLine]
+        }
+    }
+
+    private var openNonGhostCount: Int {
+        viewModel.reviewThreads.filter { $0.status == .open && !$0.isGhostSuggestion }.count
+    }
+
+    private func label(for kind: ReviewTargetKind) -> String {
+        switch kind {
+        case .file: return "Whole File"
+        case .markdownSection: return "Section"
+        case .diagramElement: return "Element"
+        case .diagramStep: return "Step"
+        case .diffLine: return "Line"
+        case .codePeek: return "Code Ref"
+        }
+    }
+
+    private func placeholder(for kind: ReviewTargetKind) -> String {
+        switch kind {
+        case .markdownSection: return "Heading or quoted text…"
+        case .diagramElement: return "Node, table, or label…"
+        case .diagramStep: return "Step number or title…"
+        case .diffLine: return "Line number or snippet…"
+        case .codePeek: return "File path or symbol…"
+        case .file: return ""
+        }
+    }
+
+    private var canSubmitDraft: Bool {
+        !viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Toggle("All Workspace", isOn: $viewModel.reviewShowAllWorkspace)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 11))
-                    .onChange(of: viewModel.reviewShowAllWorkspace) { _, _ in
-                        viewModel.refreshReviewThreads()
+            // Clean scope header + batch actions (never wraps or truncates in narrow sidebars)
+            VStack(spacing: 6) {
+                Picker("Scope", selection: $viewModel.reviewShowAllWorkspace) {
+                    Text("This File").tag(false)
+                    Text("All Files").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .onChange(of: viewModel.reviewShowAllWorkspace) { _, _ in
+                    viewModel.refreshReviewThreads()
+                }
+
+                if openNonGhostCount > 0 {
+                    HStack(spacing: 6) {
+                        Button {
+                            viewModel.resolveAllOpenReviewsInBranchChat()
+                        } label: {
+                            Label("Send Pending (\(openNonGhostCount))", systemImage: "paperplane.fill")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isBranchChatStreaming)
+                        .help("Send all open comments in this view to Branch Chat at once")
+
+                        Button {
+                            viewModel.copyAgentResolvePrompt()
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Copy open comments as a prompt")
                     }
-                Spacer()
-                Button("Send Pending to Chat") {
-                    viewModel.resolveAllOpenReviewsInBranchChat()
                 }
-                .controlSize(.mini)
-                .help("Send all pending comments to Branch Chat")
-                Button("Copy Prompt") {
-                    viewModel.copyAgentResolvePrompt()
-                }
-                .controlSize(.mini)
-                .help("Copy open review threads as an agent prompt")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -37,55 +98,80 @@ struct ReviewAnnotationsPanelView: View {
             Rectangle().fill(theme.hairline).frame(height: 1)
 
             // Composer
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Picker("", selection: $viewModel.draftReviewTargetKind) {
-                        ForEach(ReviewTargetKind.allCases, id: \.self) { kind in
-                            Text(kind.displayName).tag(kind)
+                    Text("TARGET")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(theme.tertiaryText)
+
+                    Picker("Target", selection: $viewModel.draftReviewTargetKind) {
+                        ForEach(availableTargetKinds, id: \.self) { kind in
+                            Text(label(for: kind)).tag(kind)
                         }
                     }
                     .labelsHidden()
-                    .controlSize(.mini)
-                    .frame(width: 96)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
-                    TextField("Anchor (node / step / line)", text: $viewModel.draftReviewTargetAnchor)
+                if viewModel.draftReviewTargetKind == .file {
+                    Text("Applies to the entire open file.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.tertiaryText)
+                        .padding(.horizontal, 2)
+                } else {
+                    TextField(placeholder(for: viewModel.draftReviewTargetKind), text: $viewModel.draftReviewTargetAnchor)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 11))
                         .controlSize(.small)
                 }
 
-                TextEditor(text: $viewModel.draftReviewBody)
-                    .font(.system(size: 11.5))
-                    .frame(height: 54)
-                    .padding(3)
-                    .background(theme.controlBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cornerRadius)
-                            .stroke(theme.hairline, lineWidth: 1)
-                    )
+                ZStack(alignment: .topLeading) {
+                    if viewModel.draftReviewBody.isEmpty {
+                        Text("Write a note or ask AI to change something…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.tertiaryText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $viewModel.draftReviewBody)
+                        .font(.system(size: 11.5))
+                        .scrollContentBackground(.hidden)
+                        .frame(height: 58)
+                        .padding(3)
+                }
+                .background(theme.controlBackground)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(theme.hairline, lineWidth: 1)
+                )
 
                 HStack(spacing: 6) {
-                    Button("Ghost") {
-                        viewModel.addReviewThread(body: viewModel.draftReviewBody, asGhost: true)
-                    }
-                    .controlSize(.mini)
-                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.workspaceFolderURL == nil)
-
-                    Spacer()
-
-                    Button("Add to Pending") {
+                    Button("Save Pending") {
+                        if viewModel.draftReviewTargetKind == .file {
+                            viewModel.draftReviewTargetAnchor = ""
+                        }
                         viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: false)
                     }
-                    .controlSize(.mini)
-                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(!canSubmitDraft)
+                    .help("Save to pending comments (tracked in Git) so you can batch-send them later from Branch Chat")
 
-                    Button("Send Now") {
+                    Button("Send to Chat") {
+                        if viewModel.draftReviewTargetKind == .file {
+                            viewModel.draftReviewTargetAnchor = ""
+                        }
                         viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: true)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
-                    .disabled(viewModel.draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isBranchChatStreaming)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .disabled(!canSubmitDraft || viewModel.isBranchChatStreaming)
+                    .help("Save comment and immediately send it to Branch Chat")
                 }
             }
             .padding(10)
@@ -95,15 +181,20 @@ struct ReviewAnnotationsPanelView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if viewModel.workspaceFolderURL == nil {
-                        Text("Open a workspace folder to store review annotations in `.topograph/reviews.json`.")
+                        Text("Open a workspace folder to save review comments in `.topograph/reviews.json` (synced with Git).")
                             .font(.caption)
                             .foregroundStyle(theme.secondaryText)
                             .padding(.vertical, 12)
                     } else if viewModel.reviewThreads.isEmpty {
-                        Text("No review comments yet. Pin a comment to a diagram element, step, or diff line so Antigravity or Claude can resolve it.")
-                            .font(.caption)
-                            .foregroundStyle(theme.secondaryText)
-                            .padding(.vertical, 12)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No comments yet")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.primaryText)
+                            Text("Comment on the whole file, a heading, or a diagram element. Queued comments stay in Branch Chat until you send and resolve them.")
+                                .font(.caption)
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(viewModel.reviewThreads) { thread in
                             threadCard(thread)
@@ -114,29 +205,40 @@ struct ReviewAnnotationsPanelView: View {
             }
         }
         .onAppear {
+            normalizeDraftKindForActiveMode()
             viewModel.refreshReviewThreads()
+        }
+        .onChange(of: viewModel.documentMode) { _, _ in
+            normalizeDraftKindForActiveMode()
+        }
+    }
+
+    private func normalizeDraftKindForActiveMode() {
+        if !availableTargetKinds.contains(viewModel.draftReviewTargetKind) {
+            viewModel.draftReviewTargetKind = availableTargetKinds.first ?? .file
         }
     }
 
     private func threadCard(_ thread: ReviewAnnotationThread) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
-                Text(thread.targetKind.displayName.uppercased())
+                Text(label(for: thread.targetKind).uppercased())
                     .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
                     .background(theme.accent.opacity(0.14))
                     .foregroundStyle(theme.accent)
                     .clipShape(RoundedRectangle(cornerRadius: 3))
 
                 if thread.isGhostSuggestion {
-                    Text("GHOST")
+                    Text("AI SUGGESTION")
                         .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
                         .background(theme.accentAmber.opacity(0.2))
                         .foregroundStyle(theme.accentAmber)
                         .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .help("Proposed review note created by an AI agent — accept to keep it or dismiss to ignore")
                 }
 
                 Spacer()
@@ -146,15 +248,31 @@ struct ReviewAnnotationsPanelView: View {
                     .foregroundStyle(thread.status == .resolved ? theme.accentNominal : (thread.status == .dismissed ? theme.tertiaryText : theme.accentAmber))
             }
 
-            if !thread.targetAnchor.isEmpty {
-                Text(thread.targetAnchor)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(theme.primaryText)
-            }
-            if viewModel.reviewShowAllWorkspace {
-                Text(thread.filePath)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(theme.tertiaryText)
+            if !thread.targetAnchor.isEmpty || viewModel.reviewShowAllWorkspace {
+                Button {
+                    viewModel.jumpToPendingComment(thread)
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        if !thread.targetAnchor.isEmpty {
+                            Text(thread.targetAnchor)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.primaryText)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                        if viewModel.reviewShowAllWorkspace {
+                            Text(thread.filePath)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(theme.accent)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Jump to this location")
             }
 
             ForEach(thread.messages) { msg in
@@ -180,7 +298,7 @@ struct ReviewAnnotationsPanelView: View {
                     }
                     .controlSize(.mini)
                 } else if thread.status == .open {
-                    Button("Ask Chat") {
+                    Button("Ask AI") {
                         viewModel.askBranchChatAboutThread(thread)
                     }
                     .controlSize(.mini)

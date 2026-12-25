@@ -168,6 +168,9 @@ extension StudioViewModel {
                 self.gitCommitFilesCache.removeAll()
             }
             self.gitSnapshot = snapshot
+            if let root = snapshot.repoRootURL {
+                self.lastKnownGitFingerprint = GitService.repoStateFingerprint(repoRootURL: root)
+            }
             self.isLoadingGit = false
             self.refreshActiveFileGitHistory()
             if previousBranchName != snapshot.branchName {
@@ -650,6 +653,10 @@ extension StudioViewModel {
     }
 
     public func gitSwitchBranch(_ branchName: String) {
+        if isBranchChatStreaming {
+            showTransientStatus("Stop the active Branch Chat turn before switching branches", isWarning: true)
+            return
+        }
         guard branchName != gitSnapshot.branchName,
               gitSnapshot.isGitRepo,
               let repoRoot = gitSnapshot.repoRootURL,
@@ -748,9 +755,9 @@ extension StudioViewModel {
     }
 
     func reloadActiveFileFromDiskIfClean() {
-        guard let url = currentFileURL, !isDirty else { return }
-        if FileManager.default.fileExists(atPath: url.path) {
-            openFile(at: url, historyBehavior: .preserve, asPreview: true)
-        }
+        refreshSecondarySplitFromDiskIfChanged()
+        guard let url = currentFileURL else { return }
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        handleExternalFileChange(url: url, quietIfUnchanged: true)
     }
 }

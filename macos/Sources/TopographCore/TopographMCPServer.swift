@@ -163,11 +163,11 @@ public enum TopographDiffRunner {
 
 /// Local stdio JSON-RPC 2.0 MCP server for Topograph (`topograph mcp`).
 public final class TopographMCPServer: @unchecked Sendable {
-    private let renderService = PlantUMLRenderService()
+    private let renderService = PlantUMLRenderService(idleTimeoutSeconds: 600)
     private let protocolVersion = "2024-11-05"
     let traceStore: AgentTraceStore
 
-    public init(traceStore: AgentTraceStore = AgentTraceStore()) {
+    public init(traceStore: AgentTraceStore = .shared) {
         self.traceStore = traceStore
     }
 

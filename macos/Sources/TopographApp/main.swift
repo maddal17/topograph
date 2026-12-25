@@ -443,6 +443,13 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     @objc private func menuZoomReset(_ sender: Any?) { viewModel.resetZoom() }
     @objc private func menuZoomFit(_ sender: Any?) { viewModel.zoomToFit() }
     @objc private func menuToggleSidebarPane(_ sender: Any?) { viewModel.toggleSidebarPane() }
+    @objc private func menuQuickSwitchBranch(_ sender: Any?) {
+        if viewModel.isGitRepository {
+            viewModel.isQuickBranchSwitcherPresented = true
+        } else {
+            viewModel.showTransientStatus("Open a Git workspace to switch branches", isWarning: true)
+        }
+    }
     @objc private func menuToggleTextPane(_ sender: Any?) { viewModel.toggleTextPane() }
     @objc private func menuToggleDiagramPane(_ sender: Any?) { viewModel.toggleDiagramPane() }
     @objc private func menuToggleParamsPane(_ sender: Any?) { viewModel.toggleParamsPane() }
@@ -807,6 +814,8 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         lintItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Toggle Files Sidebar", action: #selector(menuToggleSidebarPane(_:)), keyEquivalent: "b")
+        let switchBranchItem = viewMenu.addItem(withTitle: "Switch Branch…", action: #selector(menuQuickSwitchBranch(_:)), keyEquivalent: "b")
+        switchBranchItem.keyEquivalentModifierMask = [.command, .shift]
         let dbNavItem = viewMenu.addItem(withTitle: "Database Navigator", action: #selector(menuToggleDatabaseSidebar(_:)), keyEquivalent: "d")
         dbNavItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Toggle Text Pane", action: #selector(menuToggleTextPane(_:)), keyEquivalent: "1")

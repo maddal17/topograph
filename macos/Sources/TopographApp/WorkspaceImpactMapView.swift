@@ -28,7 +28,7 @@ private struct ImpactGraphWebView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         let ucc = WKUserContentController()
         ucc.add(WeakScriptMessageProxy(target: context.coordinator), name: "openNode")
         config.userContentController = ucc

@@ -3,11 +3,18 @@ import TopographCore
 
 struct BranchChatPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
+    var isFullWorkspace: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isCommentDraftFocused: Bool
+    @State private var composerHeight: CGFloat = ChatComposerTextView.minHeight
+    @State private var composerFocusNonce: UUID? = nil
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
+    }
+
+    private var contentMaxWidth: CGFloat {
+        isFullWorkspace ? 820 : .infinity
     }
 
     var body: some View {
@@ -17,26 +24,16 @@ struct BranchChatPanelView: View {
 
             if viewModel.isProjectOnboardingActive {
                 onboardingCard
-                Rectangle().fill(theme.hairline).frame(height: 1)
+                    .frame(maxWidth: contentMaxWidth)
+                    .padding(.horizontal, isFullWorkspace ? 24 : 10)
+                    .padding(.top, 8)
             }
 
             conversationStream
-            Rectangle().fill(theme.hairline).frame(height: 1)
 
-            if viewModel.inlineCommentDraft != nil {
-                inlineCommentDraftCard
-                Rectangle().fill(theme.hairline).frame(height: 1)
-            }
-
-            if !viewModel.workspaceAllComments.isEmpty {
-                pendingCommentsTray
-                Rectangle().fill(theme.hairline).frame(height: 1)
-            }
-
-            quickActionChips
-            composerSection
+            bottomDockArea
         }
-        .background(theme.sidebarBackground)
+        .background(theme.windowBackground)
         .onAppear {
             if viewModel.activeBranchChat == nil {
                 viewModel.loadBranchChatsForCurrentBranch()
@@ -46,6 +43,8 @@ struct BranchChatPanelView: View {
             }
             if viewModel.inlineCommentDraft != nil {
                 DispatchQueue.main.async { isCommentDraftFocused = true }
+            } else {
+                composerFocusNonce = UUID()
             }
         }
         .onChange(of: viewModel.inlineCommentDraft?.targetAnchor) { _, newValue in
@@ -55,171 +54,202 @@ struct BranchChatPanelView: View {
         }
     }
 
+    // MARK: - Single Clean Header Bar
+
     private var chatHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(theme.accent)
-                Text("BRANCH CHAT")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(theme.secondaryText)
-                Spacer()
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(viewModel.branchChats) { chat in
+                    Button {
+                        viewModel.selectBranchChat(chat)
+                    } label: {
+                        let label = chat.isPrimary ? "Primary Chat (\(viewModel.currentBranchDisplayTitle))" : chat.title
+                        if viewModel.activeBranchChat?.chatID == chat.chatID {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+                if !viewModel.branchChats.isEmpty {
+                    Divider()
+                }
                 Button {
                     viewModel.createNewSecondaryBranchChat()
                 } label: {
-                    Label("New", systemImage: "plus")
-                        .font(.system(size: 10, weight: .semibold))
+                    Label("New Chat Thread", systemImage: "plus.bubble")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .help("Start an extra chat thread on this branch")
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(viewModel.isBranchChatStreaming ? theme.accent : theme.accentNominal)
+                        .frame(width: 7, height: 7)
+                    Text(headerTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: isFullWorkspace ? 380 : 210, alignment: .leading)
+
+            if isFullWorkspace && viewModel.isGitRepository && !viewModel.isOnBaseBranch {
+                let changed = viewModel.gitSnapshot.changedFilesVsBaseCount
+                if changed > 0 {
+                    Button {
+                        viewModel.isBranchChatFullScreen = false
+                        viewModel.startBranchDiffReview()
+                    } label: {
+                        Text("\(changed) changed vs \(viewModel.gitSnapshot.baseBranchName)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(theme.accentAmber.opacity(0.16))
+                            .foregroundStyle(theme.accentAmber)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Branch Diff Review mode")
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                viewModel.toggleBranchChatFullScreen()
+            } label: {
+                Image(systemName: isFullWorkspace ? "sidebar.right" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 24, height: 24)
+                    .background(theme.controlBackground.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help(isFullWorkspace ? "Dock Chat to Right & Show Editor" : "Expand Chat Full-Screen (with Sidebar)")
+
+            Button {
+                viewModel.createNewSecondaryBranchChat()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 24, height: 24)
+                    .background(theme.controlBackground.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("New chat thread on this branch")
+
+            Menu {
+                Button {
+                    viewModel.clearActiveBranchChatMessages()
+                } label: {
+                    Label("Clear Conversation", systemImage: "eraser")
+                }
+                .disabled(viewModel.isBranchChatStreaming || viewModel.branchChatMessages.isEmpty)
+
+                if let active = viewModel.activeBranchChat, !active.isPrimary {
+                    Button(role: .destructive) {
+                        viewModel.deleteSecondaryBranchChat(active)
+                    } label: {
+                        Label("Delete This Thread", systemImage: "trash")
+                    }
+                    .disabled(viewModel.isBranchChatStreaming)
+                }
+
+                Divider()
 
                 Button {
-                    viewModel.isBranchChatVisible = false
+                    viewModel.activateProjectOnboardingInChat()
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(theme.secondaryText)
+                    Label("Set Up Project with AI", systemImage: "wand.and.stars")
                 }
-                .buttonStyle(.plain)
-                .help("Hide Branch Chat (⌘L)")
+
+                if viewModel.isGitRepository {
+                    Button {
+                        viewModel.openBranchManager(focusCreate: false)
+                    } label: {
+                        Label("Open Branch Workbench…", systemImage: "arrow.triangle.branch")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 24, height: 24)
+                    .background(theme.controlBackground.opacity(0.8))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Chat options")
 
-            HStack(spacing: 6) {
-                if viewModel.branchChats.count > 1 {
-                    Picker("Thread", selection: Binding(
-                        get: { viewModel.activeBranchChat?.chatID ?? "" },
-                        set: { id in
-                            if let match = viewModel.branchChats.first(where: { $0.chatID == id }) {
-                                viewModel.selectBranchChat(match)
-                            }
-                        }
-                    )) {
-                        ForEach(viewModel.branchChats) { chat in
-                            Text(chat.isPrimary ? "Primary Chat" : chat.title).tag(chat.chatID)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.mini)
-                    .frame(maxWidth: 130)
-                } else {
-                    Text(viewModel.isGitRepository ? viewModel.currentBranchDisplayTitle : "Workspace Chat")
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                Picker("Agent", selection: Binding(
-                    get: { viewModel.branchChatSelectedAgent },
-                    set: { viewModel.updateActiveChatAgent($0) }
-                )) {
-                    Text("AGY").tag(AgentKind.antigravity)
-                    Text("Claude").tag(AgentKind.claude)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.mini)
-                .frame(width: 96)
-
-                Picker("Mode", selection: Binding(
-                    get: { viewModel.branchChatSelectedMode },
-                    set: { viewModel.updateActiveChatMode($0) }
-                )) {
-                    Text("Edit").tag(BranchChatMode.edit)
-                    Text("Plan").tag(BranchChatMode.plan)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.mini)
-                .frame(width: 78)
+            Button {
+                viewModel.isBranchChatFullScreen = false
+                viewModel.isBranchChatVisible = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(width: 24, height: 24)
             }
-
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(viewModel.activeAgentModelOptions) { option in
-                        Button {
-                            viewModel.updateActiveChatModel(option.id)
-                        } label: {
-                            if viewModel.branchChatSelectedModel == option.id {
-                                Label(option.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(option.displayName)
-                            }
-                        }
-                    }
-                    if viewModel.branchChatSelectedAgent == .antigravity {
-                        Divider()
-                        Button {
-                            viewModel.refreshAvailableChatModels(force: true)
-                        } label: {
-                            Label("Refresh Models", systemImage: "arrow.clockwise")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        if viewModel.isLoadingBranchChatModels && viewModel.branchChatSelectedAgent == .antigravity {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "cpu")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(theme.accent)
-                        }
-                        Text(viewModel.activeModelDisplayName)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(theme.primaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(theme.tertiaryText)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(theme.controlBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.cornerRadius)
-                            .stroke(theme.hairline, lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize(horizontal: true, vertical: false)
-                .help("Select model for \(viewModel.branchChatSelectedAgent.displayName)")
-
-                Spacer()
-            }
+            .buttonStyle(.plain)
+            .help("Close Branch Chat (⌘L)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, isFullWorkspace ? 18 : 10)
+        .frame(height: 40)
         .background(theme.toolbarBackground)
     }
 
+    private var headerTitle: String {
+        if let active = viewModel.activeBranchChat, !active.isPrimary {
+            return active.title
+        }
+        return viewModel.isGitRepository ? viewModel.currentBranchDisplayTitle : "Workspace Chat"
+    }
+
+    // MARK: - Conversation Stream & Whiteboard Empty State
+
     private var conversationStream: some View {
-        ScrollViewReader { proxy in
+        let validPaths = viewModel.workspaceRelativeFilePathSet
+        let streamTailLen = viewModel.branchChatMessages.last?.text.count ?? 0
+        let streamToolCount = viewModel.branchChatMessages.last?.toolEvents.count ?? 0
+
+        return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
                     if viewModel.branchChatMessages.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 24))
-                                .foregroundStyle(theme.accent.opacity(0.75))
-                            Text("Control this entire branch in one chat")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Text("Ask \(viewModel.branchChatSelectedAgent.displayName) to edit diagrams, resolve inline comments, generate walkthroughs, diff vs `\(viewModel.gitSnapshot.baseBranchName)`, or prepare a commit.")
-                                .font(.caption)
-                                .foregroundStyle(theme.secondaryText)
-                                .multilineTextAlignment(.center)
-                        }
-                        .padding(18)
-                        .frame(maxWidth: .infinity)
+                        whiteboardEmptyState
                     } else {
                         ForEach(viewModel.branchChatMessages) { msg in
-                            messageBubble(msg)
-                                .id(msg.messageID)
+                            ChatMarkdownMessageView(
+                                message: msg,
+                                agentDisplayName: viewModel.branchChatSelectedAgent.displayName,
+                                theme: theme,
+                                isStreamingAny: viewModel.isBranchChatStreaming,
+                                validWorkspacePaths: validPaths,
+                                onOpenFile: { rel, inSplit in
+                                    viewModel.openWorkspaceFileFromChat(rel, inSplit: inSplit)
+                                },
+                                onInspectDiagram: { item in
+                                    viewModel.onRequestOpenMediaLightbox?(item)
+                                },
+                                onCopyText: { text, label in
+                                    viewModel.copyTextWithStatus(text, label: label)
+                                },
+                                onRetry: msg.role == "assistant" ? {
+                                    viewModel.retryBranchChatTurn(assistantMessageID: msg.messageID)
+                                } : nil
+                            )
+                            .id(msg.messageID)
                         }
                     }
 
@@ -229,97 +259,172 @@ struct BranchChatPanelView: View {
                             Image(systemName: "person.crop.circle.badge.exclamationmark")
                                 .foregroundStyle(theme.accentAmber)
                             Text("Claude CLI isn't logged in. Run `claude` → `/login` or switch to AGY.")
-                                .font(.caption2)
+                                .font(.caption)
                             Spacer()
-                            Button("Use AGY") {
+                            Button("Switch to AGY") {
                                 viewModel.updateActiveChatAgent(.antigravity)
                                 viewModel.branchChatLastError = nil
                             }
-                            .controlSize(.mini)
+                            .controlSize(.small)
                         }
-                        .padding(8)
+                        .padding(10)
                         .background(theme.accentAmber.opacity(0.14))
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chat-bottom-anchor")
                 }
-                .padding(10)
+                .padding(.horizontal, isFullWorkspace ? 28 : 14)
+                .padding(.vertical, isFullWorkspace ? 24 : 12)
+                .frame(maxWidth: contentMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .onChange(of: viewModel.branchChatMessages.count) { _, _ in
-                if let last = viewModel.branchChatMessages.last {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(last.messageID, anchor: .bottom)
-                    }
+                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+            .onChange(of: streamTailLen) { _, _ in
+                if viewModel.isBranchChatStreaming {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: streamToolCount) { _, _ in
+                if viewModel.isBranchChatStreaming {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                 }
             }
         }
     }
 
-    private func messageBubble(_ msg: BranchChatMessage) -> some View {
-        let isUser = msg.role == "user"
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(isUser ? "YOU" : viewModel.branchChatSelectedAgent.displayName.uppercased())
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isUser ? theme.accent : (msg.status == "error" ? .red : theme.accentNominal))
-                if let ctx = msg.attachedContext, !ctx.isEmpty {
-                    Text("@\(ctx)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(theme.secondaryText)
-                }
-                Spacer()
-                if msg.status == "streaming" {
-                    ProgressView().controlSize(.mini)
-                } else if let ms = msg.durationMs, ms > 0 {
-                    Text("\(String(format: "%.1f", Double(ms) / 1000.0))s")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(theme.tertiaryText)
-                }
-            }
+    private var whiteboardEmptyState: some View {
+        VStack(spacing: isFullWorkspace ? 20 : 14) {
+            Spacer().frame(height: isFullWorkspace ? 36 : 10)
 
-            if !msg.toolEvents.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(msg.toolEvents) { te in
-                        HStack(spacing: 5) {
-                            Image(systemName: te.isError ? "xmark.circle.fill" : "wrench.and.screwdriver.fill")
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(te.isError ? .red : theme.secondaryText)
-                            Text(te.toolName)
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            if !te.summary.isEmpty {
-                                Text(te.summary)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(theme.secondaryText)
-                                    .lineLimit(1)
-                            }
+            VStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: isFullWorkspace ? 32 : 24, weight: .medium))
+                    .foregroundStyle(theme.accent)
+
+                Text(viewModel.isGitRepository ? viewModel.currentBranchDisplayTitle : "Workspace Branch Chat")
+                    .font(.system(size: isFullWorkspace ? 21 : 15, weight: .bold))
+                    .foregroundStyle(theme.primaryText)
+                    .multilineTextAlignment(.center)
+
+                Text("Ask \(viewModel.branchChatSelectedAgent.displayName) to design diagrams, explain diffs, resolve inline comments, or generate Walkthrough Boards — every referenced file is clickable.")
+                    .font(.system(size: isFullWorkspace ? 13 : 11.5))
+                    .foregroundStyle(theme.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 520)
+
+                HStack(spacing: 8) {
+                    if viewModel.isGitRepository && !viewModel.isOnBaseBranch && viewModel.gitSnapshot.changedFilesVsBaseCount > 0 {
+                        Button {
+                            viewModel.isBranchChatFullScreen = false
+                            viewModel.startBranchDiffReview()
+                        } label: {
+                            Label("\(viewModel.gitSnapshot.changedFilesVsBaseCount) changed vs \(viewModel.gitSnapshot.baseBranchName)", systemImage: "square.on.square.dashed")
+                                .font(.system(size: 11, weight: .medium))
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(theme.controlBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if viewModel.totalOpenWorkspaceReviews > 0 {
+                        Button {
+                            viewModel.isPendingCommentsExpanded = true
+                        } label: {
+                            Label("\(viewModel.totalOpenWorkspaceReviews) open comment\(viewModel.totalOpenWorkspaceReviews == 1 ? "" : "s")", systemImage: "bubble.left.fill")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
+                .padding(.top, 2)
             }
 
-            if !msg.text.isEmpty {
-                Text(msg.text)
-                    .font(.system(size: 12))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if msg.status == "streaming" {
-                Text("Thinking…")
-                    .font(.system(size: 11.5).italic())
-                    .foregroundStyle(theme.tertiaryText)
+            let columns = isFullWorkspace
+                ? [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                : [GridItem(.flexible())]
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                starterCard(
+                    title: "Review vs \(viewModel.gitSnapshot.baseBranchName)",
+                    subtitle: "Summarize risks, architectural drift, and open questions",
+                    systemImage: "square.on.square.dashed"
+                ) {
+                    viewModel.sendBranchChatPrompt("Review all changes on this branch relative to `\(viewModel.gitSnapshot.baseBranchName)` using `topograph_branch_diff` and summarize risks, drift, and open questions.")
+                }
+
+                starterCard(
+                    title: "Validate workspace",
+                    subtitle: "Run Topograph lint across changed diagrams and specs",
+                    systemImage: "checkmark.shield"
+                ) {
+                    viewModel.sendBranchChatPrompt("Validate all changed diagrams and specs in this workspace using `topograph_validate` and fix any errors.")
+                }
+
+                starterCard(
+                    title: "Generate Walkthrough",
+                    subtitle: "Create an RFC board with PlantUML & code_peek cards",
+                    systemImage: "doc.richtext"
+                ) {
+                    viewModel.sendBranchChatPrompt("Create or update a concise Walkthrough Board Markdown RFC summarizing this branch's changes with embedded PlantUML and `code_peek` cards.")
+                }
+
+                starterCard(
+                    title: "Set up project",
+                    subtitle: "Scaffold module folders, READMEs, and starter diagrams",
+                    systemImage: "wand.and.stars"
+                ) {
+                    viewModel.activateProjectOnboardingInChat()
+                }
             }
+            .padding(.top, 4)
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isUser ? theme.accent.opacity(0.09) : theme.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.cornerRadius)
-                .stroke(isUser ? theme.accent.opacity(0.28) : theme.hairline, lineWidth: 1)
-        )
+        .frame(maxWidth: .infinity)
     }
+
+    private func starterCard(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 24, height: 24)
+                    .background(theme.accent.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.primaryText)
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.secondaryText)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(theme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isBranchChatStreaming)
+    }
+
+    // MARK: - Onboarding & Inline Comment Draft Cards
 
     private var onboardingCard: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -328,7 +433,7 @@ struct BranchChatPanelView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(theme.accent)
                 Text("Set up your workspace with AI")
-                    .font(.system(size: 11.5, weight: .bold))
+                    .font(.system(size: 12, weight: .bold))
                 Spacer()
                 Button("Dismiss") {
                     viewModel.isProjectOnboardingActive = false
@@ -337,8 +442,8 @@ struct BranchChatPanelView: View {
                 .font(.caption2)
                 .foregroundStyle(theme.secondaryText)
             }
-            Text("Describe what you're building, your domains/services, any code repos, and how you work. The AI will read `README.md` (or load Topograph's built-in blueprint if `README.md` was edited) and scaffold your folders, `.topograph.json`, and starter diagrams.")
-                .font(.caption2)
+            Text("Describe what you're building, your domains/services, any code repos, and how you work. The AI reads `README.md` (or Topograph's built-in blueprint) and scaffolds your folders and starter diagrams.")
+                .font(.caption)
                 .foregroundStyle(theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
@@ -353,13 +458,18 @@ struct BranchChatPanelView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(11)
         .background(theme.accent.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(theme.accent.opacity(0.28), lineWidth: 1)
+        )
     }
 
     private func onboardingStarterButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 9.5, weight: .semibold))
+            .font(.system(size: 10, weight: .semibold))
             .buttonStyle(.bordered)
             .controlSize(.mini)
     }
@@ -389,7 +499,6 @@ struct BranchChatPanelView: View {
                         .foregroundStyle(theme.secondaryText)
                 }
                 .buttonStyle(.plain)
-                .help("Cancel comment")
             }
 
             if let filePath = draft?.filePath, !filePath.isEmpty {
@@ -402,24 +511,22 @@ struct BranchChatPanelView: View {
 
             TextEditor(text: Binding(
                 get: { viewModel.inlineCommentDraft?.body ?? "" },
-                set: { newVal in
-                    viewModel.inlineCommentDraft?.body = newVal
-                }
+                set: { viewModel.inlineCommentDraft?.body = $0 }
             ))
-            .font(.system(size: 11.5))
+            .font(.system(size: 12))
             .frame(height: 54)
             .padding(3)
             .background(theme.controlBackground)
-            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
-                RoundedRectangle(cornerRadius: theme.cornerRadius)
+                RoundedRectangle(cornerRadius: 6)
                     .stroke(theme.accent.opacity(0.45), lineWidth: 1)
             )
             .focused($isCommentDraftFocused)
 
             HStack(spacing: 8) {
                 Text("Queue multiple comments or send right away")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 10))
                     .foregroundStyle(theme.tertiaryText)
                     .lineLimit(1)
                 Spacer()
@@ -442,7 +549,11 @@ struct BranchChatPanelView: View {
         }
         .padding(10)
         .background(theme.accent.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accent.opacity(0.25), lineWidth: 1))
     }
+
+    // MARK: - Comments Drawer
 
     private var pendingCommentsTray: some View {
         let pendingCount = viewModel.pendingUnsentCommentCount
@@ -475,15 +586,9 @@ struct BranchChatPanelView: View {
                     .buttonStyle(.plain)
 
                     HStack(spacing: 4) {
-                        if pendingCount > 0 {
-                            commentCounterPill("\(pendingCount) pending", color: theme.accentAmber)
-                        }
-                        if sentCount > 0 {
-                            commentCounterPill("\(sentCount) sent", color: theme.accent)
-                        }
-                        if resolvedCount > 0 {
-                            commentCounterPill("\(resolvedCount) resolved", color: theme.accentNominal)
-                        }
+                        if pendingCount > 0 { commentCounterPill("\(pendingCount) pending", color: theme.accentAmber) }
+                        if sentCount > 0 { commentCounterPill("\(sentCount) sent", color: theme.accent) }
+                        if resolvedCount > 0 { commentCounterPill("\(resolvedCount) resolved", color: theme.accentNominal) }
                     }
 
                     Spacer(minLength: 4)
@@ -494,7 +599,6 @@ struct BranchChatPanelView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .help("Remove resolved comments from .topograph/reviews.json (keeps Git clean)")
                     }
 
                     if selectedCount > 0 {
@@ -520,7 +624,7 @@ struct BranchChatPanelView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(theme.accentAmber.opacity(pendingCount > 0 ? 0.09 : 0.04))
+            .background(theme.accentAmber.opacity(pendingCount > 0 ? 0.08 : 0.03))
 
             if viewModel.isPendingCommentsExpanded {
                 if filtered.isEmpty {
@@ -528,7 +632,7 @@ struct BranchChatPanelView: View {
                         .font(.system(size: 10.5).italic())
                         .foregroundStyle(theme.tertiaryText)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 7)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 5) {
@@ -539,10 +643,13 @@ struct BranchChatPanelView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                     }
-                    .frame(maxHeight: 185)
+                    .frame(maxHeight: 165)
                 }
             }
         }
+        .background(theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.hairline, lineWidth: 1))
     }
 
     private func commentCounterPill(_ text: String, color: Color) -> some View {
@@ -581,6 +688,7 @@ struct BranchChatPanelView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Button {
+                        if viewModel.isBranchChatFullScreen { viewModel.isBranchChatFullScreen = false }
                         viewModel.jumpToPendingComment(thread)
                     } label: {
                         Text(thread.targetAnchor.isEmpty ? thread.filePath : thread.targetAnchor)
@@ -590,7 +698,6 @@ struct BranchChatPanelView: View {
                             .truncationMode(.middle)
                     }
                     .buttonStyle(.plain)
-                    .help("Jump to \(thread.filePath)")
 
                     if isResolved {
                         commentCounterPill("RESOLVED", color: theme.accentNominal)
@@ -619,7 +726,6 @@ struct BranchChatPanelView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(viewModel.isBranchChatStreaming)
-                    .help("Send this comment now")
 
                     Button {
                         viewModel.dismissPendingComment(thread)
@@ -629,7 +735,6 @@ struct BranchChatPanelView: View {
                             .foregroundStyle(theme.secondaryText)
                     }
                     .buttonStyle(.plain)
-                    .help("Mark resolved")
                 } else {
                     Button {
                         viewModel.reopenReviewThread(threadID: thread.id)
@@ -639,7 +744,6 @@ struct BranchChatPanelView: View {
                             .foregroundStyle(theme.secondaryText)
                     }
                     .buttonStyle(.plain)
-                    .help("Reopen comment")
                 }
 
                 Button {
@@ -650,123 +754,420 @@ struct BranchChatPanelView: View {
                         .foregroundStyle(theme.tertiaryText)
                 }
                 .buttonStyle(.plain)
-                .help("Delete comment")
             }
             .padding(.top, 1)
         }
         .padding(6)
-        .background(theme.cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.cornerRadius)
-                .stroke(isSelected ? theme.accent.opacity(0.32) : theme.hairline, lineWidth: 1)
-        )
+        .background(theme.controlBackground.opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
-    private var quickActionChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                chipButton("Set up project") {
-                    viewModel.activateProjectOnboardingInChat()
-                }
+    // MARK: - Slash Commands & @ File Mentions
 
-                chipButton("Review vs \(viewModel.gitSnapshot.baseBranchName)") {
-                    viewModel.sendBranchChatPrompt("Review all changes on this branch relative to `\(viewModel.gitSnapshot.baseBranchName)` using `topograph_branch_diff` and summarize risks, drift, and open questions.")
-                }
-                chipButton("Validate branch") {
-                    viewModel.sendBranchChatPrompt("Validate all changed diagrams and specs in this workspace using `topograph_validate` and fix any errors.")
-                }
-                chipButton("Walkthrough") {
-                    viewModel.sendBranchChatPrompt("Create or update a concise Walkthrough Board Markdown RFC summarizing this branch's changes with embedded PlantUML and `code_peek` cards.")
-                }
-                chipButton("Commit changes") {
-                    viewModel.sendBranchChatPrompt("Summarize the changes on this branch and commit them locally with a concise commit message (do NOT push).")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+    private struct SlashCommandOption: Identifiable {
+        let id: String
+        let command: String
+        let description: String
+        let systemImage: String
+    }
+
+    private var slashCommandOptions: [SlashCommandOption] {
+        [
+            SlashCommandOption(id: "diff", command: "/diff", description: "Review all branch changes vs \(viewModel.gitSnapshot.baseBranchName)", systemImage: "square.on.square.dashed"),
+            SlashCommandOption(id: "validate", command: "/validate", description: "Validate all diagrams & specs in workspace", systemImage: "checkmark.shield"),
+            SlashCommandOption(id: "comments", command: "/comments", description: "Resolve all open review comments", systemImage: "bubble.left.and.text.bubble.right"),
+            SlashCommandOption(id: "walkthrough", command: "/walkthrough", description: "Create/update Walkthrough Board RFC", systemImage: "doc.richtext"),
+            SlashCommandOption(id: "commit", command: "/commit", description: "Summarize & commit changes locally", systemImage: "point.3.connected.trianglepath.dotted"),
+            SlashCommandOption(id: "setup", command: "/setup", description: "Run AI project setup onboarding", systemImage: "wand.and.stars"),
+            SlashCommandOption(id: "clear", command: "/clear", description: "Clear current chat conversation", systemImage: "eraser")
+        ]
+    }
+
+    private var matchingSlashCommands: [SlashCommandOption] {
+        let raw = viewModel.branchChatComposerText
+        guard raw.hasPrefix("/"), !raw.contains("\n") else { return [] }
+        let q = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if q == "/" { return slashCommandOptions }
+        return slashCommandOptions.filter { $0.command.hasPrefix(q) || $0.description.localizedCaseInsensitiveContains(String(q.dropFirst())) }
+    }
+
+    private var activeAtMentionQuery: String? {
+        let text = viewModel.branchChatComposerText
+        guard let atIdx = text.lastIndex(of: "@") else { return nil }
+        if atIdx > text.startIndex {
+            let prev = text[text.index(before: atIdx)]
+            if !prev.isWhitespace && !prev.isNewline { return nil }
         }
-        .background(theme.toolbarBackground.opacity(0.7))
+        let after = String(text[text.index(after: atIdx)...])
+        if after.contains(" ") || after.contains("\n") { return nil }
+        return after
     }
 
-    private func chipButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.system(size: 10, weight: .medium))
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(viewModel.isBranchChatStreaming)
+    private var matchingMentionFiles: [String] {
+        guard let q = activeAtMentionQuery else { return [] }
+        let all = viewModel.workspaceRelativeFilePaths.filter { !viewModel.branchChatAttachedFiles.contains($0) }
+        if q.isEmpty { return Array(all.prefix(8)) }
+        return Array(all.filter { $0.localizedCaseInsensitiveContains(q) }.prefix(8))
     }
 
-    private var composerSection: some View {
+    private func selectMentionFile(_ relPath: String) {
+        viewModel.attachFileToBranchChat(relPath)
+        if let atIdx = viewModel.branchChatComposerText.lastIndex(of: "@") {
+            viewModel.branchChatComposerText = String(viewModel.branchChatComposerText[..<atIdx])
+        }
+        composerFocusNonce = UUID()
+    }
+
+    private func runSlashCommand(_ cmd: SlashCommandOption) {
+        viewModel.branchChatComposerText = ""
+        switch cmd.id {
+        case "diff":
+            viewModel.sendBranchChatPrompt("Review all changes on this branch relative to `\(viewModel.gitSnapshot.baseBranchName)` using `topograph_branch_diff` and summarize risks, drift, and open questions.")
+        case "validate":
+            viewModel.sendBranchChatPrompt("Validate all changed diagrams and specs in this workspace using `topograph_validate` and fix any errors.")
+        case "comments":
+            viewModel.resolveAllOpenReviewsInBranchChat()
+        case "walkthrough":
+            viewModel.sendBranchChatPrompt("Create or update a concise Walkthrough Board Markdown RFC summarizing this branch's changes with embedded PlantUML and `code_peek` cards.")
+        case "commit":
+            viewModel.sendBranchChatPrompt("Summarize the changes on this branch and commit them locally with a concise commit message (do NOT push).")
+        case "setup":
+            viewModel.activateProjectOnboardingInChat()
+        case "clear":
+            viewModel.clearActiveBranchChatMessages()
+        default:
+            break
+        }
+    }
+
+    private func submitComposer() {
+        guard !viewModel.isBranchChatStreaming else { return }
+        let raw = viewModel.branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = slashCommandOptions.first(where: { $0.command == raw }) {
+            runSlashCommand(exact)
+        } else {
+            viewModel.sendBranchChatComposer()
+        }
+    }
+
+    // MARK: - Floating Composer Dock
+
+    private var bottomDockArea: some View {
         let selectedCount = viewModel.selectedPendingComments.count
         let attachedCount = viewModel.attachPendingCommentsOnSend ? selectedCount : 0
         let hasText = !viewModel.branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let sendLabel: String = {
-            if attachedCount > 0 && hasText { return "Send +\(attachedCount)" }
-            if attachedCount > 0 { return "Send (\(attachedCount))" }
-            return "Send"
-        }()
+        let canSend = hasText || attachedCount > 0 || !viewModel.branchChatAttachedFiles.isEmpty
+        let slashMatches = matchingSlashCommands
+        let mentionMatches = matchingMentionFiles
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if let f = viewModel.currentFileURL?.lastPathComponent {
-                    Toggle("@\(f)", isOn: $viewModel.branchChatIncludeActiveFile)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 10, design: .monospaced))
-                        .lineLimit(1)
-                }
-                if selectedCount > 0 {
-                    Toggle("Attach \(selectedCount) pending", isOn: $viewModel.attachPendingCommentsOnSend)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.accentAmber)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Text(viewModel.branchChatSelectedMode == .edit ? "Can edit branch files" : "Read-only plan mode")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(theme.tertiaryText)
+        return VStack(spacing: 8) {
+            if viewModel.inlineCommentDraft != nil {
+                inlineCommentDraftCard
             }
 
-            TextEditor(text: $viewModel.branchChatComposerText)
-                .font(.system(size: 12))
-                .frame(height: 62)
-                .padding(4)
-                .background(theme.controlBackground)
-                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cornerRadius)
-                        .stroke(theme.hairline, lineWidth: 1)
-                )
+            if !viewModel.workspaceAllComments.isEmpty {
+                pendingCommentsTray
+            }
 
-            HStack {
-                Text("⌘↩ to send")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(theme.tertiaryText)
-                Spacer()
+            if !slashMatches.isEmpty {
+                slashCommandPopup(slashMatches)
+            } else if !mentionMatches.isEmpty {
+                mentionFilePopup(mentionMatches)
+            }
+
+            floatingComposerCard(canSend: canSend, selectedPendingCount: selectedCount)
+        }
+        .padding(.horizontal, isFullWorkspace ? 28 : 10)
+        .padding(.bottom, isFullWorkspace ? 16 : 10)
+        .padding(.top, 4)
+        .frame(maxWidth: contentMaxWidth)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func slashCommandPopup(_ items: [SlashCommandOption]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(items) { item in
+                Button {
+                    runSlashCommand(item)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 16)
+                        Text(item.command)
+                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(theme.primaryText)
+                        Text(item.description)
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.secondaryText)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(5)
+        .background(theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accent.opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+    }
+
+    private func mentionFilePopup(_ files: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(files, id: \.self) { rel in
+                Button {
+                    selectMentionFile(rel)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 10))
+                            .foregroundStyle(theme.accent)
+                        Text(rel)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(5)
+        .background(theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accent.opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+    }
+
+    private func floatingComposerCard(canSend: Bool, selectedPendingCount: Int) -> some View {
+        let hasActiveChip = viewModel.branchChatIncludeActiveFile && viewModel.currentFileURL != nil
+        let showChipsRow = hasActiveChip || !viewModel.branchChatAttachedFiles.isEmpty || selectedPendingCount > 0
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if showChipsRow {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        if hasActiveChip, let activeName = viewModel.currentFileURL?.lastPathComponent {
+                            attachmentChip(label: activeName, icon: "doc.fill", color: theme.accent) {
+                                viewModel.branchChatIncludeActiveFile = false
+                            }
+                        }
+                        ForEach(viewModel.branchChatAttachedFiles, id: \.self) { rel in
+                            attachmentChip(label: rel, icon: "paperclip", color: theme.secondaryText) {
+                                viewModel.removeAttachedFileFromBranchChat(rel)
+                            }
+                        }
+                        if selectedPendingCount > 0 {
+                            Button {
+                                viewModel.attachPendingCommentsOnSend.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: viewModel.attachPendingCommentsOnSend ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 9.5))
+                                    Text("\(selectedPendingCount) comment\(selectedPendingCount == 1 ? "" : "s")")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(viewModel.attachPendingCommentsOnSend ? theme.accentAmber.opacity(0.18) : theme.controlBackground)
+                                .foregroundStyle(viewModel.attachPendingCommentsOnSend ? theme.accentAmber : theme.secondaryText)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                }
+            }
+
+            ChatComposerTextView(
+                text: $viewModel.branchChatComposerText,
+                dynamicHeight: $composerHeight,
+                placeholder: isFullWorkspace
+                    ? "Ask anything about this branch… (Enter to send, Shift+Enter newline, / commands, @ files)"
+                    : "Message branch… (/ commands, @ files)",
+                isDisabled: viewModel.isBranchChatStreaming,
+                focusNonce: composerFocusNonce,
+                onSubmit: submitComposer
+            )
+            .frame(height: composerHeight)
+            .padding(.horizontal, 8)
+            .padding(.top, showChipsRow ? 0 : 4)
+
+            HStack(spacing: 6) {
+                // Unified Agent + Model selector pill
+                Menu {
+                    Section("Agent") {
+                        ForEach(AgentKind.allCases, id: \.self) { kind in
+                            Button {
+                                viewModel.updateActiveChatAgent(kind)
+                            } label: {
+                                if viewModel.branchChatSelectedAgent == kind {
+                                    Label(kind.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(kind.displayName)
+                                }
+                            }
+                        }
+                    }
+                    Section("Model (\(viewModel.branchChatSelectedAgent.displayName))") {
+                        ForEach(viewModel.activeAgentModelOptions) { option in
+                            Button {
+                                viewModel.updateActiveChatModel(option.id)
+                            } label: {
+                                if viewModel.branchChatSelectedModel == option.id {
+                                    Label(option.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(option.displayName)
+                                }
+                            }
+                        }
+                    }
+                    if viewModel.branchChatSelectedAgent == .antigravity {
+                        Divider()
+                        Button {
+                            viewModel.refreshAvailableChatModels(force: true)
+                        } label: {
+                            Label("Refresh Models", systemImage: "arrow.clockwise")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if viewModel.isLoadingBranchChatModels && viewModel.branchChatSelectedAgent == .antigravity {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                        }
+                        let shortAgent = viewModel.branchChatSelectedAgent == .antigravity ? "AGY" : "Claude"
+                        Text("\(shortAgent) · \(viewModel.activeModelDisplayName)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.primaryText)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(theme.tertiaryText)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(theme.controlBackground)
+                    .clipShape(Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Switch agent or model")
+
+                // Compact Edit / Plan toggle pill
+                Button {
+                    viewModel.updateActiveChatMode(viewModel.branchChatSelectedMode == .edit ? .plan : .edit)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: viewModel.branchChatSelectedMode == .edit ? "pencil" : "list.bullet.clipboard")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(viewModel.branchChatSelectedMode.displayName)
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(viewModel.branchChatSelectedMode == .plan ? theme.accentAmber.opacity(0.16) : theme.controlBackground)
+                    .foregroundStyle(viewModel.branchChatSelectedMode == .plan ? theme.accentAmber : theme.secondaryText)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(viewModel.branchChatSelectedMode == .edit ? "Edit mode: agent can modify branch files" : "Plan mode: read-only planning")
+
+                // @ Attach File button
+                Button {
+                    if !viewModel.branchChatComposerText.hasSuffix("@") {
+                        let needsSpace = !viewModel.branchChatComposerText.isEmpty && !viewModel.branchChatComposerText.hasSuffix(" ") && !viewModel.branchChatComposerText.hasSuffix("\n")
+                        viewModel.branchChatComposerText += (needsSpace ? " @" : "@")
+                    }
+                    composerFocusNonce = UUID()
+                } label: {
+                    Text("@")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 24, height: 22)
+                        .background(theme.controlBackground)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Attach a workspace file")
+
+                Spacer(minLength: 4)
+
                 if viewModel.isBranchChatStreaming {
                     Button {
                         viewModel.cancelActiveBranchChatTurn()
                     } label: {
-                        Label("Stop", systemImage: "stop.circle.fill")
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Color.red)
+                            .clipShape(Circle())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .help("Stop generating")
                 } else {
-                    Button {
-                        viewModel.sendBranchChatComposer()
-                    } label: {
-                        Label(sendLabel, systemImage: "paperplane.fill")
+                    Button(action: submitComposer) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(canSend ? .white : theme.tertiaryText)
+                            .frame(width: 28, height: 28)
+                            .background(canSend ? theme.accent : theme.controlBackground)
+                            .clipShape(Circle())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!hasText && attachedCount == 0)
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .help("Send message (Enter)")
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+            .padding(.top, 2)
         }
-        .padding(10)
-        .background(theme.toolbarBackground)
+        .background(theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(theme.hairline.opacity(1.2), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+    }
+
+    private func attachmentChip(label: String, icon: String, color: Color, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5))
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(theme.primaryText)
+                .lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(theme.tertiaryText)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(theme.controlBackground)
+        .clipShape(Capsule())
     }
 }

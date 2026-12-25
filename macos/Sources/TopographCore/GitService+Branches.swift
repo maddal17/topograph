@@ -222,8 +222,16 @@ extension GitService {
         currentBranch: String? = nil,
         preloadedDescriptions: [String: String]? = nil
     ) -> [GitBranchInfo] {
-        let format = "%(refname:short)%1f%(objectname:short)%1f%(committerdate:relative)%1f%(subject)"
-        let res = runGit(arguments: ["for-each-ref", "--format=\(format)", "refs/heads"], in: repoRootURL)
+        let curBranch = currentBranch ?? LinkedRepoResolver.currentBranch(for: repoRootURL) ?? ""
+        let resolvedBase = detectBaseBranch(repoRootURL: repoRootURL, preferred: baseBranch)
+
+        // Single-pass Git 2.41+ ahead-behind query (0 per-branch subprocesses!).
+        let fastFormat = "%(refname:short)%1f%(objectname:short)%1f%(committerdate:relative)%1f%(subject)%1f%(ahead-behind:\(resolvedBase))"
+        let fastRes = runGit(arguments: ["for-each-ref", "--format=\(fastFormat)", "refs/heads"], in: repoRootURL)
+        let useFastPath = fastRes.succeeded && !fastRes.stdout.isEmpty
+        let res = useFastPath
+            ? fastRes
+            : runGit(arguments: ["for-each-ref", "--format=%(refname:short)%1f%(objectname:short)%1f%(committerdate:relative)%1f%(subject)", "refs/heads"], in: repoRootURL)
         guard res.succeeded else { return [] }
 
         struct RawBranch {
@@ -231,6 +239,8 @@ extension GitService {
             let shortHash: String
             let relDate: String
             let subject: String
+            let ahead: Int?
+            let behind: Int?
         }
         var rawBranches: [RawBranch] = []
         var names = Set<String>()
@@ -243,22 +253,37 @@ extension GitService {
             let shortHash = fields.count > 1 ? fields[1] : ""
             let relDate = fields.count > 2 ? fields[2] : ""
             let subject = fields.count > 3 ? fields[3] : ""
-            rawBranches.append(RawBranch(name: name, shortHash: shortHash, relDate: relDate, subject: subject))
+            var parsedAhead: Int? = nil
+            var parsedBehind: Int? = nil
+            if useFastPath && fields.count > 4 {
+                let abParts = fields[4].split(whereSeparator: \.isWhitespace)
+                if abParts.count >= 2 {
+                    parsedAhead = Int(abParts[0])
+                    parsedBehind = Int(abParts[1])
+                }
+            }
+            rawBranches.append(RawBranch(
+                name: name,
+                shortHash: shortHash,
+                relDate: relDate,
+                subject: subject,
+                ahead: parsedAhead,
+                behind: parsedBehind
+            ))
             names.insert(name)
         }
 
-        let curBranch = currentBranch ?? LinkedRepoResolver.currentBranch(for: repoRootURL) ?? ""
-        let resolvedBase: String
-        if let pref = baseBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty, names.contains(pref) {
-            resolvedBase = pref
+        let effectiveBase: String
+        if names.contains(resolvedBase) {
+            effectiveBase = resolvedBase
         } else if names.contains("main") {
-            resolvedBase = "main"
+            effectiveBase = "main"
         } else if names.contains("master") {
-            resolvedBase = "master"
+            effectiveBase = "master"
         } else if !curBranch.isEmpty {
-            resolvedBase = curBranch
+            effectiveBase = curBranch
         } else {
-            resolvedBase = baseBranch ?? "main"
+            effectiveBase = resolvedBase
         }
 
         let descriptions = preloadedDescriptions ?? allBranchDescriptions(repoRootURL: repoRootURL)
@@ -266,16 +291,21 @@ extension GitService {
         list.reserveCapacity(rawBranches.count)
 
         for raw in rawBranches {
-            let isBase = (raw.name == resolvedBase)
+            let isBase = (raw.name == effectiveBase)
             var ahead = 0
             var behind = 0
             if !isBase {
-                let abRes = runGit(arguments: ["rev-list", "--left-right", "--count", "\(resolvedBase)...\(raw.name)"], in: repoRootURL)
-                if abRes.succeeded {
-                    let parts = abRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace)
-                    if parts.count >= 2 {
-                        behind = Int(parts[0]) ?? 0
-                        ahead = Int(parts[1]) ?? 0
+                if let a = raw.ahead, let b = raw.behind, effectiveBase == resolvedBase {
+                    ahead = a
+                    behind = b
+                } else {
+                    let abRes = runGit(arguments: ["rev-list", "--left-right", "--count", "\(effectiveBase)...\(raw.name)"], in: repoRootURL)
+                    if abRes.succeeded {
+                        let parts = abRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace)
+                        if parts.count >= 2 {
+                            behind = Int(parts[0]) ?? 0
+                            ahead = Int(parts[1]) ?? 0
+                        }
                     }
                 }
             }

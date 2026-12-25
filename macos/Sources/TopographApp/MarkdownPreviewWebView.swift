@@ -405,6 +405,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var zoomPercent: Int
     var backdrop: CanvasBackdrop
     var reloadNonce: UUID
+    var scrollTarget: MarkdownScrollTarget? = nil
     var onRendered: (_ durationMs: Int, _ wordCount: Int) -> Void
     var onOpenLinkedFile: (URL) -> Void
     var onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)? = nil
@@ -433,7 +434,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         store.updateFileComments(fileCommentsJSON)
         context.coordinator.contentStore = store
 
-        let config = WKWebViewConfiguration()
+        let config = TopographWebKit.makeConfiguration()
         config.setURLSchemeHandler(MarkdownAssetSchemeHandler(contentStore: store), forURLScheme: "topograph-markdown")
 
         let userContentController = WKUserContentController()
@@ -525,6 +526,11 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         if context.coordinator.lastZoom != zoomPercent {
             context.coordinator.applyZoom(zoomPercent)
         }
+
+        if let scrollTarget, context.coordinator.lastScrollTargetNonce != scrollTarget.nonce {
+            context.coordinator.lastScrollTargetNonce = scrollTarget.nonce
+            context.coordinator.applyScrollTarget(scrollTarget)
+        }
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
@@ -551,6 +557,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         var lastZoom: Int = 100
         var lastBackdrop: CanvasBackdrop = .grid
         var lastReloadNonce: UUID?
+        var lastScrollTargetNonce: UUID?
 
         var pendingSource: String = ""
         var pendingRevision: UInt64 = 0
@@ -690,6 +697,19 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             guard isLoaded else { return }
             let mode = backdrop.rawValue.lowercased()
             webView?.evaluateJavaScript("window.setBackdrop('\(mode)');", completionHandler: nil)
+        }
+
+        func applyScrollTarget(_ target: MarkdownScrollTarget) {
+            guard isLoaded, let webView else { return }
+            switch target.kind {
+            case .heading(let index, let title):
+                let encodedTitle = (try? JSONSerialization.data(withJSONObject: [title]))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                    .map { String($0.dropFirst().dropLast()) } ?? "\"\""
+                webView.evaluateJavaScript("window.scrollToHeading && window.scrollToHeading(\(index), \(encodedTitle));", completionHandler: nil)
+            case .embeddedDiagram(let index):
+                webView.evaluateJavaScript("window.scrollToEmbeddedDiagram && window.scrollToEmbeddedDiagram(\(index));", completionHandler: nil)
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

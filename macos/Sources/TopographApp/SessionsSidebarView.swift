@@ -126,42 +126,73 @@ struct SessionsSidebarView: View {
                 } else {
                     ForEach(viewModel.branchChats) { chat in
                         let isActive = viewModel.activeBranchChat?.chatID == chat.chatID && viewModel.isBranchChatVisible
-                        Button {
-                            viewModel.isBranchChatVisible = true
-                            viewModel.selectBranchChat(chat)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(isActive ? theme.accent : theme.tertiaryText.opacity(0.5))
-                                    .frame(width: 6, height: 6)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(chat.isPrimary ? viewModel.currentBranchDisplayTitle : chat.title)
-                                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-                                        .foregroundStyle(theme.primaryText)
-                                        .lineLimit(1)
-                                    let modelLabel: String = {
-                                        guard let m = chat.model, !m.isEmpty else { return "" }
-                                        let opts = viewModel.availableModelsByAgent[chat.agent] ?? BranchChatEngine.defaultModelOptions(for: chat.agent)
-                                        let name = opts.first(where: { $0.id == m })?.displayName ?? m
-                                        return " · \(name)"
-                                    }()
-                                    Text("\(chat.agent.displayName) · \(chat.mode.rawValue.capitalized)\(modelLabel)")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(theme.tertiaryText)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                        HStack(spacing: 4) {
+                            Button {
+                                viewModel.isBranchChatVisible = true
+                                viewModel.selectBranchChat(chat)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(isActive ? theme.accent : theme.tertiaryText.opacity(0.5))
+                                        .frame(width: 6, height: 6)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(chat.isPrimary ? viewModel.currentBranchDisplayTitle : chat.title)
+                                            .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                                            .foregroundStyle(theme.primaryText)
+                                            .lineLimit(1)
+                                        let modelLabel: String = {
+                                            guard let m = chat.model, !m.isEmpty else { return "" }
+                                            let opts = viewModel.availableModelsByAgent[chat.agent] ?? BranchChatEngine.defaultModelOptions(for: chat.agent)
+                                            let name = opts.first(where: { $0.id == m })?.displayName ?? m
+                                            return " · \(name)"
+                                        }()
+                                        Text("\(chat.agent.displayName) · \(chat.mode.rawValue.capitalized)\(modelLabel)")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(theme.tertiaryText)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    Spacer()
                                 }
-                                Spacer()
                             }
-                            .padding(7)
-                            .background(isActive ? theme.accent.opacity(0.14) : theme.cardBackground)
-                            .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: theme.cornerRadius)
-                                    .stroke(isActive ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
+
+                            Button {
+                                viewModel.selectBranchChat(chat)
+                                viewModel.openBranchChat(fullScreen: true)
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(theme.tertiaryText)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open chat full-screen (with sidebar)")
                         }
-                        .buttonStyle(.plain)
+                        .padding(7)
+                        .background(isActive ? theme.accent.opacity(0.14) : theme.cardBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(isActive ? theme.accent.opacity(0.45) : theme.hairline, lineWidth: 1)
+                        )
+                        .contextMenu {
+                            Button("Open Full-Screen (with Sidebar)") {
+                                viewModel.selectBranchChat(chat)
+                                viewModel.openBranchChat(fullScreen: true)
+                            }
+                            Button("Open Docked on Right") {
+                                viewModel.selectBranchChat(chat)
+                                viewModel.openBranchChat(fullScreen: false)
+                            }
+                            if !chat.isPrimary {
+                                Divider()
+                                Button("Delete Chat", role: .destructive) {
+                                    viewModel.deleteSecondaryBranchChat(chat)
+                                }
+                                .disabled(viewModel.isBranchChatStreaming)
+                            }
+                        }
                     }
                 }
             }

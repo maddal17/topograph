@@ -4,6 +4,8 @@ import SQLite3
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 public final class AgentTraceStore: @unchecked Sendable {
+    public static let shared = AgentTraceStore()
+
     public let databaseURL: URL
     private let lock = NSLock()
     private var db: OpaquePointer?
@@ -644,6 +646,25 @@ public final class AgentTraceStore: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, index: 1, value: chatID)
         sqlite3_step(stmt)
+    }
+
+    public func clearMessages(forChatID chatID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle = openIfNeeded() else { return }
+        var delStmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "DELETE FROM branch_chat_messages WHERE chat_id = ?;", -1, &delStmt, nil) == SQLITE_OK, let delStmt {
+            defer { sqlite3_finalize(delStmt) }
+            bindText(delStmt, index: 1, value: chatID)
+            sqlite3_step(delStmt)
+        }
+        var resetStmt: OpaquePointer?
+        if sqlite3_prepare_v2(handle, "UPDATE branch_chats SET external_session_id = NULL, updated_at = ? WHERE chat_id = ?;", -1, &resetStmt, nil) == SQLITE_OK, let resetStmt {
+            defer { sqlite3_finalize(resetStmt) }
+            sqlite3_bind_double(resetStmt, 1, Date().timeIntervalSince1970)
+            bindText(resetStmt, index: 2, value: chatID)
+            sqlite3_step(resetStmt)
+        }
     }
 
     public func messages(forChatID chatID: String) -> [BranchChatMessage] {

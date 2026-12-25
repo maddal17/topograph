@@ -158,6 +158,8 @@ struct CommandPaletteSheetView: View {
         }
         // Branch Workbench, Branch Chat & AI Review Controls
         if viewModel.isGitRepository {
+            cmds.append(StudioPaletteCommand(id: "branch.quickSwitch", title: "Branch: Switch Branch…", category: "Branch", shortcut: "⇧⌘B", systemImage: "arrow.triangle.branch") { viewModel.isQuickBranchSwitcherPresented = true })
+            cmds.append(StudioPaletteCommand(id: "branch.reviewAll", title: "Branch: Review Changed Files vs \(viewModel.gitSnapshot.baseBranchName)", category: "Branch", systemImage: "checklist") { viewModel.startBranchDiffReview() })
             cmds.append(StudioPaletteCommand(id: "branch.new", title: "Branch: New Feature Branch…", category: "Branch", systemImage: "plus.circle.fill") { viewModel.openBranchManager(focusCreate: true) })
             cmds.append(StudioPaletteCommand(id: "branch.manage", title: "Branch: Manage & Switch Branches…", category: "Branch", systemImage: "arrow.triangle.branch") { viewModel.openBranchManager(focusCreate: false) })
             if viewModel.canCompareActiveFileWithBaseBranch {
@@ -171,6 +173,7 @@ struct CommandPaletteSheetView: View {
             }
         }
         cmds.append(StudioPaletteCommand(id: "ai.branchChat", title: "AI: Toggle Branch Chat", category: "AI", shortcut: "⌘L", systemImage: "bubble.left.and.text.bubble.right.fill") { viewModel.toggleBranchChat() })
+        cmds.append(StudioPaletteCommand(id: "ai.branchChatFull", title: viewModel.isBranchChatFullScreen ? "AI: Dock Branch Chat to Side" : "AI: Expand Branch Chat Full-Screen (with Sidebar)", category: "AI", systemImage: viewModel.isBranchChatFullScreen ? "sidebar.right" : "arrow.up.left.and.arrow.down.right") { viewModel.toggleBranchChatFullScreen() })
         cmds.append(StudioPaletteCommand(id: "ai.setupProject", title: "Branch Chat: Set Up Project with AI", category: "AI", systemImage: "wand.and.stars") { viewModel.activateProjectOnboardingInChat() })
         cmds.append(StudioPaletteCommand(id: "ai.newChat", title: "AI: New Chat Thread on Current Branch", category: "AI", systemImage: "plus.bubble") {
             viewModel.isBranchChatVisible = true
