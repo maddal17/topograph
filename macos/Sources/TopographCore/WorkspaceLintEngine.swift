@@ -447,6 +447,19 @@ public enum WorkspaceLintEngine {
         case .swagger:
             guard config.checkOpenAPIRefs else { return [] }
             return lintOpenAPI(url: standardized, rel: rel, content: content)
+        case .likeC4:
+            if let err = LikeC4Validator.validate(content) {
+                return [WorkspaceLintIssue(
+                    id: "likec4-syntax:\(rel):\(err.line)",
+                    ruleID: "likec4-syntax",
+                    severity: .error,
+                    filePath: standardized.path,
+                    relativePath: rel,
+                    line: err.line,
+                    message: err.message
+                )]
+            }
+            return []
         case .markdown:
             let linkIssues = config.checkMarkdownLinks ? lintMarkdownLinks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot) : []
             return linkIssues + lintWalkthroughBlocks(url: standardized, rel: rel, content: content, workspaceRoot: workspaceRoot, config: config)

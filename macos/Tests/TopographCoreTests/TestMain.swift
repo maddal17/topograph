@@ -61,6 +61,7 @@ struct TestRunner {
             try await testPhase1TopologyProvenanceAndMCP()
             try testPhase2DesignCodeAndPinnedFiles()
             try testPhase3MermaidSupport()
+            try testLikeC4Support()
             try testPhase4BridgesAndImpactMap()
             try await testPhase1AgentSetupDoctorHooksAndDeepLinks()
             try testPhase2RedactorTranscriptParserAndTraceStore()
@@ -2604,6 +2605,31 @@ struct TestRunner {
         let mmdTemplates = store.loadTemplates().filter { $0.kind == .mermaid }
         try assertTrue(mmdTemplates.count >= 4, "Expected at least 4 built-in Mermaid templates, got \(mmdTemplates.count)")
         print("  PASS testPhase3MermaidSupport")
+    }
+
+    static func testLikeC4Support() throws {
+        print("Running testLikeC4Support...")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/model.c4"), content: ""), .likeC4, ".c4 must detect as likeC4")
+        try assertEqual(BPMNSupport.detectMode(for: URL(fileURLWithPath: "/tmp/model.likec4"), content: ""), .likeC4, ".likec4 must detect as likeC4")
+        try assertEqual(BPMNSupport.detectMode(for: nil, content: LikeC4Support.blankModel), .likeC4, "LikeC4 content must detect as likeC4")
+        try assertTrue(LikeC4Validator.validate(LikeC4Support.blankModel) == nil, "Valid LikeC4 model must pass validation")
+        try assertTrue(LikeC4Validator.validate(LikeC4Support.systemLandscapeTemplate) == nil, "Valid LikeC4 landscape must pass validation")
+        try assertTrue(LikeC4Validator.validate("model {\n  a = system 'Test'\n") != nil, "Unclosed brace must fail LikeC4 validation")
+        try assertTrue(LikeC4Validator.validate("model {\n  a = system 'Unclosed\n}") != nil, "Unclosed string must fail LikeC4 validation")
+
+        let base = "model {\n  a = system 'Alpha'\n  b = system 'Beta'\n  a -> b 'Old'\n}\n"
+        let target = "model {\n  a = system 'Alpha'\n  b = system 'Beta'\n  c = system 'Gamma'\n  a -> b 'New'\n  b -> c 'Calls'\n}\n"
+        let report = LikeC4DiffEngine.diff(baseSource: base, targetSource: target)
+        try assertEqual(report.counts.added, 2, "Expected 2 added LikeC4 elements (c + b->c)")
+        try assertEqual(report.counts.modified, 1, "Expected 1 modified LikeC4 relationship label")
+
+        let tokens = LikeC4SyntaxHighlighter.tokenize("model { #ToBe a = system 'Test' }")
+        try assertTrue(!tokens.isEmpty, "LikeC4 highlighter should emit tokens")
+
+        let store = TemplateStore(storageURL: FileManager.default.temporaryDirectory.appendingPathComponent("tpl-lc4-\(UUID().uuidString).json"))
+        let lc4Templates = store.loadTemplates().filter { $0.kind == .likeC4 }
+        try assertTrue(lc4Templates.count >= 2, "Expected at least 2 built-in LikeC4 templates, got \(lc4Templates.count)")
+        print("  PASS testLikeC4Support")
     }
 
     static func testPhase4BridgesAndImpactMap() throws {

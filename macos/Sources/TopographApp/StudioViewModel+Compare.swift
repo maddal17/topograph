@@ -369,6 +369,18 @@ extension StudioViewModel {
                 return
             }
 
+            if mode == .likeC4 {
+                let report = await Task.detached(priority: .userInitiated) {
+                    LikeC4DiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
+                }.value
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+                self.compareGeneratedMigrationSQL = nil
+                self.compareReport = report
+                self.compareCanToggleUnifiedPlantUML = false
+                self.isCompareComputing = false
+                return
+            }
+
             if mode == .jsonData {
                 let report = await Task.detached(priority: .userInitiated) {
                     StructuredDataDiffEngine.diff(baseSource: rawBaseSrc, targetSource: rawTargetSrc)
@@ -619,6 +631,10 @@ extension StudioViewModel {
             return types
         case .mermaid:
             var types = Array(MermaidSupport.extensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
+            return types
+        case .likeC4:
+            var types = Array(LikeC4Support.extensions).compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
         case .sqlDDL:

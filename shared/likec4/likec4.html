@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Topograph LikeC4 Preview</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  body[data-backdrop="light"] { background: #ffffff; color: #0f172a; }
+  body[data-backdrop="grid"] {
+    background-color: #fbfcfe;
+    background-image:
+      linear-gradient(to right, rgba(15, 23, 42, 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(15, 23, 42, 0.05) 1px, transparent 1px);
+    background-size: 20px 20px;
+    color: #0f172a;
+  }
+  body[data-backdrop="dark"] { background: #0d131d; color: #e2e8f0; }
+
+  #toolbar {
+    position: fixed;
+    top: 8px;
+    left: 10px;
+    right: 10px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  }
+  body[data-backdrop="dark"] #toolbar {
+    background: rgba(15, 23, 42, 0.88);
+    border-color: rgba(148, 163, 184, 0.18);
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  }
+  #toolbar button, #toolbar select {
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 11.5px;
+    padding: 0 8px;
+    cursor: pointer;
+    outline: none;
+  }
+  body[data-backdrop="dark"] #toolbar button,
+  body[data-backdrop="dark"] #toolbar select {
+    background: #1e293b;
+    border-color: rgba(148, 163, 184, 0.28);
+    color: #f1f5f9;
+  }
+  #toolbar button:disabled { opacity: 0.4; cursor: default; }
+  #view-select { max-width: 280px; font-weight: 600; }
+  #breadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #64748b;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    flex: 1;
+  }
+  body[data-backdrop="dark"] #breadcrumbs { color: #94a3b8; }
+  #view-count {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(79, 70, 229, 0.12);
+    color: #4f46e5;
+  }
+  body[data-backdrop="dark"] #view-count {
+    background: rgba(129, 140, 248, 0.2);
+    color: #c7d2fe;
+  }
+
+  #viewport {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    cursor: grab;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-top: 42px;
+  }
+  #viewport.panning { cursor: grabbing; }
+  #stage {
+    transform-origin: center center;
+    will-change: transform;
+    padding: 20px;
+  }
+  #stage svg {
+    display: block;
+    max-width: none !important;
+    height: auto;
+  }
+  .lc4-clickable { cursor: pointer; }
+  .lc4-node, .lc4-edge { transition: opacity 120ms ease; }
+  .lc4-dim { opacity: 0.22 !important; }
+  .lc4-edge-active .lc4-edge-line { stroke-width: 2.6 !important; }
+
+  #error-banner {
+    display: none;
+    position: fixed;
+    top: 48px;
+    left: 10px;
+    right: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 11px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #b45309;
+    z-index: 25;
+    white-space: pre-wrap;
+    max-height: 140px;
+    overflow: auto;
+  }
+  body[data-backdrop="dark"] #error-banner { color: #fbbf24; }
+
+  #info-card {
+    display: none;
+    position: fixed;
+    bottom: 12px;
+    left: 12px;
+    max-width: 360px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+    font-size: 11.5px;
+    z-index: 24;
+    pointer-events: none;
+  }
+  body[data-backdrop="dark"] #info-card {
+    background: rgba(15, 23, 42, 0.94);
+    border-color: rgba(148, 163, 184, 0.25);
+    color: #e2e8f0;
+  }
+  #info-card .ic-title { font-weight: 700; font-size: 12.5px; margin-bottom: 2px; }
+  #info-card .ic-meta { font-size: 10.5px; color: #64748b; margin-bottom: 4px; }
+  body[data-backdrop="dark"] #info-card .ic-meta { color: #94a3b8; }
+  #info-card .ic-desc { line-height: 1.38; opacity: 0.92; }
+  #info-card .ic-hint { margin-top: 5px; font-size: 10px; color: #4f46e5; font-weight: 600; }
+  body[data-backdrop="dark"] #info-card .ic-hint { color: #a5b4fc; }
+</style>
+</head>
+<body data-backdrop="grid">
+<div id="toolbar">
+  <button id="back-btn" disabled title="Back to previous view">← Back</button>
+  <select id="view-select" title="Select LikeC4 view"></select>
+  <div id="breadcrumbs"></div>
+  <span id="view-count">0 views</span>
+  <button id="fit-btn" title="Fit diagram to viewport">Fit</button>
+</div>
+<div id="error-banner"></div>
+<div id="info-card"></div>
+<div id="viewport"><div id="stage"></div></div>
+<script src="./likec4-engine.min.js"></script>
+<script src="./likec4-svg-renderer.js"></script>
+<script>
+(function () {
+  let currentZoom = 100;
+  let panX = 0, panY = 0;
+  let isPanning = false;
+  let dragMoved = false;
+  let dragStartX = 0, dragStartY = 0, startPanX = 0, startPanY = 0;
+  let currentBackdrop = 'grid';
+  let compiledDiagrams = [];
+  let compiledLocations = {};
+  let currentViewId = '';
+  let viewHistory = [];
+  let lastSVG = '';
+  let lastSize = { width: 0, height: 0 };
+  let renderSeq = 0;
+
+  const viewport = document.getElementById('viewport');
+  const stage = document.getElementById('stage');
+  const errBanner = document.getElementById('error-banner');
+  const infoCard = document.getElementById('info-card');
+  const viewSelect = document.getElementById('view-select');
+  const backBtn = document.getElementById('back-btn');
+  const fitBtn = document.getElementById('fit-btn');
+  const breadcrumbs = document.getElementById('breadcrumbs');
+  const viewCount = document.getElementById('view-count');
+
+  function postHost(name, payload) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[name]) {
+      window.webkit.messageHandlers[name].postMessage(payload);
+    }
+  }
+
+  function applyTransform() {
+    const scale = currentZoom / 100;
+    stage.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+  }
+
+  function updateToolbar() {
+    viewSelect.innerHTML = '';
+    for (const d of compiledDiagrams) {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = d.title && d.title !== d.id ? `${d.title} (${d.id})` : d.id;
+      if (d.id === currentViewId) opt.selected = true;
+      viewSelect.appendChild(opt);
+    }
+    viewCount.textContent = `${compiledDiagrams.length} ${compiledDiagrams.length === 1 ? 'view' : 'views'}`;
+    backBtn.disabled = viewHistory.length === 0;
+    const trail = [...viewHistory, currentViewId].filter(Boolean);
+    breadcrumbs.textContent = trail.length > 1 ? trail.join(' › ') : '';
+  }
+
+  function renderCurrentView(autoFit) {
+    const diagram = compiledDiagrams.find(d => d.id === currentViewId) || compiledDiagrams[0];
+    if (!diagram) {
+      stage.innerHTML = '';
+      lastSVG = '';
+      return;
+    }
+    currentViewId = diagram.id;
+    updateToolbar();
+
+    const theme = currentBackdrop === 'dark' ? 'dark' : 'light';
+    const result = window.TopographLikeC4Renderer.renderLikeC4DiagramToSVG(diagram, {
+      theme,
+      includeHeader: true,
+      includeBackground: false,
+    });
+    lastSVG = result.svg;
+    lastSize = { width: result.width, height: result.height };
+    stage.innerHTML = result.svg;
+    wireInteractions();
+    if (autoFit) window.fitToViewport();
+    else applyTransform();
+  }
+
+  function clearHighlight() {
+    stage.querySelectorAll('.lc4-dim').forEach(el => el.classList.remove('lc4-dim'));
+    stage.querySelectorAll('.lc4-edge-active').forEach(el => el.classList.remove('lc4-edge-active'));
+    infoCard.style.display = 'none';
+  }
+
+  function wireInteractions() {
+    const svg = stage.querySelector('svg');
+    if (!svg) return;
+    const nodes = Array.from(svg.querySelectorAll('.lc4-node'));
+    const edges = Array.from(svg.querySelectorAll('.lc4-edge'));
+
+    for (const node of nodes) {
+      const nodeId = node.getAttribute('data-node-id');
+      const isCompound = node.classList.contains('lc4-compound');
+
+      node.addEventListener('mouseenter', () => {
+        if (isCompound) return;
+        const connectedNodes = new Set([nodeId]);
+        for (const e of edges) {
+          const s = e.getAttribute('data-source');
+          const t = e.getAttribute('data-target');
+          if (s === nodeId || t === nodeId) {
+            connectedNodes.add(s);
+            connectedNodes.add(t);
+            e.classList.add('lc4-edge-active');
+          } else {
+            e.classList.add('lc4-dim');
+          }
+        }
+        for (const n of nodes) {
+          if (n.classList.contains('lc4-compound')) continue;
+          if (!connectedNodes.has(n.getAttribute('data-node-id'))) n.classList.add('lc4-dim');
+        }
+        const title = node.getAttribute('data-title') || nodeId;
+        const tech = node.getAttribute('data-tech') || node.getAttribute('data-kind') || '';
+        const desc = node.getAttribute('data-desc') || '';
+        const navTo = node.getAttribute('data-navigate-to');
+        const tags = node.getAttribute('data-tags') || '';
+        infoCard.innerHTML =
+          `<div class="ic-title">${escHtml(title)}</div>` +
+          `<div class="ic-meta">${escHtml([tech, tags ? '#' + tags.replace(/,/g, ' #') : ''].filter(Boolean).join(' · '))}</div>` +
+          (desc ? `<div class="ic-desc">${escHtml(desc)}</div>` : '') +
+          `<div class="ic-hint">${navTo ? 'Click to drill into ' + escHtml(navTo) + ' · ' : ''}Double-click for source</div>`;
+        infoCard.style.display = 'block';
+      });
+
+      node.addEventListener('mouseleave', clearHighlight);
+
+      node.addEventListener('click', (ev) => {
+        if (dragMoved) return;
+        const navTo = node.getAttribute('data-navigate-to');
+        if (ev.metaKey || ev.ctrlKey) {
+          const loc = compiledLocations['el:' + nodeId];
+          if (loc) postHost('likeC4NavigateSource', loc);
+          ev.stopPropagation();
+          return;
+        }
+        if (navTo && compiledDiagrams.some(d => d.id === navTo)) {
+          viewHistory.push(currentViewId);
+          currentViewId = navTo;
+          renderCurrentView(true);
+          ev.stopPropagation();
+        }
+      });
+
+      node.addEventListener('dblclick', (ev) => {
+        const loc = compiledLocations['el:' + nodeId];
+        if (loc) postHost('likeC4NavigateSource', loc);
+        ev.stopPropagation();
+      });
+    }
+
+    svg.querySelectorAll('.lc4-nav-badge').forEach(badge => {
+      badge.addEventListener('click', (ev) => {
+        const navTo = badge.getAttribute('data-navigate-to');
+        if (navTo && compiledDiagrams.some(d => d.id === navTo)) {
+          viewHistory.push(currentViewId);
+          currentViewId = navTo;
+          renderCurrentView(true);
+          ev.stopPropagation();
+        }
+      });
+    });
+
+    for (const e of edges) {
+      e.addEventListener('mouseenter', () => {
+        const s = e.getAttribute('data-source');
+        const t = e.getAttribute('data-target');
+        edges.forEach(oe => { if (oe !== e) oe.classList.add('lc4-dim'); });
+        e.classList.add('lc4-edge-active');
+        nodes.forEach(n => {
+          if (n.classList.contains('lc4-compound')) return;
+          const id = n.getAttribute('data-node-id');
+          if (id !== s && id !== t) n.classList.add('lc4-dim');
+        });
+        const label = e.getAttribute('data-label') || 'Relationship';
+        const tech = e.getAttribute('data-tech') || '';
+        infoCard.innerHTML =
+          `<div class="ic-title">${escHtml(label)}</div>` +
+          `<div class="ic-meta">${escHtml(s)} → ${escHtml(t)}${tech ? ' · ' + escHtml(tech) : ''}</div>`;
+        infoCard.style.display = 'block';
+      });
+      e.addEventListener('mouseleave', clearHighlight);
+    }
+  }
+
+  function escHtml(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  window.setBackdrop = function (mode) {
+    currentBackdrop = mode || 'grid';
+    document.body.setAttribute('data-backdrop', currentBackdrop);
+    if (compiledDiagrams.length > 0) renderCurrentView(false);
+  };
+
+  window.setZoom = function (percent) {
+    currentZoom = Math.max(5, Math.min(400, Math.round(Number(percent) || 100)));
+    applyTransform();
+  };
+
+  window.fitToViewport = function () {
+    const svg = stage.querySelector('svg');
+    if (!svg) return;
+    const vw = Math.max(200, viewport.clientWidth - 48);
+    const vh = Math.max(200, viewport.clientHeight - 68);
+    const sw = lastSize.width || svg.getBoundingClientRect().width || 800;
+    const sh = lastSize.height || svg.getBoundingClientRect().height || 600;
+    const scale = Math.min(vw / sw, vh / sh, 1.0);
+    currentZoom = Math.max(5, Math.min(400, Math.round(scale * 100)));
+    panX = 0; panY = 0;
+    applyTransform();
+    postHost('zoomChanged', currentZoom);
+  };
+
+  window.resetViewport = function () {
+    currentZoom = 100;
+    panX = 0; panY = 0;
+    applyTransform();
+    postHost('zoomChanged', currentZoom);
+  };
+
+  window.selectView = function (viewId) {
+    if (compiledDiagrams.some(d => d.id === viewId)) {
+      currentViewId = viewId;
+      viewHistory = [];
+      renderCurrentView(true);
+    }
+  };
+
+  window.loadLikeC4Workspace = async function (url) {
+    const seq = ++renderSeq;
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok && resp.status !== 0) throw new Error(`Failed to fetch workspace (${resp.status})`);
+      const payload = await resp.json();
+      if (!window.TopographLikeC4Engine || typeof window.TopographLikeC4Engine.compileLikeC4Files !== 'function') {
+        throw new Error('LikeC4 engine failed to initialize');
+      }
+      const result = await window.TopographLikeC4Engine.compileLikeC4Files(payload.files || []);
+      if (seq !== renderSeq) return;
+
+      const diags = result.diagnostics || [];
+      if (diags.length > 0) {
+        errBanner.style.display = 'block';
+        errBanner.textContent = diags.slice(0, 8).map(d => `${d.file}:${d.line}: ${d.message}`).join('\n');
+      } else {
+        errBanner.style.display = 'none';
+        errBanner.textContent = '';
+      }
+
+      const prevCount = compiledDiagrams.length;
+      if (result.diagrams && result.diagrams.length > 0) {
+        compiledDiagrams = result.diagrams;
+        compiledLocations = result.locations || {};
+        if (!currentViewId || !compiledDiagrams.some(d => d.id === currentViewId)) {
+          const preferred = payload.preferredViewId;
+          currentViewId = (preferred && compiledDiagrams.some(d => d.id === preferred))
+            ? preferred
+            : compiledDiagrams[0].id;
+        }
+        renderCurrentView(prevCount === 0);
+      }
+      const ms = Math.round(performance.now() - t0);
+      postHost('likeC4Rendered', {
+        ok: diags.length === 0 && compiledDiagrams.length > 0,
+        width: lastSize.width,
+        height: lastSize.height,
+        durationMs: ms,
+        error: diags.length > 0 ? `${diags[0].file}:${diags[0].line}: ${diags[0].message}` : null,
+        errorLine: diags.length > 0 ? diags[0].line : 1,
+        activeViewId: currentViewId,
+        viewIds: compiledDiagrams.map(d => d.id),
+      });
+    } catch (err) {
+      if (seq !== renderSeq) return;
+      const msg = err?.message ? String(err.message) : String(err);
+      errBanner.style.display = 'block';
+      errBanner.textContent = msg;
+      postHost('likeC4Rendered', {
+        ok: false, width: 0, height: 0, durationMs: 0, error: msg, errorLine: 1,
+      });
+    }
+  };
+
+  window.exportLikeC4SVG = function () {
+    const diagram = compiledDiagrams.find(d => d.id === currentViewId) || compiledDiagrams[0];
+    if (!diagram) return '';
+    return window.TopographLikeC4Renderer.renderLikeC4DiagramToSVG(diagram, {
+      theme: currentBackdrop === 'dark' ? 'dark' : 'light',
+      includeHeader: true,
+      includeBackground: true,
+    }).svg;
+  };
+
+  window.exportLikeC4PNG = async function (scale) {
+    const svg = window.exportLikeC4SVG();
+    if (!svg) return '';
+    const s = Math.max(1, Math.min(4, Number(scale) || 2));
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = url;
+      });
+      const w = Math.max(1, Math.round((lastSize.width || img.width || 800) * s));
+      const h = Math.max(1, Math.round((lastSize.height || img.height || 600) * s));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = currentBackdrop === 'dark' ? '#0d131d' : '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/png');
+      return dataUrl.split(',')[1] || '';
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  viewSelect.addEventListener('change', () => {
+    if (viewSelect.value && viewSelect.value !== currentViewId) {
+      viewHistory.push(currentViewId);
+      currentViewId = viewSelect.value;
+      renderCurrentView(true);
+    }
+  });
+
+  backBtn.addEventListener('click', () => {
+    if (viewHistory.length > 0) {
+      currentViewId = viewHistory.pop();
+      renderCurrentView(true);
+    }
+  });
+
+  fitBtn.addEventListener('click', () => window.fitToViewport());
+
+  viewport.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    isPanning = true;
+    dragMoved = false;
+    dragStartX = ev.clientX;
+    dragStartY = ev.clientY;
+    startPanX = panX;
+    startPanY = panY;
+    viewport.classList.add('panning');
+  });
+
+  window.addEventListener('mousemove', (ev) => {
+    if (!isPanning) return;
+    const dx = ev.clientX - dragStartX;
+    const dy = ev.clientY - dragStartY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragMoved = true;
+    panX = startPanX + dx;
+    panY = startPanY + dy;
+    applyTransform();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!isPanning) return;
+    isPanning = false;
+    viewport.classList.remove('panning');
+  });
+
+  viewport.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    if (ev.ctrlKey || ev.metaKey) {
+      const factor = ev.deltaY < 0 ? 1.1 : 0.9;
+      currentZoom = Math.max(5, Math.min(400, Math.round(currentZoom * factor)));
+      applyTransform();
+      postHost('zoomChanged', currentZoom);
+    } else {
+      panX -= ev.deltaX;
+      panY -= ev.deltaY;
+      applyTransform();
+    }
+  }, { passive: false });
+
+  postHost('likeC4Ready', true);
+})();
+</script>
+</body>
+</html>

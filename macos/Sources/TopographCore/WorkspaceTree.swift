@@ -6,6 +6,7 @@ public enum WorkspaceFileKind: String, Sendable, Equatable {
     case plantUML
     case bpmn
     case mermaid
+    case likeC4
     case whiteboard
     case sqlDDL
     case markdown
@@ -21,6 +22,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
     case plantUML = "PlantUML"
     case bpmn = "BPMN"
     case mermaid = "Mermaid"
+    case likeC4 = "LikeC4"
     case whiteboard = "Whiteboard"
     case sqlDDL = "SQL / DBML"
     case markdown = "Markdown"
@@ -36,6 +38,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .plantUML: return "PUML"
         case .bpmn: return "BPMN"
         case .mermaid: return "MMD"
+        case .likeC4: return "C4"
         case .whiteboard: return "Draw"
         case .sqlDDL: return "SQL"
         case .markdown: return "MD"
@@ -51,6 +54,7 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
         case .plantUML: return "PlantUML (.puml)"
         case .bpmn: return "BPMN 2.0 (.bpmn)"
         case .mermaid: return "Mermaid (.mmd / .mermaid)"
+        case .likeC4: return "LikeC4 (.c4 / .likec4)"
         case .whiteboard: return "Whiteboard (.drawio / .topograph)"
         case .sqlDDL: return "SQL DDL / DBML (.sql / .ddl / .dbml)"
         case .markdown: return "Markdown (.md)"
@@ -72,6 +76,8 @@ public enum WorkspaceFileTypeFilter: String, CaseIterable, Codable, Identifiable
             return node.kind == .bpmn
         case .mermaid:
             return node.kind == .mermaid
+        case .likeC4:
+            return node.kind == .likeC4
         case .whiteboard:
             return node.kind == .whiteboard
         case .sqlDDL:
@@ -125,14 +131,15 @@ public struct FileTreeNode: Identifiable, Sendable, Equatable {
     public var isPlantUMLFile: Bool { kind == .plantUML }
     public var isBPMNFile: Bool { kind == .bpmn }
     public var isMermaidFile: Bool { kind == .mermaid }
+    public var isLikeC4File: Bool { kind == .likeC4 }
     public var isWhiteboardFile: Bool { kind == .whiteboard }
     public var isSQLDDLFile: Bool { kind == .sqlDDL }
     public var isMarkdownFile: Bool { kind == .markdown }
     public var isSwaggerFile: Bool { kind == .swagger }
     public var isJSONDataFile: Bool { kind == .jsonData }
-    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .mermaid || kind == .whiteboard || kind == .sqlDDL }
+    public var isDiagramFile: Bool { kind == .plantUML || kind == .bpmn || kind == .mermaid || kind == .likeC4 || kind == .whiteboard || kind == .sqlDDL }
     public var isEditableText: Bool {
-        kind == .plantUML || kind == .bpmn || kind == .mermaid || kind == .whiteboard || kind == .sqlDDL || kind == .markdown || kind == .swagger || kind == .jsonData || kind == .textDocument
+        kind == .plantUML || kind == .bpmn || kind == .mermaid || kind == .likeC4 || kind == .whiteboard || kind == .sqlDDL || kind == .markdown || kind == .swagger || kind == .jsonData || kind == .textDocument
     }
 }
 
@@ -209,6 +216,7 @@ public enum WorkspaceScanner {
     public static let plantUMLExtensions: Set<String> = ["puml", "plantuml", "iuml", "wsd", "pu"]
     public static let bpmnExtensions: Set<String> = BPMNSupport.bpmnExtensions
     public static let mermaidExtensions: Set<String> = MermaidSupport.extensions
+    public static let likeC4Extensions: Set<String> = LikeC4Support.extensions
     public static let whiteboardExtensions: Set<String> = ["drawio", "topograph"]
     public static let sqlDDLExtensions: Set<String> = SQLDDLSupport.extensions
     public static let jsonDataExtensions: Set<String> = JSONDataSupport.allExtensions
@@ -249,6 +257,9 @@ public enum WorkspaceScanner {
         }
         if mermaidExtensions.contains(ext) {
             return .mermaid
+        }
+        if likeC4Extensions.contains(ext) {
+            return .likeC4
         }
         if whiteboardExtensions.contains(ext) {
             return .whiteboard

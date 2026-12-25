@@ -362,6 +362,7 @@ struct WorkspaceSearchSidebarView: View {
         case .plantUML: return "point.3.connected.trianglepath.dotted"
         case .bpmn: return "rectangle.connected.to.line.below"
         case .mermaid: return "waveform.path.ecg"
+        case .likeC4: return "cube.transparent"
         case .whiteboard: return "square.on.circle"
         case .sqlDDL: return "cylinder.split.1x2"
         case .markdown: return "doc.richtext"
@@ -376,6 +377,7 @@ struct WorkspaceSearchSidebarView: View {
         case .plantUML: return theme.accent
         case .bpmn: return theme.isDark ? theme.accentAmber : .teal
         case .mermaid: return Color.pink
+        case .likeC4: return Color.indigo
         case .whiteboard: return theme.isDark ? .orange : .indigo
         case .sqlDDL: return theme.isDark ? .cyan : .blue
         case .markdown: return theme.isDark ? .indigo : .purple

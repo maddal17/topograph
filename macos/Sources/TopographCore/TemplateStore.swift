@@ -13,6 +13,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case wbs = "WBS"
     case bpmn = "BPMN 2.0"
     case mermaid = "Mermaid"
+    case likeC4 = "LikeC4"
     case whiteboard = "Whiteboard"
     case sqlDDL = "SQL DDL"
     case dbml = "DBML"
@@ -27,6 +28,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return .bpmn
         case .mermaid: return .mermaid
+        case .likeC4: return .likeC4
         case .whiteboard: return .whiteboard
         case .sqlDDL, .dbml: return .sqlDDL
         case .markdown: return .markdown
@@ -39,6 +41,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .bpmn: return "bpmn"
         case .mermaid: return "mmd"
+        case .likeC4: return "c4"
         case .whiteboard: return "drawio"
         case .sqlDDL: return "sql"
         case .dbml: return "dbml"
@@ -63,6 +66,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "rectangle.3.group"
         case .bpmn: return "rectangle.connected.to.line.below"
         case .mermaid: return "waveform.path.ecg"
+        case .likeC4: return "cube.transparent"
         case .whiteboard: return "square.on.circle"
         case .sqlDDL: return "cylinder.split.1x2"
         case .dbml: return "tablecells.badge.ellipsis"
@@ -87,6 +91,7 @@ public enum DiagramKind: String, CaseIterable, Codable, Sendable, Identifiable {
         case .wbs: return "wbs"
         case .bpmn: return "bpmn-process"
         case .mermaid: return "flowchart"
+        case .likeC4: return "architecture"
         case .whiteboard: return "whiteboard"
         case .sqlDDL: return "schema"
         case .dbml: return "schema"
@@ -855,6 +860,20 @@ public final class TemplateStore: Sendable {
             name: "Mermaid ER Diagram",
             kind: .mermaid,
             code: MermaidSupport.erTemplate,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "likec4-architecture",
+            name: "LikeC4 C4 Architecture",
+            kind: .likeC4,
+            code: LikeC4Support.blankModel,
+            isBuiltIn: true
+        ),
+        DiagramTemplate(
+            id: "likec4-landscape",
+            name: "LikeC4 Landscape (As-Is / To-Be)",
+            kind: .likeC4,
+            code: LikeC4Support.systemLandscapeTemplate,
             isBuiltIn: true
         ),
         DiagramTemplate(

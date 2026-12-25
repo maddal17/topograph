@@ -485,6 +485,8 @@ public final class StudioViewModel: ObservableObject {
     var stepScrubTimer: Timer? = nil
 
     var mermaidExportBridge: MermaidExportBridge?
+    var likeC4ExportBridge: LikeC4ExportBridge?
+    public var likeC4ActiveViewId: String?
     var compareRevision: UInt64 = 0
     var compareTask: Task<Void, Never>?
     var gitRefreshTask: Task<Void, Never>?
@@ -703,6 +705,7 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn: return "Untitled.bpmn"
         case .whiteboard: return "Untitled.drawio"
         case .mermaid: return "Untitled.mmd"
+        case .likeC4: return "Untitled.c4"
         case .sqlDDL: return sqlDDLSyntax == .dbml ? "Untitled.dbml" : "Untitled.sql"
         case .markdown: return "Untitled.md"
         case .swagger: return "swagger.json"
@@ -909,6 +912,8 @@ public final class StudioViewModel: ObservableObject {
             scheduleBPMNImportFromEditor(debounceNs: 220_000_000)
         case .mermaid:
             scheduleMermaidPreviewRefresh(debounceNs: 160_000_000)
+        case .likeC4:
+            scheduleLikeC4PreviewRefresh(debounceNs: 220_000_000)
         case .whiteboard:
             scheduleWhiteboardImportFromEditor(debounceNs: 220_000_000)
         case .sqlDDL:
@@ -1647,6 +1652,7 @@ public final class StudioViewModel: ObservableObject {
             switch documentMode {
             case .bpmn: return .bpmn
             case .mermaid: return .mermaid
+            case .likeC4: return .likeC4
             case .whiteboard: return .whiteboard
             case .sqlDDL: return sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown
@@ -1747,6 +1753,7 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn: panel.title = "Save BPMN 2.0 File"
         case .whiteboard: panel.title = "Save Whiteboard File"
         case .mermaid: panel.title = "Save Mermaid Diagram"
+        case .likeC4: panel.title = "Save LikeC4 Architecture"
         case .sqlDDL: panel.title = sqlDDLSyntax == .dbml ? "Save DBML Schema File" : "Save SQL DDL File"
         case .markdown: panel.title = "Save Markdown File"
         case .swagger: panel.title = "Save Swagger / OpenAPI File"
@@ -1761,6 +1768,7 @@ public final class StudioViewModel: ObservableObject {
         case .bpmn: defaultExt = "bpmn"
         case .whiteboard: defaultExt = "drawio"
         case .mermaid: defaultExt = "mmd"
+        case .likeC4: defaultExt = "c4"
         case .sqlDDL: defaultExt = sqlDDLSyntax.fileExtension
         case .markdown: defaultExt = "md"
         case .swagger: defaultExt = "json"
@@ -2602,6 +2610,7 @@ public final class StudioViewModel: ObservableObject {
         switch kind {
         case .bpmn: code = TemplateStore.blankBPMNTemplateCode
         case .mermaid: code = MermaidSupport.blankFlowchart
+        case .likeC4: code = LikeC4Support.blankModel
         case .whiteboard: code = WhiteboardSupport.blankWhiteboardXML
         case .sqlDDL: code = SQLDDLSupport.blankSQLDDL
         case .dbml: code = SQLDDLSupport.blankDBML
@@ -2793,6 +2802,9 @@ public final class StudioViewModel: ObservableObject {
         case .mermaid:
             plantUMLSessionTextVisible = isTextVisible
             plantUMLSessionInspectorVisible = isInspectorVisible
+        case .likeC4:
+            plantUMLSessionTextVisible = isTextVisible
+            plantUMLSessionInspectorVisible = isInspectorVisible
         case .whiteboard:
             whiteboardSessionTextVisible = isTextVisible
             whiteboardSessionInspectorVisible = isInspectorVisible
@@ -2833,6 +2845,9 @@ public final class StudioViewModel: ObservableObject {
             isTextVisible = bpmnSessionTextVisible
             isInspectorVisible = bpmnSessionInspectorVisible
         case .mermaid:
+            isTextVisible = true
+            isInspectorVisible = false
+        case .likeC4:
             isTextVisible = true
             isInspectorVisible = false
         case .whiteboard:
@@ -2919,6 +2934,13 @@ public final class StudioViewModel: ObservableObject {
             sqlDDLRelationCount = 0
             params = DiagramParameters()
             scheduleMermaidPreviewRefresh(debounceNs: 10_000_000)
+        case .likeC4:
+            bpmnElementCount = 0
+            whiteboardElementCount = 0
+            sqlDDLTableCount = 0
+            sqlDDLRelationCount = 0
+            params = DiagramParameters()
+            scheduleLikeC4PreviewRefresh(debounceNs: 10_000_000)
         case .bpmn:
             whiteboardElementCount = 0
             sqlDDLTableCount = 0
@@ -3075,6 +3097,27 @@ public final class StudioViewModel: ObservableObject {
                 dpi: metrics.effectiveDPI
             )
         }
+        if documentMode == .likeC4 {
+            guard let bridge = likeC4ExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this LikeC4 diagram.")
+            }
+            let scale: Double = {
+                if case .scaleMultiplier(let s) = options.sizingMode { return s }
+                return 2.0
+            }()
+            let pngData = try await bridge.exportPNGData(scale: scale)
+            let metrics = PlantUMLRenderService.computeExportMetrics(
+                baseWidth: max(1, Int(diagramPixelSize.width)),
+                baseHeight: max(1, Int(diagramPixelSize.height)),
+                sizingMode: options.sizingMode
+            )
+            return try PlantUMLRenderService.compositePNGToJPEG(
+                pngData: pngData,
+                quality: options.quality,
+                backgroundColorHex: options.backgroundColorHex,
+                dpi: metrics.effectiveDPI
+            )
+        }
         if documentMode == .sqlDDL {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
@@ -3169,6 +3212,12 @@ public final class StudioViewModel: ObservableObject {
             }
             return try await bridge.exportPNGData(scale: scaleMultiplier)
         }
+        if documentMode == .likeC4 {
+            guard let bridge = likeC4ExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this LikeC4 diagram.")
+            }
+            return try await bridge.exportPNGData(scale: scaleMultiplier)
+        }
         if documentMode == .sqlDDL {
             if let err = syntaxError {
                 throw PlantUMLServiceError.exportFailed("Fix SQL/DBML syntax error at line \(err.line): \(err.message)")
@@ -3242,6 +3291,13 @@ public final class StudioViewModel: ObservableObject {
         if documentMode == .mermaid {
             guard let bridge = mermaidExportBridge else {
                 throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this Mermaid diagram.")
+            }
+            let svg = try await bridge.exportSVG()
+            return Data(svg.utf8)
+        }
+        if documentMode == .likeC4 {
+            guard let bridge = likeC4ExportBridge else {
+                throw PlantUMLServiceError.exportFailed("Show the Diagram pane (⌘2) to export this LikeC4 diagram.")
             }
             let svg = try await bridge.exportSVG()
             return Data(svg.utf8)
@@ -4214,6 +4270,8 @@ public final class StudioViewModel: ObservableObject {
             }
         case .mermaid:
             scheduleMermaidPreviewRefresh(debounceNs: 0)
+        case .likeC4:
+            scheduleLikeC4PreviewRefresh(debounceNs: 0)
         case .whiteboard:
             if let err = WhiteboardXMLValidator.validate(sourceCode) {
                 syntaxError = err
@@ -4516,6 +4574,10 @@ public final class StudioViewModel: ObservableObject {
             return types
         case .mermaid:
             var types = Array(MermaidSupport.extensions).compactMap { UTType(filenameExtension: $0) }
+            types.append(.plainText)
+            return types
+        case .likeC4:
+            var types = Array(LikeC4Support.extensions).compactMap { UTType(filenameExtension: $0) }
             types.append(.plainText)
             return types
         case .whiteboard:

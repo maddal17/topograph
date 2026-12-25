@@ -14,6 +14,9 @@ public enum BPMNSupport {
             if MermaidSupport.extensions.contains(ext) {
                 return .mermaid
             }
+            if LikeC4Support.extensions.contains(ext) {
+                return .likeC4
+            }
             if WhiteboardSupport.extensions.contains(ext) {
                 return .whiteboard
             }
@@ -71,6 +74,10 @@ public enum BPMNSupport {
 
         if url == nil && MermaidSupport.isMermaidContent(content) {
             return .mermaid
+        }
+
+        if url == nil && LikeC4Support.isLikeC4Content(content) {
+            return .likeC4
         }
 
         if url == nil && JSONDataSupport.isJSONOrAdjacentContent(content) {

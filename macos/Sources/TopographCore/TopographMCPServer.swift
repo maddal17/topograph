@@ -91,6 +91,9 @@ public enum TopographDiffRunner {
         case .mermaid:
             let report = MermaidDiffEngine.diff(baseSource: baseSource, targetSource: targetSource)
             return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: report, migrationSQL: nil)
+        case .likeC4:
+            let report = LikeC4DiffEngine.diff(baseSource: baseSource, targetSource: targetSource)
+            return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: report, migrationSQL: nil)
         case .sqlDDL:
             let res = SQLSchemaDiffEngine.diff(baseSource: baseSource, targetSource: targetSource)
             return TopographStructuredDiffResult(mode: mode, baseLabel: baseLabel, targetLabel: targetLabel, report: res.report, migrationSQL: res.migrationSQL)
@@ -494,6 +497,8 @@ public final class TopographMCPServer: @unchecked Sendable {
                     syntaxError = BPMNXMLValidator.validate(content)
                 case .mermaid:
                     syntaxError = MermaidValidator.validate(content)
+                case .likeC4:
+                    syntaxError = LikeC4Validator.validate(content)
                 case .whiteboard:
                     syntaxError = WhiteboardXMLValidator.validate(content)
                 case .sqlDDL:

@@ -284,6 +284,7 @@ struct TemplateManagerSheetView: View {
             switch viewModel.documentMode {
             case .bpmn: return .bpmn
             case .mermaid: return .mermaid
+            case .likeC4: return .likeC4
             case .whiteboard: return .whiteboard
             case .sqlDDL: return viewModel.sqlDDLSyntax == .dbml ? .dbml : .sqlDDL
             case .markdown: return .markdown

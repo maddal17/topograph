@@ -136,6 +136,8 @@ public enum EditorTextUtilities {
             prefix = "' "
         case .mermaid:
             prefix = "%% "
+        case .likeC4:
+            prefix = "// "
         case .sqlDDL:
             prefix = "-- "
         case .jsonData:

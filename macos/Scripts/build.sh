@@ -122,6 +122,12 @@ if [ -d "$REPO_ROOT/shared/mermaid" ]; then
     echo "  Bundled shared offline Mermaid renderer resources."
 fi
 
+if [ -d "$REPO_ROOT/shared/likec4" ]; then
+    rm -rf "$DIST_APP/Contents/Resources/likec4"
+    cp -R "$REPO_ROOT/shared/likec4" "$DIST_APP/Contents/Resources/likec4"
+    echo "  Bundled shared offline LikeC4 engine & SVG renderer resources."
+fi
+
 if [ -d "$REPO_ROOT/shared/impact" ]; then
     rm -rf "$DIST_APP/Contents/Resources/impact"
     cp -R "$REPO_ROOT/shared/impact" "$DIST_APP/Contents/Resources/impact"

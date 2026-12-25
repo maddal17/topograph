@@ -39,6 +39,7 @@ public enum TopographCLI {
         public var quality: Double
         public var backgroundColorHex: String?
         public var theme: String?
+        public var viewId: String?
         public var direction: LayoutDirection?
         public var lineType: LineRoutingType?
         public var noShadow: Bool
@@ -55,6 +56,7 @@ public enum TopographCLI {
             quality: Double = 0.95,
             backgroundColorHex: String? = nil,
             theme: String? = nil,
+            viewId: String? = nil,
             direction: LayoutDirection? = nil,
             lineType: LineRoutingType? = nil,
             noShadow: Bool = false,
@@ -70,6 +72,7 @@ public enum TopographCLI {
             self.quality = quality
             self.backgroundColorHex = backgroundColorHex
             self.theme = theme
+            self.viewId = viewId
             self.direction = direction
             self.lineType = lineType
             self.noShadow = noShadow
@@ -285,6 +288,7 @@ public enum TopographCLI {
         var quality: Double = 0.95
         var backgroundColorHex: String?
         var theme: String?
+        var viewId: String?
         var direction: LayoutDirection?
         var lineType: LineRoutingType?
         var noShadow = false
@@ -341,6 +345,8 @@ public enum TopographCLI {
                 backgroundColorHex = normalized
             case "--theme":
                 theme = try requireValue(for: arg, args: args, idx: &idx)
+            case "--view":
+                viewId = try requireValue(for: arg, args: args, idx: &idx)
             case "--direction":
                 let val = try requireValue(for: arg, args: args, idx: &idx).lowercased()
                 switch val {
@@ -419,6 +425,7 @@ public enum TopographCLI {
             quality: quality,
             backgroundColorHex: backgroundColorHex,
             theme: theme,
+            viewId: viewId,
             direction: direction,
             lineType: lineType,
             noShadow: noShadow,
@@ -932,6 +939,22 @@ public enum TopographCLI {
                     ],
                     humanMessage: "Valid Mermaid diagram (\(diagType))"
                 )
+            case .likeC4:
+                await service.shutdown()
+                if let err = LikeC4Validator.validate(loaded.source) {
+                    throw PlantUMLServiceError.syntaxError(err)
+                }
+                return finishWithOptionalLint(
+                    basePayload: [
+                        "ok": true,
+                        "valid": true,
+                        "mode": "likec4",
+                        "diagramWidth": 0,
+                        "diagramHeight": 0,
+                        "renderDurationMs": 0
+                    ],
+                    humanMessage: "Valid LikeC4 architecture file"
+                )
             case .whiteboard:
                 await service.shutdown()
                 if let err = WhiteboardXMLValidator.validate(loaded.source) {
@@ -1368,6 +1391,12 @@ public enum TopographCLI {
                 stdinData: stdinData
             )
 
+            let detectedMode = BPMNSupport.detectMode(for: loaded.documentURL, content: loaded.source)
+            if detectedMode == .likeC4 {
+                await service.shutdown()
+                return try executeRenderLikeC4(loaded: loaded, opts: opts)
+            }
+
             let finalSource = applyStyleOverrides(to: loaded.source, opts: opts)
             let outputData: Data
             var pixelWidth = 0
@@ -1558,6 +1587,58 @@ public enum TopographCLI {
         return 1
     }
 
+    private static func executeRenderLikeC4(loaded: (source: String, documentURL: URL?), opts: RenderCommandOptions) throws -> Int32 {
+        guard opts.format == .svg else {
+            throw CLIParseError.invalidArguments("LikeC4 CLI rendering currently outputs SVG (`-f svg` or `-o <file>.svg`). Use Topograph GUI export for PNG/JPEG.")
+        }
+        guard let scriptURL = LikeC4Support.locateCLIRenderScript() else {
+            throw PlantUMLServiceError.exportFailed("Bundled LikeC4 CLI renderer (likec4-cli-render.mjs) not found.")
+        }
+        var args = ["node", scriptURL.path]
+        if let docURL = loaded.documentURL {
+            args.append(contentsOf: ["--input", docURL.path])
+        } else {
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("topograph-likec4-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+            let tmpFile = tmpDir.appendingPathComponent("architecture.c4")
+            try loaded.source.write(to: tmpFile, atomically: true, encoding: .utf8)
+            args.append(contentsOf: ["--dir", tmpDir.path])
+            return try runLikeC4Node(scriptURL: scriptURL, args: args, opts: opts)
+        }
+        return try runLikeC4Node(scriptURL: scriptURL, args: args, opts: opts)
+    }
+
+    private static func runLikeC4Node(scriptURL: URL, args: [String], opts: RenderCommandOptions) throws -> Int32 {
+        var fullArgs = args
+        if let viewId = opts.viewId, !viewId.isEmpty {
+            fullArgs.append(contentsOf: ["--view", viewId])
+        }
+        if let theme = opts.theme, theme.lowercased() == "dark" {
+            fullArgs.append(contentsOf: ["--theme", "dark"])
+        }
+        if let outPath = opts.outputPath, outPath != "-" {
+            fullArgs.append(contentsOf: ["--output", outPath])
+        }
+        if opts.jsonOutput {
+            fullArgs.append("--json")
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = fullArgs
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        if !outData.isEmpty { FileHandle.standardOutput.write(outData) }
+        if !errData.isEmpty { FileHandle.standardError.write(errData) }
+        return proc.terminationStatus
+    }
+
     private static func printJSON(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
@@ -1613,7 +1694,8 @@ public enum TopographCLI {
           --width <int>        Custom target pixel width 200–10000 (mutually exclusive with --scale)
           --quality <float>    JPEG compression quality 0.5–1.0 (default: 0.95)
           --background <hex>   JPEG opaque background fill hex color (default: diagram bg or #FFFFFF)
-          --theme <name>       Override PlantUML !theme
+          --theme <name>       Override PlantUML !theme (or light|dark for LikeC4)
+          --view <id>          Select LikeC4 view id to render (default: index or first view)
           --direction <dir>    Override layout direction: tb | lr
           --linetype <type>    Override arrow routing: curved | ortho | polyline
           --no-shadow          Disable diagram shadows

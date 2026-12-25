@@ -71,6 +71,7 @@ struct CommandPaletteSheetView: View {
             StudioPaletteCommand(id: "file.new.puml", title: "New Blank PlantUML Diagram", category: "File", shortcut: "⌘N", systemImage: "point.3.connected.trianglepath.dotted") { viewModel.createBlankDiagram() },
             StudioPaletteCommand(id: "file.new.bpmn", title: "New Blank BPMN 2.0 Process", category: "File", systemImage: "rectangle.connected.to.line.below") { viewModel.createBlankBPMNDiagram() },
             StudioPaletteCommand(id: "file.new.mermaid", title: "New Blank Mermaid Diagram (.mmd)", category: "File", systemImage: "waveform.path.ecg") { viewModel.createBlankMermaidDiagram() },
+            StudioPaletteCommand(id: "file.new.likec4", title: "New Blank LikeC4 Architecture (.c4)", category: "File", systemImage: "cube.transparent") { viewModel.createBlankLikeC4Diagram() },
             StudioPaletteCommand(id: "file.new.whiteboard", title: "New Blank Whiteboard (.drawio)", category: "File", systemImage: "square.on.circle") { viewModel.createBlankWhiteboardDiagram() },
             StudioPaletteCommand(id: "file.new.sql", title: "New Blank SQL DDL (.sql)", category: "File", systemImage: "cylinder") { viewModel.createBlankSQLDDLDiagram() },
             StudioPaletteCommand(id: "file.new.sqlconsole", title: "New SQL Query Console", category: "File", systemImage: "terminal") { viewModel.createBlankSQLConsole() },

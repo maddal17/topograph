@@ -4,6 +4,7 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case plantUML
     case bpmn
     case mermaid
+    case likeC4
     case whiteboard
     case sqlDDL
     case markdown
@@ -11,15 +12,15 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     case jsonData
 
     public var isDiagramFormat: Bool {
-        self == .plantUML || self == .bpmn || self == .mermaid || self == .whiteboard || self == .sqlDDL
+        self == .plantUML || self == .bpmn || self == .mermaid || self == .likeC4 || self == .whiteboard || self == .sqlDDL
     }
 
     public var supportsCompareMode: Bool {
-        self == .plantUML || self == .bpmn || self == .mermaid || self == .sqlDDL || self == .swagger || self == .jsonData
+        self == .plantUML || self == .bpmn || self == .mermaid || self == .likeC4 || self == .sqlDDL || self == .swagger || self == .jsonData
     }
 
     public var isStructuredCompareMode: Bool {
-        self == .sqlDDL || self == .swagger || self == .jsonData || self == .mermaid
+        self == .sqlDDL || self == .swagger || self == .jsonData || self == .mermaid || self == .likeC4
     }
 
     public var displayName: String {
@@ -27,6 +28,7 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
         case .plantUML: return "PlantUML"
         case .bpmn: return "BPMN 2.0"
         case .mermaid: return "Mermaid"
+        case .likeC4: return "LikeC4"
         case .whiteboard: return "Whiteboard"
         case .sqlDDL: return "SQL / DBML"
         case .markdown: return "Markdown"

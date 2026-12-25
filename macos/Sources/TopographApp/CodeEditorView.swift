@@ -515,6 +515,8 @@ struct CodeEditorView: NSViewRepresentable {
                     tokens = XMLSyntaxHighlighter.tokenize(text)
                 case .mermaid:
                     tokens = MermaidSyntaxHighlighter.tokenize(text)
+                case .likeC4:
+                    tokens = LikeC4SyntaxHighlighter.tokenize(text)
                 case .sqlDDL:
                     tokens = SQLDDLSyntaxHighlighter.tokenize(text)
                 case .plantUML:
