@@ -592,6 +592,9 @@ public final class StudioViewModel: ObservableObject {
     @Published public var branchChatWidth: CGFloat = 420
     @Published public var branchChatAttachedFiles: [String] = []
     @Published public var branchChatAttachedImages: [String] = []
+    @Published public var branchChatQuotedSnippets: [ChatQuoteAttachment] = []
+    @Published public var branchChatQuotedSnippetsByID: [String: String] = [:]
+    @Published public var pendingInlineQuoteInsert: (id: String, excerpt: String, nonce: UUID)? = nil
     @Published public var detachedChats: [BranchChatThread] = []
     @Published public var branchChats: [BranchChatThread] = []
     @Published public var activeBranchChat: BranchChatThread? = nil

@@ -1086,6 +1086,79 @@ extension TestRunner {
         let handoffHTML = BranchHandoffExporter.generateHandoffHTML(report: readiness, repoRootURL: driftWS)
         try assertTrue(handoffHTML.contains("<!DOCTYPE html>") && handoffHTML.contains("MAD-10: Drift check"), "Handoff HTML must render valid standalone document")
 
+        // 44. ChatMarkdownParser GFM pipe tables & plainTextForQuote
+        let tableMD = """
+        | Approach | File | Notes |
+        | --- | --- | --- |
+        | 1 table | [schema.sql](schema.sql) | Fast |
+        | 2 tables | [ADR-014](ADR-014.md) | Normalized |
+        """
+        let tableBlocks = ChatMarkdownParser.parse(tableMD)
+        guard case .table(_, let tblHeaders, let tblRows) = tableBlocks.first else {
+            throw NSError(domain: "TestFail", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected .table block, got \(tableBlocks)"])
+        }
+        try assertEqual(tblHeaders, ["Approach", "File", "Notes"], "Table headers mismatch")
+        try assertEqual(tblRows.count, 2, "Table row count mismatch")
+        try assertTrue(tblRows[0][1].contains("schema.sql"), "Table cell must preserve inline markdown link")
+        try assertTrue(tableBlocks[0].plainTextForQuote.contains("| Approach | File | Notes |"), "plainTextForQuote must render Markdown table")
+
+        // 45. ChatMarkdownParser.resolveChatLink handles file://, relative, basename, line anchors, topograph://, and https://
+        let linkWS = fm.temporaryDirectory.appendingPathComponent("TopographChatLink-\(UUID().uuidString)", isDirectory: true)
+        let otpDir = linkWS.appendingPathComponent("otp", isDirectory: true)
+        try fm.createDirectory(at: otpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: linkWS) }
+        let schemaFile = otpDir.appendingPathComponent("schema.sql")
+        try "CREATE TABLE otp_sessions (id INT);".write(to: schemaFile, atomically: true, encoding: .utf8)
+        let validLinkPaths: Set<String> = ["otp/schema.sql"]
+
+        let webResolved = ChatMarkdownParser.resolveChatLink(URL(string: "https://example.com/docs")!, workspaceURL: linkWS, repoRootURL: linkWS, activeFileURL: nil, validRelativePaths: validLinkPaths)
+        if case .externalWeb(let u) = webResolved.destination {
+            try assertEqual(u.host, "example.com", "External web URL must resolve as .externalWeb")
+        } else {
+            throw NSError(domain: "TestFail", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected externalWeb"])
+        }
+
+        let deepResolved = ChatMarkdownParser.resolveChatLink(URL(string: "topograph://open?path=x")!, workspaceURL: linkWS, repoRootURL: linkWS, activeFileURL: nil, validRelativePaths: validLinkPaths)
+        if case .topographDeepLink = deepResolved.destination { } else {
+            throw NSError(domain: "TestFail", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected topographDeepLink"])
+        }
+
+        let fileAnchorURL = URL(string: "file://\(schemaFile.path)#L10-L20")!
+        let fileResolved = ChatMarkdownParser.resolveChatLink(fileAnchorURL, workspaceURL: linkWS, repoRootURL: linkWS, activeFileURL: nil, validRelativePaths: validLinkPaths)
+        if case .localFile(let resolvedURL, let line, _) = fileResolved.destination {
+            try assertEqual(resolvedURL.standardizedFileURL.path, schemaFile.standardizedFileURL.path, "file:// URL must match schema.sql")
+            try assertEqual(line, 10, "Line fragment #L10-L20 must parse as line 10")
+        } else {
+            throw NSError(domain: "TestFail", code: 6, userInfo: [NSLocalizedDescriptionKey: "Expected localFile for file:// URL"])
+        }
+
+        let basenameResolved = ChatMarkdownParser.resolveChatLink(URL(string: "schema.sql")!, workspaceURL: linkWS, repoRootURL: linkWS, activeFileURL: nil, validRelativePaths: validLinkPaths)
+        if case .localFile(let resolvedURL, _, _) = basenameResolved.destination {
+            try assertEqual(resolvedURL.standardizedFileURL.path, schemaFile.standardizedFileURL.path, "Basename schema.sql must resolve to otp/schema.sql")
+        } else {
+            throw NSError(domain: "TestFail", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected localFile for basename schema.sql"])
+        }
+
+        // 46. Inline quote token expansion (short inline + multiline appendix)
+        let qMap: [String: String] = [
+            "abc123": "ests & inst",
+            "long99": "Line one of a longer quote\nLine two of the quote"
+        ]
+        let expandedShort = ChatMarkdownParser.expandInlineQuotes(
+            in: "just like \(ChatMarkdownParser.makeInlineQuoteToken(id: "abc123")) this.",
+            quotesByID: qMap
+        )
+        try assertEqual(expandedShort.quoteCount, 1, "Must count 1 expanded inline quote")
+        try assertEqual(expandedShort.displayText, "just like «Q:ests & inst» this.", "Display text must preserve inline pill marker")
+        try assertTrue(expandedShort.wirePrompt.contains("[Quote: ests & inst]"), "Short inline quote must expand inline for AI")
+
+        let expandedLong = ChatMarkdownParser.expandInlineQuotes(
+            in: "Regarding \(ChatMarkdownParser.makeInlineQuoteToken(id: "long99")), please simplify.",
+            quotesByID: qMap
+        )
+        try assertEqual(expandedLong.quoteCount, 1, "Must count 1 expanded multiline quote")
+        try assertTrue(expandedLong.wirePrompt.contains("[Quote #1]") && expandedLong.wirePrompt.contains("Referenced Quotes:") && expandedLong.wirePrompt.contains("> Line two of the quote"), "Multiline quote must expand to Referenced Quotes appendix")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

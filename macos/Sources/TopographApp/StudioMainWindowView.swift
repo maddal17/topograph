@@ -171,7 +171,7 @@ struct StudioMainWindowView: View {
     private func mainContentLayout(width: CGFloat, height: CGFloat) -> some View {
         let isFullChat = viewModel.isBranchChatVisible && viewModel.isBranchChatFullScreen
         let isDockedChat = viewModel.isBranchChatVisible && !viewModel.isBranchChatFullScreen
-        let maxChatW = max(320, min(680, width * 0.55))
+        let maxChatW = max(320, min(960, width * 0.65))
         let chatW = min(max(320, viewModel.branchChatWidth), maxChatW)
         let dividerW: CGFloat = 7
         let leftW = isDockedChat ? max(480, width - chatW - dividerW) : width

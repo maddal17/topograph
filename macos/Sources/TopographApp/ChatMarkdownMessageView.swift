@@ -11,6 +11,8 @@ struct ChatMarkdownMessageView: View {
     let onInspectDiagram: (MarkdownMediaItem) -> Void
     let onCopyText: (String, String) -> Void
     let onSaveCodeBlock: ((String, String, String) -> Void)?
+    let onOpenLink: ((URL) -> Void)?
+    let onQuoteText: ((String, String, String?) -> Void)?
     let onRetry: (() -> Void)?
 
     init(
@@ -23,6 +25,8 @@ struct ChatMarkdownMessageView: View {
         onInspectDiagram: @escaping (MarkdownMediaItem) -> Void,
         onCopyText: @escaping (String, String) -> Void,
         onSaveCodeBlock: ((String, String, String) -> Void)? = nil,
+        onOpenLink: ((URL) -> Void)? = nil,
+        onQuoteText: ((String, String, String?) -> Void)? = nil,
         onRetry: (() -> Void)?
     ) {
         self.message = message
@@ -34,6 +38,8 @@ struct ChatMarkdownMessageView: View {
         self.onInspectDiagram = onInspectDiagram
         self.onCopyText = onCopyText
         self.onSaveCodeBlock = onSaveCodeBlock
+        self.onOpenLink = onOpenLink
+        self.onQuoteText = onQuoteText
         self.onRetry = onRetry
     }
 
@@ -59,11 +65,47 @@ struct ChatMarkdownMessageView: View {
     }
 
     var body: some View {
-        if isUser {
-            userMessageView
-        } else {
-            assistantMessageView
+        Group {
+            if isUser {
+                userMessageView
+            } else {
+                assistantMessageView
+            }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if let onOpenLink {
+                onOpenLink(url)
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+
+    private func splitLeadingQuotes(from text: String) -> (quotes: [String], body: String) {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var quoteBlocks: [String] = []
+        var currentQuote: [String] = []
+        var idx = 0
+        while idx < lines.count {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix(">") {
+                var content = String(trimmed.dropFirst())
+                if content.hasPrefix(" ") { content.removeFirst() }
+                currentQuote.append(content)
+                idx += 1
+            } else if trimmed.isEmpty && !currentQuote.isEmpty {
+                quoteBlocks.append(currentQuote.joined(separator: "\n"))
+                currentQuote.removeAll()
+                idx += 1
+            } else {
+                break
+            }
+        }
+        if !currentQuote.isEmpty {
+            quoteBlocks.append(currentQuote.joined(separator: "\n"))
+        }
+        let remainder = lines.dropFirst(idx).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (quoteBlocks, remainder)
     }
 
     // MARK: - User Message Bubble
@@ -118,19 +160,40 @@ struct ChatMarkdownMessageView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
-            Text(message.text)
-                .font(.system(size: 13))
-                .foregroundStyle(theme.primaryText)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(theme.accent.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(theme.accent.opacity(0.28), lineWidth: 1)
-                )
+            let split = splitLeadingQuotes(from: message.text)
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(split.quotes.enumerated()), id: \.offset) { _, qText in
+                    Text(qText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(theme.secondaryText)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 4)
+                        .padding(.leading, 10)
+                        .padding(.trailing, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(theme.controlBackground.opacity(0.55))
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(theme.accent.opacity(0.75))
+                                .frame(width: 2.5)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                if !split.body.isEmpty {
+                    userMessageRichText(split.body)
+                } else if split.quotes.isEmpty {
+                    userMessageRichText(message.text)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(theme.accent.opacity(0.14))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(theme.accent.opacity(0.28), lineWidth: 1)
+            )
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 36)
@@ -164,7 +227,23 @@ struct ChatMarkdownMessageView: View {
             if !message.text.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(parsedBlocks) { block in
-                        renderBlock(block)
+                        if case .divider = block {
+                            renderBlock(block)
+                        } else if let onQuoteText {
+                            QuotableChatBlockWrapper(
+                                theme: theme,
+                                onQuote: {
+                                    onQuoteText(block.plainTextForQuote, message.messageID, message.text)
+                                },
+                                onCopy: {
+                                    onCopyText(block.plainTextForQuote, "Block")
+                                }
+                            ) {
+                                renderBlock(block)
+                            }
+                        } else {
+                            renderBlock(block)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -335,15 +414,20 @@ struct ChatMarkdownMessageView: View {
             }
 
         case .blockquote(_, let text):
-            HStack(alignment: .top, spacing: 9) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(theme.accent.opacity(0.65))
-                    .frame(width: 3)
-                inlineMarkdownText(text, font: .system(size: 12.5))
-                    .foregroundStyle(theme.secondaryText)
-                    .lineSpacing(2)
-            }
-            .padding(.vertical, 2)
+            inlineMarkdownText(text, font: .system(size: 12.5))
+                .foregroundStyle(theme.secondaryText)
+                .lineSpacing(2)
+                .padding(.vertical, 3)
+                .padding(.leading, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(theme.accent.opacity(0.65))
+                        .frame(width: 3)
+                }
+
+        case .table(_, let headers, let rows):
+            tableBlockView(headers: headers, rows: rows)
 
         case .codeBlock(let id, let language, let code):
             codeBlockCard(id: id, language: language, code: code)
@@ -371,6 +455,114 @@ struct ChatMarkdownMessageView: View {
             .foregroundStyle(theme.primaryText)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func userMessageRichText(_ raw: String) -> some View {
+        let ns = raw as NSString
+        let matches = ChatMarkdownParser.displayQuotePillRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return AnyView(inlineMarkdownText(raw, font: .system(size: 13)))
+        }
+        var combined = AttributedString()
+        var cursor = 0
+        for m in matches where m.numberOfRanges >= 2 {
+            let full = m.range(at: 0)
+            let labelRange = m.range(at: 1)
+            if full.location > cursor {
+                let plain = ns.substring(with: NSRange(location: cursor, length: full.location - cursor))
+                var seg = (try? AttributedString(markdown: plain, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(plain)
+                seg.foregroundColor = theme.primaryText
+                combined.append(seg)
+            }
+            let label = ns.substring(with: labelRange)
+            var pill = AttributedString(" ❝ \(label) ")
+            pill.foregroundColor = theme.accent
+            pill.backgroundColor = theme.accent.opacity(0.16)
+            pill.font = .system(size: 12, weight: .semibold)
+            combined.append(pill)
+            cursor = full.location + full.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor)
+            var seg = (try? AttributedString(markdown: tail, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(tail)
+            seg.foregroundColor = theme.primaryText
+            combined.append(seg)
+        }
+        return AnyView(
+            Text(combined)
+                .font(.system(size: 13))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        )
+    }
+
+    private func computeColumnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+        guard colCount > 0 else { return [] }
+        return (0..<colCount).map { col in
+            var maxLen = (col < headers.count ? headers[col].count : 0)
+            for r in rows where col < r.count {
+                // Approximate rendered length (ignoring raw link URLs)
+                let cleaned = r[col].replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
+                maxLen = max(maxLen, cleaned.count)
+            }
+            if maxLen <= 14 { return 120 }
+            if maxLen <= 24 { return 165 }
+            if maxLen <= 48 { return 230 }
+            if maxLen <= 90 { return 310 }
+            return 420
+        }
+    }
+
+    private func tableBlockView(headers: [String], rows: [[String]]) -> some View {
+        let widths = computeColumnWidths(headers: headers, rows: rows)
+        return ScrollView(.horizontal, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Header Row
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
+                        let w = colIdx < widths.count ? widths[colIdx] : 180
+                        inlineMarkdownText(header, font: .system(size: 11.5, weight: .bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(width: w, alignment: .topLeading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if colIdx < headers.count - 1 {
+                            Rectangle().fill(theme.hairline).frame(width: 1)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .background(theme.cardHeaderBackground)
+
+                // Body Rows
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    Rectangle().fill(theme.hairline).frame(height: 1)
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
+                            let w = colIdx < widths.count ? widths[colIdx] : 180
+                            inlineMarkdownText(cell, font: .system(size: 11.5))
+                                .lineSpacing(2.0)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(width: w, alignment: .topLeading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if colIdx < row.count - 1 {
+                                Rectangle().fill(theme.hairline).frame(width: 1)
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(rowIdx % 2 == 1 ? theme.controlBackground.opacity(0.32) : theme.cardBackground)
+                }
+            }
+            .background(theme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(theme.hairline, lineWidth: 1)
+            )
+        }
     }
 
     private func codeBlockCard(id: String, language: String, code: String) -> some View {
@@ -551,6 +743,19 @@ struct ChatMarkdownMessageView: View {
 
     private var messageFooterActions: some View {
         HStack(spacing: 10) {
+            if let onQuoteText, !message.text.isEmpty {
+                Button {
+                    let snippet = message.text.count > 600 ? String(message.text.prefix(600)) + "…" : message.text
+                    onQuoteText(snippet, message.messageID, message.text)
+                } label: {
+                    Label("Quote", systemImage: "quote.opening")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.tertiaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Quote selected text (or excerpt) in your reply — ⌘⇧Q")
+            }
+
             Button {
                 onCopyText(message.text, "Assistant message")
                 didCopyMessage = true
@@ -579,5 +784,56 @@ struct ChatMarkdownMessageView: View {
             Spacer()
         }
         .padding(.top, 1)
+    }
+}
+
+private struct QuotableChatBlockWrapper<Content: View>: View {
+    let theme: StudioThemeColors
+    let onQuote: () -> Void
+    let onCopy: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 8)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(isHovering ? theme.accent.opacity(0.45) : Color.clear)
+                        .frame(width: 2.5)
+                }
+
+            if isHovering {
+                Button(action: onQuote) {
+                    Label("Quote", systemImage: "quote.opening")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(theme.cardBackground.opacity(0.96))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(theme.accent.opacity(0.35), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+                }
+                .buttonStyle(.plain)
+                .offset(x: -2, y: -4)
+                .help("Quote selected text or this entire block inline at cursor")
+            }
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .contextMenu {
+            Button("Quote Selection / Block") {
+                onQuote()
+            }
+            Button("Copy Block") {
+                onCopy()
+            }
+        }
     }
 }

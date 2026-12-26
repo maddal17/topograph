@@ -32,6 +32,18 @@ public struct AIEditReviewSnapshot: Sendable, Equatable {
     public let timestamp: Date
 }
 
+public struct ChatQuoteAttachment: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let sourceMessageID: String
+    public let excerpt: String
+
+    public init(id: UUID = UUID(), sourceMessageID: String = "", excerpt: String) {
+        self.id = id
+        self.sourceMessageID = sourceMessageID
+        self.excerpt = excerpt
+    }
+}
+
 public struct ChatContextStats: Sendable, Equatable {
     public let messageCount: Int
     public let estimatedChars: Int
@@ -1011,7 +1023,10 @@ extension StudioViewModel {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let extraAttached = branchChatAttachedFiles
         let extraImages = branchChatAttachedImages
-        guard !prompt.isEmpty || !extraImages.isEmpty || !extraAttached.isEmpty else { return }
+        let expandedInline = clearComposer
+            ? ChatMarkdownParser.expandInlineQuotes(in: prompt, quotesByID: branchChatQuotedSnippetsByID)
+            : ChatMarkdownParser.ExpandedInlineQuotes(wirePrompt: prompt, displayText: prompt, quoteCount: 0)
+        guard !prompt.isEmpty || !extraImages.isEmpty || !extraAttached.isEmpty || expandedInline.quoteCount > 0 else { return }
 
         guard let wsURL = workspaceFolderURL ?? gitSnapshot.repoRootURL else {
             branchChatLastError = "Open a workspace folder before starting a chat."
@@ -1032,13 +1047,34 @@ extension StudioViewModel {
             branchChats = store.chats(repoPath: repoRoot.path, branchName: branch)
         }
 
-        let effectiveRaw = prompt.isEmpty ? "Please analyze the attached file(s)/image(s)." : prompt
-        let effectiveDisplay = (displayText ?? prompt).isEmpty ? "Attached file(s)/image(s)" : (displayText ?? prompt)
+        let effectiveRaw = expandedInline.wirePrompt.isEmpty
+            ? "Please analyze the attached file(s)/image(s)."
+            : expandedInline.wirePrompt
+        let effectiveDisplay: String = {
+            if expandedInline.quoteCount > 0 {
+                return expandedInline.displayText
+            }
+            let d = (displayText ?? prompt)
+            return d.isEmpty ? "Attached file(s)/image(s)" : d
+        }()
+
+        let quoteBadge: String? = expandedInline.quoteCount == 0
+            ? nil
+            : (expandedInline.quoteCount == 1 ? "1 quote" : "\(expandedInline.quoteCount) quotes")
+        let combinedOverride: String? = {
+            switch (quoteBadge, attachedContextOverride) {
+            case (let q?, let o?) where !o.isEmpty: return "\(q) · \(o)"
+            case (let q?, _): return q
+            case (_, let o): return o
+            }
+        }()
 
         if clearComposer {
             branchChatComposerText = ""
             branchChatAttachedFiles = []
             branchChatAttachedImages = []
+            branchChatQuotedSnippets = []
+            branchChatQuotedSnippetsByID = [:]
         }
 
         // NON-BLOCKING QUEUE: if this chat is currently streaming, enqueue cleanly instead of blocking!
@@ -1049,7 +1085,7 @@ extension StudioViewModel {
                 displayText: effectiveDisplay,
                 attachedFiles: extraAttached,
                 imagePaths: extraImages,
-                contextBadge: attachedContextOverride,
+                contextBadge: combinedOverride,
                 includeActiveFile: includeActiveFile ?? branchChatIncludeActiveFile
             )
             queuedMessagesByChatID[chat.chatID, default: []].append(queued)
@@ -1062,7 +1098,7 @@ extension StudioViewModel {
             displayText: effectiveDisplay,
             attachedFiles: extraAttached,
             attachedImages: extraImages,
-            attachedContextOverride: attachedContextOverride,
+            attachedContextOverride: combinedOverride,
             includeActiveFile: includeActiveFile ?? branchChatIncludeActiveFile,
             explicitChat: chat
         )
@@ -1661,13 +1697,181 @@ extension StudioViewModel {
         let userText = branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let attached = attachPendingCommentsOnSend ? selectedPendingComments : []
         let hasFilesOrImages = !branchChatAttachedFiles.isEmpty || !branchChatAttachedImages.isEmpty
-        guard !userText.isEmpty || !attached.isEmpty || hasFilesOrImages else { return }
+        let hasQuotes = !branchChatQuotedSnippetsByID.isEmpty || branchChatComposerText.contains(ChatMarkdownParser.inlineQuoteTokenPrefix)
+        guard !userText.isEmpty || !attached.isEmpty || hasFilesOrImages || hasQuotes else { return }
 
         if attached.isEmpty {
             sendBranchChatPrompt(userText)
         } else {
             markCommentsDispatched(attached)
             sendPendingCommentsToBranchChat(comments: attached, userNote: userText)
+        }
+    }
+
+    // MARK: - Chat In-App Links & Quote-Reply
+
+    public func openChatLink(_ url: URL) {
+        let linkedRoots: [URL] = workspaceFolderURL.map { wsURL in
+            LinkedRepoResolver.resolveRepos(workspaceURL: wsURL, config: workspaceLintConfig, inspectGit: false)
+                .filter(\.exists)
+                .map { URL(fileURLWithPath: $0.resolvedPath, isDirectory: true) }
+        } ?? []
+
+        let resolved = ChatMarkdownParser.resolveChatLink(
+            url,
+            workspaceURL: workspaceFolderURL,
+            repoRootURL: gitSnapshot.repoRootURL,
+            activeFileURL: currentFileURL,
+            linkedRepoRoots: linkedRoots,
+            validRelativePaths: workspaceRelativeFilePathSet
+        )
+
+        switch resolved.destination {
+        case .externalWeb(let webURL):
+            NSWorkspace.shared.open(webURL)
+
+        case .topographDeepLink(let deepURL):
+            if let link = TopographDeepLink.parse(deepURL) {
+                handleDeepLink(link)
+            } else {
+                showTransientStatus("Invalid Topograph link: \(deepURL.absoluteString)", isWarning: true)
+            }
+
+        case .localFile(let targetURL, let line, let headingFragment):
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir), isDir.boolValue {
+                showTransientStatus("Folder: \(targetURL.lastPathComponent)")
+                return
+            }
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+            if imageExts.contains(targetURL.pathExtension.lowercased()) {
+                let kind: MarkdownMediaKind = targetURL.pathExtension.lowercased() == "svg" ? .svg : .image
+                openInlineMediaLightbox(MarkdownMediaItem(
+                    kind: kind,
+                    title: targetURL.lastPathComponent,
+                    sourceDocumentURL: currentFileURL,
+                    imageFileURL: targetURL
+                ))
+                return
+            }
+
+            let switchedFile = currentFileURL?.standardizedFileURL.path != targetURL.standardizedFileURL.path
+            if isBranchChatFullScreen {
+                isBranchChatFullScreen = false
+            }
+            if switchedFile {
+                openFile(at: targetURL, historyBehavior: .preserve, asPreview: true)
+            }
+
+            if let line, line > 0 {
+                let targetName = targetURL.lastPathComponent
+                if switchedFile {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                        self?.navigateToSourceLine(line, label: "\(targetName):\(line)")
+                    }
+                } else {
+                    navigateToSourceLine(line, label: "\(targetName):\(line)")
+                }
+            } else if let headingFragment, !headingFragment.isEmpty {
+                let normalizedTitle = headingFragment.replacingOccurrences(of: "-", with: " ")
+                if switchedFile {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                        guard let self, self.documentMode == .markdown else { return }
+                        if !self.isDiagramVisible { self.isDiagramVisible = true }
+                        self.markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: -1, title: normalizedTitle))
+                    }
+                } else if documentMode == .markdown {
+                    if !isDiagramVisible { isDiagramVisible = true }
+                    markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: -1, title: normalizedTitle))
+                }
+            }
+
+        case .unresolved(let raw):
+            showTransientStatus("File not found in workspace: \(raw)", isWarning: true)
+        }
+    }
+
+    public func addChatQuote(_ rawExcerpt: String, sourceMessageID: String = "") {
+        let trimmed = rawExcerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let capped = trimmed.count > 1_200 ? String(trimmed.prefix(1_200)) + "…" : trimmed
+        let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+        branchChatQuotedSnippetsByID[shortID] = capped
+        pendingInlineQuoteInsert = (id: shortID, excerpt: capped, nonce: UUID())
+        showTransientStatus("Inserted quote chip at cursor")
+    }
+
+    public func syncReferencedInlineQuoteIDs(_ activeIDs: Set<String>) {
+        // Keep only quote definitions still present in the composer text (if user backspaced a chip, drop it).
+        let currentKeys = Set(branchChatQuotedSnippetsByID.keys)
+        let stale = currentKeys.subtracting(activeIDs)
+        for k in stale {
+            branchChatQuotedSnippetsByID.removeValue(forKey: k)
+        }
+    }
+
+    public func removeChatQuote(id: UUID) {
+        branchChatQuotedSnippets.removeAll { $0.id == id }
+    }
+
+    public func clearChatQuotes() {
+        branchChatQuotedSnippets.removeAll()
+        branchChatQuotedSnippetsByID.removeAll()
+    }
+
+    public static func captureCurrentAppTextSelection() -> String? {
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+            let range = tv.selectedRange()
+            if range.length > 0,
+               let nsStr = tv.string as NSString?,
+               NSMaxRange(range) <= nsStr.length {
+                let picked = nsStr.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !picked.isEmpty {
+                    return picked
+                }
+            }
+            return nil
+        }
+
+        // SwiftUI selectable Text uses an internal responder; briefly probe via Copy and restore clipboard.
+        let pasteboard = NSPasteboard.general
+        let previousString = pasteboard.string(forType: .string)
+        let beforeCount = pasteboard.changeCount
+        let copied = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+        guard copied, pasteboard.changeCount != beforeCount else {
+            return nil
+        }
+        let selected = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pasteboard.clearContents()
+        if let previousString {
+            pasteboard.setString(previousString, forType: .string)
+        }
+        return (selected?.isEmpty == false) ? selected : nil
+    }
+
+    public func quoteSelectionOrFallback(_ fallback: String, sourceMessageID: String = "", sourceMessageText: String? = nil) {
+        let composerTrimmed = branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let selected = Self.captureCurrentAppTextSelection(),
+           !selected.isEmpty,
+           selected != composerTrimmed {
+            if let sourceMessageText {
+                // Only hijack block-quote click if selection actually belongs to THIS message!
+                let normSel = selected.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).lowercased()
+                let normMsg = sourceMessageText.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).lowercased()
+                if normMsg.contains(normSel) {
+                    addChatQuote(selected, sourceMessageID: sourceMessageID)
+                    return
+                }
+            } else {
+                addChatQuote(selected, sourceMessageID: sourceMessageID)
+                return
+            }
+        }
+        let cleanFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanFallback.isEmpty {
+            addChatQuote(cleanFallback, sourceMessageID: sourceMessageID)
+        } else {
+            showTransientStatus("Select text in an AI reply first, or click Quote on a block", isWarning: true)
         }
     }
 

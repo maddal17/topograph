@@ -17,7 +17,7 @@ struct BranchChatPanelView: View {
     }
 
     private var contentMaxWidth: CGFloat {
-        isFullWorkspace ? 820 : .infinity
+        isFullWorkspace ? 1240 : .infinity
     }
 
     var body: some View {
@@ -361,6 +361,13 @@ struct BranchChatPanelView: View {
                                         code: code,
                                         suggestedFilename: suggestedFilename
                                     )
+                                },
+                                onOpenLink: { url in
+                                    viewModel.openChatLink(url)
+                                },
+                                onQuoteText: { text, msgID, msgText in
+                                    viewModel.quoteSelectionOrFallback(text, sourceMessageID: msgID, sourceMessageText: msgText)
+                                    composerFocusNonce = UUID()
                                 },
                                 onRetry: msg.role == "assistant" ? {
                                     viewModel.retryBranchChatTurn(assistantMessageID: msg.messageID)
@@ -1013,7 +1020,7 @@ struct BranchChatPanelView: View {
         let selectedCount = viewModel.selectedPendingComments.count
         let attachedCount = viewModel.attachPendingCommentsOnSend ? selectedCount : 0
         let hasText = !viewModel.branchChatComposerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canSend = hasText || attachedCount > 0 || !viewModel.branchChatAttachedFiles.isEmpty || !viewModel.branchChatAttachedImages.isEmpty
+        let canSend = hasText || attachedCount > 0 || !viewModel.branchChatAttachedFiles.isEmpty || !viewModel.branchChatAttachedImages.isEmpty || !viewModel.branchChatQuotedSnippetsByID.isEmpty
         let slashMatches = matchingSlashCommands
         let showMentionPopup = activeAtMentionQuery != nil
         let mentionMatches = matchingMentionFiles
@@ -1316,10 +1323,15 @@ struct BranchChatPanelView: View {
                 placeholder: viewModel.isBranchChatStreaming
                     ? "Keep typing your next message… (Enter queues it)"
                     : (isFullWorkspace
-                        ? "Ask anything across any branch… (Enter send, ⌘V paste image, / commands, @ files)"
-                        : "Message… (⌘V paste image, / commands, @ files)"),
+                        ? "Ask anything across any branch… (Enter send, ⌘⇧Q quote inline, ⌘V paste image, @ files)"
+                        : "Message… (⌘⇧Q quote inline, ⌘V paste image, @ files)"),
                 isDisabled: false,
                 focusNonce: composerFocusNonce,
+                inlineQuotesByID: viewModel.branchChatQuotedSnippetsByID,
+                insertQuoteRequest: viewModel.pendingInlineQuoteInsert,
+                onReferencedQuoteIDsChanged: { activeIDs in
+                    viewModel.syncReferencedInlineQuoteIDs(activeIDs)
+                },
                 onSubmit: submitComposer,
                 onPasteImageData: { data, ext in
                     viewModel.attachPastedImageData(data, preferredExtension: ext)
@@ -1435,6 +1447,22 @@ struct BranchChatPanelView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Insert a Systems Design prompt preset")
+
+                // Quote selected AI text button (⌘⇧Q)
+                Button {
+                    viewModel.quoteSelectionOrFallback("")
+                    composerFocusNonce = UUID()
+                } label: {
+                    Image(systemName: "quote.opening")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 24, height: 22)
+                        .background(theme.controlBackground)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("q", modifiers: [.command, .shift])
+                .help("Quote selected text from AI reply (⌘⇧Q)")
 
                 // Attach Image button
                 Button {
