@@ -164,4 +164,68 @@ extension StudioViewModel {
         }
         openFile(at: cfgURL)
     }
+
+    // MARK: - Cross-Artifact Drift Ghost Comments & Local References Graph
+
+    public func createGhostCommentsFromDriftIssues() {
+        guard let wsURL = workspaceFolderURL, let report = workspaceLintReport else { return }
+        let driftIssues = report.issues.filter { $0.ruleID.hasPrefix("drift.") }
+        guard !driftIssues.isEmpty else {
+            showTransientStatus("No drift issues to convert")
+            return
+        }
+        let store = ReviewAnnotationStore(workspaceURL: wsURL)
+        let existingKeys = Set(store.loadAll().map { "\($0.filePath)|\($0.targetAnchor)" })
+        var created = 0
+        for issue in driftIssues {
+            let anchor = "Line \(issue.line) — \(issue.ruleID)"
+            let key = "\(issue.relativePath)|\(anchor)"
+            if existingKeys.contains(key) { continue }
+            do {
+                try store.addThread(
+                    filePath: issue.relativePath,
+                    targetKind: .diffLine,
+                    targetAnchor: anchor,
+                    body: "\(issue.message)" + (issue.suggestion.map { "\nSuggestion: \($0)" } ?? ""),
+                    author: "drift-checker",
+                    title: issue.ruleID,
+                    isGhost: true
+                )
+                created += 1
+            } catch {
+                continue
+            }
+        }
+        fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
+        refreshReviewThreads()
+        showTransientStatus(created > 0 ? "Added \(created) ghost comment\(created == 1 ? "" : "s") from drift warnings" : "All drift warnings already have ghost comments")
+    }
+
+    public func refreshLocalReferencesGraph() {
+        guard let wsURL = workspaceFolderURL else {
+            cachedImpactGraph = nil
+            return
+        }
+        let config = workspaceLintConfig
+        impactGraphTask?.cancel()
+        impactGraphTask = Task { [weak self] in
+            let graph = await Task.detached(priority: .utility) {
+                WorkspaceImpactEngine.buildGraph(workspaceURL: wsURL, config: config)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.cachedImpactGraph = graph
+        }
+    }
+
+    public var activeFileUpstreamReferences: [WorkspaceImpactEdge] {
+        guard let graph = cachedImpactGraph, let wsURL = workspaceFolderURL, let fileURL = currentFileURL else { return [] }
+        let rel = ReviewAnnotationStore(workspaceURL: wsURL).relativePath(for: fileURL)
+        return graph.upstreamDependents(of: rel)
+    }
+
+    public var activeFileDownstreamReferences: [WorkspaceImpactEdge] {
+        guard let graph = cachedImpactGraph, let wsURL = workspaceFolderURL, let fileURL = currentFileURL else { return [] }
+        let rel = ReviewAnnotationStore(workspaceURL: wsURL).relativePath(for: fileURL)
+        return graph.downstreamDependencies(of: rel)
+    }
 }

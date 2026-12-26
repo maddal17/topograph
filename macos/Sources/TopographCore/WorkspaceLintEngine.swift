@@ -26,6 +26,53 @@ public enum WorkspaceLintSeverity: String, Codable, Sendable, CaseIterable, Comp
     }
 }
 
+public struct WorkspacePromptPreset: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let icon: String
+    public let prompt: String
+
+    public init(id: String = UUID().uuidString, title: String, icon: String = "sparkles", prompt: String) {
+        self.id = id
+        self.title = title
+        self.icon = icon
+        self.prompt = prompt
+    }
+
+    public static let defaultDesignPromptPresets: [WorkspacePromptPreset] = [
+        WorkspacePromptPreset(
+            id: "audit-reqs",
+            title: "Audit vs Requirements",
+            icon: "checklist",
+            prompt: "Audit the open document and changed files on this branch against stated business requirements. List gaps, contradictions, and unowned rules."
+        ),
+        WorkspacePromptPreset(
+            id: "failure-modes",
+            title: "Find Failure Modes & Edge Cases",
+            icon: "exclamationmark.triangle",
+            prompt: "Review this design for second-level failure modes: timeouts, retries, idempotency, race conditions, partial failures, error states, and missing rollback paths."
+        ),
+        WorkspacePromptPreset(
+            id: "sync-diagram",
+            title: "Sync Diagram with Spec",
+            icon: "arrow.triangle.2.circlepath",
+            prompt: "Compare the active Markdown specification with its linked PlantUML/BPMN diagrams on this branch and update any mismatched steps, actors, or payloads."
+        ),
+        WorkspacePromptPreset(
+            id: "draft-contract",
+            title: "Draft API & DB Contract",
+            icon: "doc.badge.gearshape",
+            prompt: "Based on the active specification, draft or update the matching OpenAPI endpoint definitions and SQL DDL tables so the contracts stay consistent."
+        ),
+        WorkspacePromptPreset(
+            id: "summarize-branch",
+            title: "Summarize Branch Changes",
+            icon: "text.alignleft",
+            prompt: "Summarize all changes on this branch vs the base branch as a stakeholder-ready changelog with key decisions and open questions."
+        )
+    ]
+}
+
 public struct TopographLintConfig: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var checkPlantUMLIncludes: Bool
@@ -34,6 +81,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
     public var checkSQLForeignKeyIndexes: Bool
     public var checkOpenAPIRefs: Bool
     public var checkMarkdownLinks: Bool
+    public var checkCrossArtifactDrift: Bool
     public var plantUMLRequiredFont: String?
     public var plantUMLRequireTitle: Bool
     public var plantUMLDisallowHandwritten: Bool
@@ -45,6 +93,14 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
     public var defaultBaseBranch: String
     public var ignoredPaths: [String]
     public var linkedRepos: [String: String]
+    public var promptPresets: [WorkspacePromptPreset]?
+
+    public var effectivePromptPresets: [WorkspacePromptPreset] {
+        if let custom = promptPresets, !custom.isEmpty {
+            return custom
+        }
+        return WorkspacePromptPreset.defaultDesignPromptPresets
+    }
 
     public init(
         enabled: Bool = true,
@@ -54,6 +110,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         checkSQLForeignKeyIndexes: Bool = true,
         checkOpenAPIRefs: Bool = true,
         checkMarkdownLinks: Bool = true,
+        checkCrossArtifactDrift: Bool = true,
         plantUMLRequiredFont: String? = nil,
         plantUMLRequireTitle: Bool = false,
         plantUMLDisallowHandwritten: Bool = false,
@@ -64,7 +121,8 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         designCodePath: String? = nil,
         defaultBaseBranch: String = "main",
         ignoredPaths: [String] = [".git", "node_modules", ".build", "dist", "bin", "obj"],
-        linkedRepos: [String: String] = [:]
+        linkedRepos: [String: String] = [:],
+        promptPresets: [WorkspacePromptPreset]? = nil
     ) {
         self.enabled = enabled
         self.checkPlantUMLIncludes = checkPlantUMLIncludes
@@ -73,6 +131,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.checkSQLForeignKeyIndexes = checkSQLForeignKeyIndexes
         self.checkOpenAPIRefs = checkOpenAPIRefs
         self.checkMarkdownLinks = checkMarkdownLinks
+        self.checkCrossArtifactDrift = checkCrossArtifactDrift
         self.plantUMLRequiredFont = plantUMLRequiredFont
         self.plantUMLRequireTitle = plantUMLRequireTitle
         self.plantUMLDisallowHandwritten = plantUMLDisallowHandwritten
@@ -84,6 +143,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.defaultBaseBranch = defaultBaseBranch
         self.ignoredPaths = ignoredPaths
         self.linkedRepos = linkedRepos
+        self.promptPresets = promptPresets
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -94,6 +154,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         case checkSQLForeignKeyIndexes
         case checkOpenAPIRefs
         case checkMarkdownLinks
+        case checkCrossArtifactDrift
         case plantUMLRequiredFont
         case plantUMLRequireTitle
         case plantUMLDisallowHandwritten
@@ -105,6 +166,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         case defaultBaseBranch
         case ignoredPaths
         case linkedRepos
+        case promptPresets
     }
 
     public init(from decoder: Decoder) throws {
@@ -116,6 +178,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.checkSQLForeignKeyIndexes = try c.decodeIfPresent(Bool.self, forKey: .checkSQLForeignKeyIndexes) ?? true
         self.checkOpenAPIRefs = try c.decodeIfPresent(Bool.self, forKey: .checkOpenAPIRefs) ?? true
         self.checkMarkdownLinks = try c.decodeIfPresent(Bool.self, forKey: .checkMarkdownLinks) ?? true
+        self.checkCrossArtifactDrift = try c.decodeIfPresent(Bool.self, forKey: .checkCrossArtifactDrift) ?? true
         self.plantUMLRequiredFont = try c.decodeIfPresent(String.self, forKey: .plantUMLRequiredFont)
         self.plantUMLRequireTitle = try c.decodeIfPresent(Bool.self, forKey: .plantUMLRequireTitle) ?? false
         self.plantUMLDisallowHandwritten = try c.decodeIfPresent(Bool.self, forKey: .plantUMLDisallowHandwritten) ?? false
@@ -132,6 +195,7 @@ public struct TopographLintConfig: Codable, Sendable, Equatable {
         self.ignoredPaths = try c.decodeIfPresent([String].self, forKey: .ignoredPaths)
             ?? [".git", "node_modules", ".build", "dist", "bin", "obj"]
         self.linkedRepos = try c.decodeIfPresent([String: String].self, forKey: .linkedRepos) ?? [:]
+        self.promptPresets = try c.decodeIfPresent([WorkspacePromptPreset].self, forKey: .promptPresets)
     }
 
     public static let configFilename = ".topograph.json"
@@ -399,6 +463,11 @@ public enum WorkspaceLintEngine {
                 detectedMode: entry.mode
             )
             allIssues.append(contentsOf: fileIssues)
+        }
+
+        if config.checkCrossArtifactDrift {
+            let driftIssues = CrossArtifactDriftEngine.detectDrift(workspaceURL: rootURL, config: config)
+            allIssues.append(contentsOf: driftIssues)
         }
 
         allIssues.sort { lhs, rhs in

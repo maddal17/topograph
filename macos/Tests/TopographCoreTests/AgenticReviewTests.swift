@@ -918,6 +918,174 @@ extension TestRunner {
         try assertEqual(contBase.status, .completed, "continueRebase after useBase must complete")
         try assertEqual(try String(contentsOf: sharedFile, encoding: .utf8), "main-version\n", "useBase must take base branch content (--ours)")
 
+        // 34. ChatAttachmentStore saves, copies, and deletes images strictly outside any repo
+        let attachRoot = fm.temporaryDirectory.appendingPathComponent("TopographAttachTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: attachRoot) }
+        let attachStore = ChatAttachmentStore(rootDirectoryURL: attachRoot)
+        let savedImg = try attachStore.saveImageData(Data([0x89, 0x50, 0x4E, 0x47]), preferredExtension: "png", chatID: "chat-abc")
+        try assertTrue(fm.fileExists(atPath: savedImg.path) && savedImg.path.hasPrefix(attachRoot.path), "Saved image must live inside ChatAttachmentStore root")
+        let srcImg = fm.temporaryDirectory.appendingPathComponent("TopographSrcImg-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8, 0xFF]).write(to: srcImg)
+        defer { try? fm.removeItem(at: srcImg) }
+        let copiedImg = try attachStore.copyImageFile(from: srcImg, chatID: "chat-abc")
+        try assertTrue(fm.fileExists(atPath: copiedImg.path) && copiedImg.pathExtension == "jpg", "Copied image must preserve extension")
+        attachStore.deleteAttachments(forChatID: "chat-abc")
+        try assertTrue(!fm.fileExists(atPath: attachStore.chatDirectoryURL(forChatID: "chat-abc").path), "deleteAttachments must remove chat attachment folder")
+
+        // 35. AgentTraceStore detached chats & imagePaths persistence round-trip
+        let detached = modelStore.createDetachedChat(repoPath: snapRepo.path, agent: .antigravity, model: "gemini-4-neon-high", title: "Cross-branch planning")
+        try assertTrue(detached.isDetached && !detached.isPrimary, "Detached chat must have isDetached==true and isPrimary==false")
+        let detachedList = modelStore.detachedChats(repoPath: snapRepo.path)
+        try assertTrue(detachedList.contains(where: { $0.chatID == detached.chatID }), "detachedChats must return created detached chat")
+        try assertTrue(!modelStore.chats(repoPath: snapRepo.path, branchName: "main").contains(where: { $0.chatID == detached.chatID }), "Detached chat must be isolated from branch chats")
+        let imgMsg = BranchChatMessage(
+            chatID: detached.chatID,
+            role: "user",
+            text: "Check this screenshot",
+            imagePaths: ["/tmp/mock-a.png", "/tmp/mock-b.jpg"],
+            status: "done"
+        )
+        modelStore.upsertMessage(imgMsg)
+        let fetchedImgMsg = modelStore.messages(forChatID: detached.chatID).first(where: { $0.messageID == imgMsg.messageID })
+        try assertEqual(fetchedImgMsg?.imagePaths, ["/tmp/mock-a.png", "/tmp/mock-b.jpg"], "AgentTraceStore must round-trip message imagePaths")
+
+        // 36. BranchChatEngine.buildDetachedContextPreamble includes branches, tagged files, and images
+        let detachedPreamble = BranchChatEngine.buildDetachedContextPreamble(
+            workspacePath: "/tmp/ws",
+            currentBranch: "main",
+            baseBranch: "main",
+            allBranches: [(ref: "main", title: "main"), (ref: "MAD-9/auth", title: "MAD-9: Auth flow")],
+            activeFile: "README.md",
+            attachedBranchFiles: ["MAD-9/auth:auth/login.puml"],
+            attachedImagePaths: ["/tmp/mock-a.png"],
+            linkedRepos: [:],
+            openReviewSummary: []
+        )
+        try assertTrue(detachedPreamble.contains("MAD-9/auth"), "Detached preamble must list local branches")
+        try assertTrue(detachedPreamble.contains("MAD-9/auth:auth/login.puml"), "Detached preamble must list cross-branch tagged files")
+        try assertTrue(detachedPreamble.contains("/tmp/mock-a.png"), "Detached preamble must list attached image paths")
+
+        // 37. GitService.listFiles(atBranch:) lists files from a non-checked-out branch
+        _ = GitService.runGit(arguments: ["checkout", "main"], in: rebaseRepo)
+        let branchOnlyFiles = GitService.listFiles(atBranch: "MAD-1/test-rebase", repoRootURL: rebaseRepo)
+        try assertTrue(branchOnlyFiles.contains("extra.txt"), "listFiles(atBranch:) must list files from non-checked-out branch")
+
+        // 38. Isolated agy flags & Topograph-owned rolling conversation context
+        let isolatedArgs = BranchChatEngine.buildCommandArguments(agent: .antigravity, mode: .plan, prompt: "hi", externalSessionID: nil, linkedRepoPaths: [])
+        try assertTrue(isolatedArgs.contains("--no-server"), "agy args must include --no-server")
+        try assertTrue(isolatedArgs.contains("--log-file"), "agy args must include --log-file")
+        try assertTrue(!isolatedArgs.contains("--conversation"), "agy args must omit --conversation in isolated local mode")
+        try assertEqual(Array(isolatedArgs.suffix(2)), ["-p", "hi"], "agy -p must remain last")
+        let nativeArgs = BranchChatEngine.buildCommandArguments(agent: .antigravity, mode: .plan, prompt: "hi", externalSessionID: "conv-77", linkedRepoPaths: [])
+        try assertTrue(nativeArgs.contains("--conversation") && nativeArgs.contains("conv-77"), "agy args must include --conversation when externalSessionID provided")
+
+        let rollingMsgs = [
+            BranchChatMessage(chatID: "c1", role: "user", text: "First question", status: "done"),
+            BranchChatMessage(chatID: "c1", role: "assistant", text: String(repeating: "a", count: 3000), status: "done"),
+            BranchChatMessage(chatID: "c1", role: "user", text: "Latest follow-up", status: "done")
+        ]
+        let rollingCtx = BranchChatEngine.buildRollingConversationContext(messages: rollingMsgs, summary: "Decided on Kafka", maxChars: 2500) ?? ""
+        try assertTrue(rollingCtx.contains("Decided on Kafka"), "Rolling context must include compacted summary")
+        try assertTrue(rollingCtx.contains("Latest follow-up"), "Rolling context must include newest turns")
+
+        // 39. AgentTraceStore contextSummary persistence
+        let summaryChat = modelStore.createDetachedChat(repoPath: snapRepo.path, agent: .antigravity, title: "Compacted")
+        modelStore.updateChatMetadata(chatID: summaryChat.chatID, contextSummary: "Key decision: use isolated worktrees")
+        let loadedSummaryChat = modelStore.detachedChats(repoPath: snapRepo.path).first(where: { $0.chatID == summaryChat.chatID })
+        try assertEqual(loadedSummaryChat?.contextSummary, "Key decision: use isolated worktrees", "AgentTraceStore must persist contextSummary")
+
+        // 40. ReviewAnnotationStore quote anchor fields + legacy JSON backward compatibility
+        let quoteWS = fm.temporaryDirectory.appendingPathComponent("TopographQuoteTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: quoteWS, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: quoteWS) }
+        let quoteStore = ReviewAnnotationStore(workspaceURL: quoteWS)
+        let savedQ = try quoteStore.addThread(
+            filePath: "spec.md",
+            targetKind: .markdownSection,
+            targetAnchor: "3.1 TRD 018 — Draft — \"short…\"",
+            body: "Clarify rule",
+            author: "Alice",
+            quoteText: "Full quoted sentence spanning more than seventy two characters in the document body.",
+            quotePrefix: "before ",
+            quoteSuffix: " after"
+        )
+        let reloadedQ = quoteStore.loadAll().first(where: { $0.id == savedQ.id })
+        try assertEqual(reloadedQ?.quoteText, savedQ.quoteText, "quoteText must persist")
+        try assertEqual(reloadedQ?.quotePrefix, "before ", "quotePrefix must persist")
+        try assertEqual(reloadedQ?.quoteSuffix, " after", "quoteSuffix must persist")
+
+        let legacyJSON = """
+        [{"id":"legacy-1","filePath":"old.md","targetKind":"markdown_section","targetAnchor":"Intro — \\"hi\\"","title":"Intro","status":"open","isGhostSuggestion":false,"messages":[],"createdAt":1,"updatedAt":1}]
+        """
+        let decodedLegacy = try JSONDecoder().decode([ReviewAnnotationThread].self, from: Data(legacyJSON.utf8))
+        try assertEqual(decodedLegacy.first?.id, "legacy-1", "Legacy reviews.json without quote fields must decode")
+        try assertEqual(decodedLegacy.first?.quoteText, nil, "Missing quoteText must decode as nil")
+
+        // 41. CrossArtifactDriftEngine catches missing OpenAPI endpoints, SQL tables, and artifact filenames
+        let driftWS = fm.temporaryDirectory.appendingPathComponent("TopographDriftTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: driftWS, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: driftWS) }
+        try """
+        openapi: 3.0.3
+        info:
+          title: Demo
+          version: "1.0"
+        paths:
+          /api/v1/credits/{id}:
+            get:
+              summary: ok
+        """.write(to: driftWS.appendingPathComponent("api.yaml"), atomically: true, encoding: .utf8)
+        try """
+        CREATE TABLE public.credits_apps (
+          id UUID PRIMARY KEY
+        );
+        """.write(to: driftWS.appendingPathComponent("schema.sql"), atomically: true, encoding: .utf8)
+        try """
+        # Credits Spec
+        Valid call: GET /api/v1/credits/123
+        Missing call: POST /api/v1/missing-endpoint
+        Valid table: public.credits_apps
+        Missing table: public.ghost_table
+        Valid artifact: `api.yaml`
+        Missing artifact: `nonexistent-flow.puml`
+        """.write(to: driftWS.appendingPathComponent("spec.md"), atomically: true, encoding: .utf8)
+        let driftIssues = CrossArtifactDriftEngine.detectDrift(workspaceURL: driftWS, config: TopographLintConfig())
+        try assertTrue(driftIssues.contains(where: { $0.ruleID == "drift.openapi-endpoint-missing" && $0.message.contains("missing-endpoint") }), "Must flag missing OpenAPI endpoint")
+        try assertTrue(!driftIssues.contains(where: { $0.message.contains("/api/v1/credits/123") }), "Must NOT flag declared OpenAPI endpoint")
+        try assertTrue(driftIssues.contains(where: { $0.ruleID == "drift.sql-table-missing" && $0.message.contains("ghost_table") }), "Must flag missing SQL table")
+        try assertTrue(!driftIssues.contains(where: { $0.message.contains("credits_apps") }), "Must NOT flag declared SQL table")
+        try assertTrue(driftIssues.contains(where: { $0.ruleID == "drift.artifact-ref-missing" && $0.message.contains("nonexistent-flow.puml") }), "Must flag missing artifact filename")
+        try assertTrue(!driftIssues.contains(where: { $0.message.contains("`api.yaml`") }), "Must NOT flag existing artifact filename")
+
+        // 42. Temporary worktree isolation without disturbing dirty main working tree
+        try "dirty-uncommitted\n".write(to: cleanFile, atomically: true, encoding: .utf8)
+        try assertTrue(GitService.isWorkingTreeDirty(repoRootURL: rebaseRepo), "Main working tree should be dirty")
+        let wtRes = GitService.createTemporaryWorktree(branch: "MAD-1/test-rebase", repoRootURL: rebaseRepo)
+        guard case .success(let wtHandle) = wtRes else {
+            throw NSError(domain: "TestFail", code: 2, userInfo: [NSLocalizedDescriptionKey: "createTemporaryWorktree failed: \(wtRes)"])
+        }
+        try assertTrue(fm.fileExists(atPath: wtHandle.path), "Temporary worktree path must exist")
+        GitService.removeTemporaryWorktree(wtHandle, repoRootURL: rebaseRepo)
+        try assertTrue(!fm.fileExists(atPath: wtHandle.path), "removeTemporaryWorktree must delete folder")
+        try assertEqual(try String(contentsOf: cleanFile, encoding: .utf8), "dirty-uncommitted\n", "Dirty main working tree file must remain untouched")
+        _ = GitService.runGit(arguments: ["checkout", "--", "clean.txt"], in: rebaseRepo)
+
+        // 43. BranchHandoffExporter builds readiness report, PR markdown, and standalone HTML
+        let readiness = BranchHandoffExporter.buildReadinessReport(
+            repoRootURL: driftWS,
+            branchName: "MAD-10/drift-check",
+            displayTitle: "MAD-10: Drift check",
+            baseBranch: "main",
+            ahead: 2,
+            behind: 0,
+            config: TopographLintConfig()
+        )
+        try assertTrue(readiness.driftIssueCount >= 3, "Readiness report must include cross-artifact drift count")
+        let prMD = BranchHandoffExporter.generatePRSummaryMarkdown(report: readiness)
+        try assertTrue(prMD.contains("MAD-10: Drift check") && prMD.contains("Readiness Checklist"), "PR summary must include title and checklist")
+        let handoffHTML = BranchHandoffExporter.generateHandoffHTML(report: readiness, repoRootURL: driftWS)
+        try assertTrue(handoffHTML.contains("<!DOCTYPE html>") && handoffHTML.contains("MAD-10: Drift check"), "Handoff HTML must render valid standalone document")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

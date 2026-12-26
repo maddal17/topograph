@@ -6,6 +6,43 @@ struct ReviewAnnotationsPanelView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var replyDrafts: [String: String] = [:]
     @State private var composerHeight: CGFloat = 58
+    @State private var statusFilter: String = "all"
+    @State private var authorFilter: String = "all"
+    @State private var searchText: String = ""
+
+    private var distinctAuthors: [String] {
+        var set = Set<String>()
+        for t in viewModel.reviewThreads {
+            if let a = t.messages.first?.author, !a.isEmpty {
+                set.insert(a)
+            }
+        }
+        return set.sorted()
+    }
+
+    private var filteredReviewThreads: [ReviewAnnotationThread] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return viewModel.reviewThreads.filter { thread in
+            switch statusFilter {
+            case "pending":
+                guard thread.status == .open && !viewModel.sentPendingCommentIDs.contains(thread.id) else { return false }
+            case "sent":
+                guard thread.status == .open && viewModel.sentPendingCommentIDs.contains(thread.id) else { return false }
+            case "resolved":
+                guard thread.status == .resolved || thread.status == .dismissed else { return false }
+            default:
+                break
+            }
+            if authorFilter != "all" {
+                guard thread.messages.first?.author == authorFilter else { return false }
+            }
+            if !q.isEmpty {
+                let hay = (thread.targetAnchor + " " + thread.filePath + " " + thread.messages.map(\.body).joined(separator: " ")).lowercased()
+                guard hay.contains(q) else { return false }
+            }
+            return true
+        }
+    }
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -78,7 +115,6 @@ struct ReviewAnnotationsPanelView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(viewModel.isBranchChatStreaming)
                         .help("Send all open comments in this view to Branch Chat at once")
 
                         Button {
@@ -143,7 +179,7 @@ struct ReviewAnnotationsPanelView: View {
                         viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: false)
                     },
                     onCmdSubmit: {
-                        guard canSubmitDraft, !viewModel.isBranchChatStreaming else { return }
+                        guard canSubmitDraft else { return }
                         if viewModel.draftReviewTargetKind == .file {
                             viewModel.draftReviewTargetAnchor = ""
                         }
@@ -185,11 +221,68 @@ struct ReviewAnnotationsPanelView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
-                    .disabled(!canSubmitDraft || viewModel.isBranchChatStreaming)
-                    .help("Save comment and immediately send it to Branch Chat")
+                    .disabled(!canSubmitDraft)
+                    .help(viewModel.isBranchChatStreaming ? "Save comment and queue for Branch Chat" : "Save comment and immediately send it to Branch Chat")
                 }
             }
             .padding(10)
+
+            Rectangle().fill(theme.hairline).frame(height: 1)
+
+            // Unified Comment Filter Bar
+            VStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    ForEach(["all", "pending", "sent", "resolved"], id: \.self) { key in
+                        let active = statusFilter == key
+                        Button {
+                            statusFilter = key
+                        } label: {
+                            Text(key.capitalized)
+                                .font(.system(size: 9.5, weight: active ? .bold : .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(active ? theme.accent.opacity(0.18) : theme.controlBackground)
+                                .foregroundStyle(active ? theme.accent : theme.secondaryText)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                    if distinctAuthors.count > 1 {
+                        Picker("Author", selection: $authorFilter) {
+                            Text("All").tag("all")
+                            ForEach(distinctAuthors, id: \.self) { author in
+                                Text(author).tag(author)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .frame(maxWidth: 92)
+                    }
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(theme.tertiaryText)
+                    TextField("Search comments…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 10.5))
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(theme.tertiaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(theme.controlBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
 
             Rectangle().fill(theme.hairline).frame(height: 1)
 
@@ -200,18 +293,18 @@ struct ReviewAnnotationsPanelView: View {
                             .font(.caption)
                             .foregroundStyle(theme.secondaryText)
                             .padding(.vertical, 12)
-                    } else if viewModel.reviewThreads.isEmpty {
+                    } else if filteredReviewThreads.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("No comments yet")
+                            Text(viewModel.reviewThreads.isEmpty ? "No comments yet" : "No matching comments")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(theme.primaryText)
-                            Text("Comment on the whole file, a heading, or a diagram element. Queued comments stay in Branch Chat until you send and resolve them.")
+                            Text(viewModel.reviewThreads.isEmpty ? "Comment on the whole file, a heading, or a diagram element. Queued comments stay in Branch Chat until you send and resolve them." : "Try clearing the filter or search query.")
                                 .font(.caption)
                                 .foregroundStyle(theme.secondaryText)
                         }
                         .padding(.vertical, 12)
                     } else {
-                        ForEach(viewModel.reviewThreads) { thread in
+                        ForEach(filteredReviewThreads) { thread in
                             threadCard(thread)
                         }
                     }

@@ -195,6 +195,37 @@ public struct PinnedWorkspaceItem: Identifiable, Sendable, Equatable {
     }
 }
 
+public struct QueuedChatPrompt: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let chatID: String
+    public var wirePrompt: String
+    public var displayText: String
+    public var attachedFiles: [String]
+    public var imagePaths: [String]
+    public var contextBadge: String?
+    public var includeActiveFile: Bool
+
+    public init(
+        id: UUID = UUID(),
+        chatID: String,
+        wirePrompt: String,
+        displayText: String,
+        attachedFiles: [String] = [],
+        imagePaths: [String] = [],
+        contextBadge: String? = nil,
+        includeActiveFile: Bool = true
+    ) {
+        self.id = id
+        self.chatID = chatID
+        self.wirePrompt = wirePrompt
+        self.displayText = displayText
+        self.attachedFiles = attachedFiles
+        self.imagePaths = imagePaths
+        self.contextBadge = contextBadge
+        self.includeActiveFile = includeActiveFile
+    }
+}
+
 public enum ReviewDateFormatter {
     private static let currentYearFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -404,6 +435,23 @@ public final class StudioViewModel: ObservableObject {
     @Published public var markdownScrollToTopNonce: UUID?
     @Published public var resumedReadingBannerText: String? = nil
     @Published public var showDocumentCommentHighlights: Bool = true
+    @Published public var chatContextStorageMode: ChatContextStorageMode = .topographLocal
+    @Published public var showDatabaseSidebarModule: Bool = true
+    @Published public var showExternalCLILogsSection: Bool = true
+    @Published public var aiEditReviewsByCanonicalPath: [String: AIEditReviewSnapshot] = [:]
+    var preAITurnFileSnapshots: [String: String] = [:]
+    var lastAITurnCompletedAt: Date = .distantPast
+    @Published public var detachedChatTargetBranch: String? = nil
+    var activeWorktreeHandlesByChatID: [String: TemporaryWorktreeHandle] = [:]
+    @Published public var isBranchReadinessPresented: Bool = false
+    @Published public var branchReadinessReport: BranchReadinessReport? = nil
+    @Published public var isLoadingBranchReadiness: Bool = false
+    @Published public var pendingSaveChatArtifact: SaveChatArtifactRequest? = nil
+    @Published public internal(set) var cachedImpactGraph: WorkspaceImpactGraph? = nil
+    var impactGraphTask: Task<Void, Never>? = nil
+    static let chatContextStorageModeKey = "Topograph.ChatContextStorageMode"
+    static let showDatabaseSidebarModuleKey = "Topograph.ShowDatabaseSidebarModule"
+    static let showExternalCLILogsSectionKey = "Topograph.ShowExternalCLILogsSection"
     @Published public var isRebaseWizardPresented: Bool = false
     @Published public var rebasePreflightInfo: GitRebasePreflightInfo? = nil
     @Published public var rebaseDropFiles: Set<String> = []
@@ -543,6 +591,8 @@ public final class StudioViewModel: ObservableObject {
     @Published public var isBranchChatFullScreen: Bool = false
     @Published public var branchChatWidth: CGFloat = 420
     @Published public var branchChatAttachedFiles: [String] = []
+    @Published public var branchChatAttachedImages: [String] = []
+    @Published public var detachedChats: [BranchChatThread] = []
     @Published public var branchChats: [BranchChatThread] = []
     @Published public var activeBranchChat: BranchChatThread? = nil
     @Published public var branchChatMessages: [BranchChatMessage] = []
@@ -557,7 +607,16 @@ public final class StudioViewModel: ObservableObject {
     var hasLoadedLiveAgyModels: Bool = false
     @Published public var branchChatSelectedMode: BranchChatMode = .edit
     @Published public var branchChatIncludeActiveFile: Bool = true
-    @Published public var isBranchChatStreaming: Bool = false
+    @Published public var streamingChatIDs: Set<String> = []
+    public var isBranchChatStreaming: Bool {
+        activeBranchChat.map { streamingChatIDs.contains($0.chatID) } ?? false
+    }
+    public var isAnyChatStreaming: Bool { !streamingChatIDs.isEmpty }
+    @Published public var queuedMessagesByChatID: [String: [QueuedChatPrompt]] = [:]
+    @Published public var branchMentionSelectedBranch: String = ""
+    @Published public var branchFilesCache: [String: [String]] = [:]
+    @Published public var isLoadingMentionBranchFiles: Bool = false
+    var inFlightAssistantBuffers: [String: BranchChatMessage] = [:]
     @Published public var branchChatLastError: String? = nil
     @Published public var inlineCommentDraft: InlineCommentDraft? = nil
     @Published public var workspacePendingComments: [ReviewAnnotationThread] = []
@@ -761,6 +820,16 @@ public final class StudioViewModel: ObservableObject {
             self.showDocumentCommentHighlights = savedHighlights
         } else {
             self.showDocumentCommentHighlights = true
+        }
+        if let savedModeRaw = resolvedDefaults.string(forKey: Self.chatContextStorageModeKey),
+           let savedMode = ChatContextStorageMode(rawValue: savedModeRaw) {
+            self.chatContextStorageMode = savedMode
+        }
+        if let savedDB = resolvedDefaults.object(forKey: Self.showDatabaseSidebarModuleKey) as? Bool {
+            self.showDatabaseSidebarModule = savedDB
+        }
+        if let savedLogs = resolvedDefaults.object(forKey: Self.showExternalCLILogsSectionKey) as? Bool {
+            self.showExternalCLILogsSection = savedLogs
         }
 
         let loadedTemplates = resolvedStore.loadTemplates()
@@ -2198,6 +2267,7 @@ public final class StudioViewModel: ObservableObject {
             if runLint {
                 self.runWorkspaceLint(silent: true)
             }
+            self.refreshLocalReferencesGraph()
             if !silent {
                 self.showTransientStatus("Refreshed \(rootURL.lastPathComponent) (\(scan.plantUMLFiles) diagrams)")
             }
@@ -2216,6 +2286,8 @@ public final class StudioViewModel: ObservableObject {
         workspaceFolderURL = nil
         workspaceScanResult = nil
         workspaceLintReport = nil
+        cachedImpactGraph = nil
+        impactGraphTask?.cancel()
         isLintingWorkspace = false
         reloadWorkbenchMetadata()
         expandedFolderPaths.removeAll()
@@ -4519,8 +4591,17 @@ public final class StudioViewModel: ObservableObject {
 
     public func shutdown(terminateRenderService: Bool = true) {
         persistWindowLayoutPreferences()
-        branchChatEngine.cancelActiveRun()
-        isBranchChatStreaming = false
+        branchChatEngine.cancelAllRuns()
+        streamingChatIDs.removeAll()
+        inFlightAssistantBuffers.removeAll()
+        if let repoRoot = gitSnapshot.repoRootURL, !activeWorktreeHandlesByChatID.isEmpty {
+            let handles = Array(activeWorktreeHandlesByChatID.values)
+            activeWorktreeHandlesByChatID.removeAll()
+            for handle in handles {
+                GitService.removeTemporaryWorktree(handle, repoRootURL: repoRoot)
+            }
+        }
+        impactGraphTask?.cancel()
         branchChatLoadTask?.cancel()
         agentSessionsTask?.cancel()
         linkedSessionsTask?.cancel()
@@ -4555,8 +4636,17 @@ public final class StudioViewModel: ObservableObject {
 
     public func shutdownAsync(terminateRenderService: Bool = true) async {
         persistWindowLayoutPreferences()
-        branchChatEngine.cancelActiveRun()
-        isBranchChatStreaming = false
+        branchChatEngine.cancelAllRuns()
+        streamingChatIDs.removeAll()
+        inFlightAssistantBuffers.removeAll()
+        if let repoRoot = gitSnapshot.repoRootURL, !activeWorktreeHandlesByChatID.isEmpty {
+            let handles = Array(activeWorktreeHandlesByChatID.values)
+            activeWorktreeHandlesByChatID.removeAll()
+            for handle in handles {
+                GitService.removeTemporaryWorktree(handle, repoRootURL: repoRoot)
+            }
+        }
+        impactGraphTask?.cancel()
         branchChatLoadTask?.cancel()
         agentSessionsTask?.cancel()
         linkedSessionsTask?.cancel()

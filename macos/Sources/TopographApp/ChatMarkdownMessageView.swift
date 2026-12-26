@@ -10,7 +10,32 @@ struct ChatMarkdownMessageView: View {
     let onOpenFile: (String, Bool) -> Void
     let onInspectDiagram: (MarkdownMediaItem) -> Void
     let onCopyText: (String, String) -> Void
+    let onSaveCodeBlock: ((String, String, String) -> Void)?
     let onRetry: (() -> Void)?
+
+    init(
+        message: BranchChatMessage,
+        agentDisplayName: String,
+        theme: StudioThemeColors,
+        isStreamingAny: Bool,
+        validWorkspacePaths: Set<String>,
+        onOpenFile: @escaping (String, Bool) -> Void,
+        onInspectDiagram: @escaping (MarkdownMediaItem) -> Void,
+        onCopyText: @escaping (String, String) -> Void,
+        onSaveCodeBlock: ((String, String, String) -> Void)? = nil,
+        onRetry: (() -> Void)?
+    ) {
+        self.message = message
+        self.agentDisplayName = agentDisplayName
+        self.theme = theme
+        self.isStreamingAny = isStreamingAny
+        self.validWorkspacePaths = validWorkspacePaths
+        self.onOpenFile = onOpenFile
+        self.onInspectDiagram = onInspectDiagram
+        self.onCopyText = onCopyText
+        self.onSaveCodeBlock = onSaveCodeBlock
+        self.onRetry = onRetry
+    }
 
     @State private var isToolsExpanded: Bool = false
     @State private var copiedBlockID: String? = nil
@@ -59,6 +84,38 @@ struct ChatMarkdownMessageView: View {
                 .background(theme.controlBackground)
                 .foregroundStyle(theme.secondaryText)
                 .clipShape(Capsule())
+            }
+
+            if !message.imagePaths.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(message.imagePaths, id: \.self) { path in
+                            let imgURL = URL(fileURLWithPath: path)
+                            if let nsImg = NSImage(contentsOfFile: path) {
+                                Button {
+                                    onInspectDiagram(MarkdownMediaItem(
+                                        kind: .image,
+                                        title: imgURL.lastPathComponent,
+                                        imageFileURL: imgURL
+                                    ))
+                                } label: {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 72, height: 72)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(theme.hairline, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help("Click to preview \(imgURL.lastPathComponent)")
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
             Text(message.text)
@@ -347,6 +404,18 @@ struct ChatMarkdownMessageView: View {
                     .help("Open crisp vector diagram viewer")
                 }
 
+                if let onSaveCodeBlock, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        onSaveCodeBlock(language, code, suggestArtifactFilename(language: language, code: code))
+                    } label: {
+                        Label("Save…", systemImage: "square.and.arrow.down")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Save this block directly to a file or branch")
+                }
+
                 Button {
                     onCopyText(code, "Code block")
                     copiedBlockID = id
@@ -392,6 +461,43 @@ struct ChatMarkdownMessageView: View {
             }
         }
         return nil
+    }
+
+    private func suggestArtifactFilename(language: String, code: String) -> String {
+        let lower = language.lowercased()
+        let ext: String
+        switch lower {
+        case "plantuml", "puml", "pu": ext = "puml"
+        case "mermaid", "mmd": ext = "mmd"
+        case "sql", "postgres", "postgresql": ext = "sql"
+        case "dbml": ext = "dbml"
+        case "yaml", "yml": ext = "yaml"
+        case "json": ext = "json"
+        case "markdown", "md": ext = "md"
+        case "bpmn", "xml": ext = "bpmn"
+        case "drawio": ext = "drawio"
+        default: ext = lower.isEmpty ? "md" : lower
+        }
+        if let title = extractDiagramTitle(from: code) {
+            let slug = title.lowercased()
+                .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            if !slug.isEmpty {
+                return "\(String(slug.prefix(40))).\(ext)"
+            }
+        }
+        for line in code.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("# ") {
+                let heading = String(t.dropFirst(2)).lowercased()
+                    .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                if !heading.isEmpty {
+                    return "\(String(heading.prefix(40))).\(ext)"
+                }
+            }
+        }
+        return "artifact.\(ext)"
     }
 
     // MARK: - Whiteboard-Style Referenced Files Strip

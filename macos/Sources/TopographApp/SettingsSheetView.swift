@@ -226,8 +226,65 @@ struct SettingsSheetView: View {
                         }
                     }
 
+                    settingsCard(title: "Workspace Modules") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle(isOn: Binding(
+                                get: { viewModel.showDatabaseSidebarModule },
+                                set: { viewModel.setShowDatabaseSidebarModule($0) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("PostgreSQL Docker Workbench (Sidebar)")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(theme.primaryText)
+                                    Text("Shows or hides the Database Navigator tab in the left activity bar.")
+                                        .font(.caption2)
+                                        .foregroundStyle(theme.tertiaryText)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+
+                            Toggle(isOn: Binding(
+                                get: { viewModel.showExternalCLILogsSection },
+                                set: { viewModel.setShowExternalCLILogsSection($0) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("External CLI Logs (Chats Sidebar)")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(theme.primaryText)
+                                    Text("Shows or hides the collapsible raw CLI session logs section under Chats.")
+                                        .font(.caption2)
+                                        .foregroundStyle(theme.tertiaryText)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+                    }
+
                     settingsCard(title: "AI Agents (Antigravity & Claude Code)") {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Chat Context Storage")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(theme.secondaryText)
+                                Picker("Chat Context Storage", selection: Binding(
+                                    get: { viewModel.chatContextStorageMode },
+                                    set: { viewModel.setChatContextStorageMode($0) }
+                                )) {
+                                    ForEach(ChatContextStorageMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                Text("Topograph Local runs `agy` with auto-update disabled, `--no-server`, and Topograph-owned SQLite history so chats stay off Antigravity app files, avoid macOS App Management prompts, and survive switching models/agents mid-thread.")
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.tertiaryText)
+                            }
+
+                            Divider()
+
                             if let report = viewModel.agentDoctorReport {
                                 ForEach(report.checks.filter { $0.scope == "antigravity" || $0.scope == "claude" || $0.scope == "traces" }) { check in
                                     HStack(spacing: 8) {

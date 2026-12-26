@@ -7,6 +7,7 @@ struct BranchManagerSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var mergeSquash: Bool = false
     @State private var mergeDeleteSource: Bool = true
+    @State private var cleanResolvedCommentsOnMerge: Bool = true
     @State private var branchSearchQuery: String = ""
 
     private var filteredBranches: [GitBranchInfo] {
@@ -382,6 +383,10 @@ struct BranchManagerSheetView: View {
                     .font(.system(size: 12))
                 Toggle("Delete branch '\(branch.name)' after merge", isOn: $mergeDeleteSource)
                     .font(.system(size: 12))
+                if viewModel.resolvedCommentCount > 0 {
+                    Toggle("Clean \(viewModel.resolvedCommentCount) resolved comment(s) from `.topograph/reviews.json` before merge", isOn: $cleanResolvedCommentsOnMerge)
+                        .font(.system(size: 12))
+                }
             }
 
             if let err = viewModel.branchManagerErrorMessage {
@@ -398,7 +403,12 @@ struct BranchManagerSheetView: View {
                 }
                 Spacer()
                 Button {
-                    viewModel.mergeFeatureBranch(source: branch, squash: mergeSquash, deleteSource: mergeDeleteSource)
+                    viewModel.mergeFeatureBranch(
+                        source: branch,
+                        squash: mergeSquash,
+                        deleteSource: mergeDeleteSource,
+                        pruneResolvedComments: cleanResolvedCommentsOnMerge
+                    )
                 } label: {
                     Label("Merge Now", systemImage: "arrow.triangle.merge")
                 }

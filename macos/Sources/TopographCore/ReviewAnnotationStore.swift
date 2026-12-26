@@ -64,6 +64,9 @@ public struct ReviewAnnotationThread: Codable, Sendable, Equatable, Identifiable
     public var filePath: String
     public var targetKind: ReviewTargetKind
     public var targetAnchor: String
+    public var quoteText: String?
+    public var quotePrefix: String?
+    public var quoteSuffix: String?
     public var title: String
     public var status: ReviewThreadStatus
     public var isGhostSuggestion: Bool
@@ -77,6 +80,9 @@ public struct ReviewAnnotationThread: Codable, Sendable, Equatable, Identifiable
         filePath: String,
         targetKind: ReviewTargetKind,
         targetAnchor: String,
+        quoteText: String? = nil,
+        quotePrefix: String? = nil,
+        quoteSuffix: String? = nil,
         title: String,
         status: ReviewThreadStatus = .open,
         isGhostSuggestion: Bool = false,
@@ -89,6 +95,9 @@ public struct ReviewAnnotationThread: Codable, Sendable, Equatable, Identifiable
         self.filePath = filePath
         self.targetKind = targetKind
         self.targetAnchor = targetAnchor
+        self.quoteText = quoteText
+        self.quotePrefix = quotePrefix
+        self.quoteSuffix = quoteSuffix
         self.title = title
         self.status = status
         self.isGhostSuggestion = isGhostSuggestion
@@ -111,6 +120,9 @@ public struct ReviewAnnotationThread: Codable, Sendable, Equatable, Identifiable
             "createdAt": createdAt,
             "updatedAt": updatedAt
         ]
+        if let quoteText, !quoteText.isEmpty { d["quoteText"] = quoteText }
+        if let quotePrefix, !quotePrefix.isEmpty { d["quotePrefix"] = quotePrefix }
+        if let quoteSuffix, !quoteSuffix.isEmpty { d["quoteSuffix"] = quoteSuffix }
         if let resolvedCommitSHA { d["resolvedCommitSha"] = resolvedCommitSHA }
         return d
     }
@@ -198,7 +210,10 @@ public final class ReviewAnnotationStore: @unchecked Sendable {
         author: String = "reviewer",
         title: String? = nil,
         isGhost: Bool = false,
-        sessionID: String? = nil
+        sessionID: String? = nil,
+        quoteText: String? = nil,
+        quotePrefix: String? = nil,
+        quoteSuffix: String? = nil
     ) throws -> ReviewAnnotationThread {
         lock.lock()
         defer { lock.unlock() }
@@ -213,6 +228,9 @@ public final class ReviewAnnotationStore: @unchecked Sendable {
             filePath: cleanRel,
             targetKind: targetKind,
             targetAnchor: targetAnchor,
+            quoteText: quoteText,
+            quotePrefix: quotePrefix,
+            quoteSuffix: quoteSuffix,
             title: derivedTitle,
             status: .open,
             isGhostSuggestion: isGhost,

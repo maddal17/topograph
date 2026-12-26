@@ -97,10 +97,21 @@ extension StudioViewModel {
             return
         }
         if !isDirty {
+            let previousSource = sourceCode
+            let canonical = WorkspaceScanner.canonicalPath(for: activeURL)
+            let isRecentAITurn = isAnyChatStreaming || Date().timeIntervalSince(lastAITurnCompletedAt) <= 3.0
             let mode = BPMNSupport.detectMode(for: url, content: diskText)
             fileWatcher.acknowledgeActiveFileOnDisk(activeURL)
             loadFreshContent(diskText, url: activeURL, savedBaseline: diskText, dirty: false, preferredMode: mode)
             hasExternalDiskConflict = false
+            if isRecentAITurn {
+                recordAIEditReview(
+                    fileURL: activeURL,
+                    canonicalPath: canonical,
+                    previousSource: previousSource,
+                    newSource: diskText
+                )
+            }
             showTransientStatus("Updated from disk: \(activeURL.lastPathComponent)")
         } else {
             hasExternalDiskConflict = true

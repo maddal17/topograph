@@ -1,5 +1,19 @@
 import Foundation
 
+public enum ChatContextStorageMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case topographLocal = "local"
+    case agentNative = "native"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .topographLocal: return "Topograph Local (Isolated)"
+        case .agentNative: return "Agent Native Session"
+        }
+    }
+}
+
 public enum BranchChatMode: String, Codable, Sendable, CaseIterable, Identifiable {
     case edit
     case plan
@@ -40,6 +54,8 @@ public struct AgentModelOption: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
+    public static let detachedBranchKey = "__detached__"
+
     public var id: String { chatID }
     public let chatID: String
     public let repoPath: String
@@ -48,10 +64,13 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
     public var agent: AgentKind
     public var model: String?
     public var externalSessionID: String?
-    public let isPrimary: Bool
+    public var isPrimary: Bool
     public var mode: BranchChatMode
+    public var contextSummary: String?
     public let createdAt: Double
     public var updatedAt: Double
+
+    public var isDetached: Bool { branchName == Self.detachedBranchKey }
 
     public init(
         chatID: String = UUID().uuidString,
@@ -63,6 +82,7 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
         externalSessionID: String? = nil,
         isPrimary: Bool = true,
         mode: BranchChatMode = .edit,
+        contextSummary: String? = nil,
         createdAt: Double = Date().timeIntervalSince1970,
         updatedAt: Double = Date().timeIntervalSince1970
     ) {
@@ -75,6 +95,7 @@ public struct BranchChatThread: Codable, Sendable, Equatable, Identifiable {
         self.externalSessionID = externalSessionID
         self.isPrimary = isPrimary
         self.mode = mode
+        self.contextSummary = contextSummary
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -88,6 +109,7 @@ public struct BranchChatMessage: Codable, Sendable, Equatable, Identifiable {
     public var text: String
     public var toolEvents: [BranchChatToolEvent]
     public var attachedContext: String?
+    public var imagePaths: [String]
     public var status: String
     public var durationMs: Int?
     public let createdAt: Double
@@ -99,6 +121,7 @@ public struct BranchChatMessage: Codable, Sendable, Equatable, Identifiable {
         text: String,
         toolEvents: [BranchChatToolEvent] = [],
         attachedContext: String? = nil,
+        imagePaths: [String] = [],
         status: String = "done",
         durationMs: Int? = nil,
         createdAt: Double = Date().timeIntervalSince1970
@@ -109,6 +132,7 @@ public struct BranchChatMessage: Codable, Sendable, Equatable, Identifiable {
         self.text = text
         self.toolEvents = toolEvents
         self.attachedContext = attachedContext
+        self.imagePaths = imagePaths
         self.status = status
         self.durationMs = durationMs
         self.createdAt = createdAt
@@ -122,10 +146,12 @@ public enum BranchChatStreamEvent: Sendable, Equatable {
     case completed(finalText: String?, durationMs: Int, errorMessage: String?)
 }
 
-/// Live streaming runner for Antigravity (`agy`) and Claude Code (`claude`) tied to a Git branch.
+/// Live streaming runner for Antigravity (`agy`) and Claude Code (`claude`), supporting
+/// concurrent independent chats keyed by `chatID`.
 public final class BranchChatEngine: @unchecked Sendable {
     private let lock = NSLock()
-    private var activeProcess: Process?
+    private var activeProcesses: [String: Process] = [:]
+    private var cancelledChatIDs: Set<String> = []
 
     public init() {}
 
@@ -238,6 +264,83 @@ public final class BranchChatEngine: @unchecked Sendable {
         return [AgentModelOption(id: "", displayName: "Default")] + parsed
     }
 
+    public static func agyLogFileURL() -> URL {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/Topograph", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("agy-cli.log", isDirectory: false)
+    }
+
+    public static func buildRollingConversationContext(
+        messages: [BranchChatMessage],
+        summary: String?,
+        maxChars: Int = 24_000
+    ) -> String? {
+        let cleanSummary = summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let completed = messages.filter { $0.status != "streaming" && (!$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.toolEvents.isEmpty) }
+        guard !cleanSummary.isEmpty || !completed.isEmpty else { return nil }
+
+        var budget = max(2_000, maxChars)
+        var sections: [String] = []
+        if !cleanSummary.isEmpty {
+            let trimmedSummary = cleanSummary.count > budget / 2 ? String(cleanSummary.prefix(budget / 2)) + "\n…(truncated)" : cleanSummary
+            sections.append("[Compacted Conversation Summary]\n\(trimmedSummary)\n[/Compacted Conversation Summary]")
+            budget = max(500, budget - trimmedSummary.count)
+        }
+
+        var turnBlocks: [String] = []
+        var used = 0
+        for msg in completed.reversed() {
+            let roleLabel = msg.role == "user" ? "User" : "Assistant"
+            var body = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if msg.role == "assistant" && !msg.toolEvents.isEmpty {
+                let toolNames = msg.toolEvents.prefix(8).map { te in
+                    te.summary.isEmpty ? te.toolName : "\(te.toolName)(\(String(te.summary.prefix(60))))"
+                }.joined(separator: ", ")
+                let extra = msg.toolEvents.count > 8 ? " +\(msg.toolEvents.count - 8) more" : ""
+                if body.isEmpty {
+                    body = "[Tools: \(toolNames)\(extra)]"
+                } else {
+                    body = "[Tools: \(toolNames)\(extra)]\n\(body)"
+                }
+            }
+            if body.count > 4_000 {
+                body = String(body.prefix(4_000)) + "\n…(truncated)"
+            }
+            let block = "\(roleLabel): \(body)"
+            if used + block.count > budget && !turnBlocks.isEmpty {
+                break
+            }
+            turnBlocks.append(block)
+            used += block.count + 2
+        }
+
+        if !turnBlocks.isEmpty {
+            let ordered = turnBlocks.reversed().joined(separator: "\n\n")
+            sections.append("[Prior Conversation History — Owned Locally by Topograph]\n\(ordered)\n[/Prior Conversation History]")
+        }
+
+        return sections.isEmpty ? nil : sections.joined(separator: "\n\n")
+    }
+
+    public static func buildCompactionSummaryPrompt(
+        messages: [BranchChatMessage],
+        existingSummary: String?
+    ) -> String {
+        let context = buildRollingConversationContext(messages: messages, summary: existingSummary, maxChars: 28_000) ?? "(no prior messages)"
+        return """
+        Summarize the conversation below into a concise, structured handoff memo so future turns can continue without losing context. Include ONLY:
+        - Key architectural/design decisions made
+        - Files, branches, or artifacts created/modified
+        - Constraints & explicit user preferences
+        - Open questions or pending next steps
+
+        Keep it under 300 words. Do NOT modify any files.
+
+        \(context)
+        """
+    }
+
     public static func fetchAvailableModels(for agent: AgentKind) -> [AgentModelOption] {
         guard agent == .antigravity else {
             return defaultModelOptions(for: agent)
@@ -248,11 +351,12 @@ public final class BranchChatEngine: @unchecked Sendable {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = ["models"]
+        proc.arguments = ["--no-server", "--log-file", Self.agyLogFileURL().path, "models"]
         var env = ProcessInfo.processInfo.environment
         let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Gemini.app/Contents/Helpers"]
         let currentPath = env["PATH"] ?? "/usr/bin:/bin"
         env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         proc.environment = env
 
         let outPipe = Pipe()
@@ -297,6 +401,8 @@ public final class BranchChatEngine: @unchecked Sendable {
         var args: [String] = []
         switch agent {
         case .antigravity:
+            args.append("--no-server")
+            args.append(contentsOf: ["--log-file", Self.agyLogFileURL().path])
             args.append(contentsOf: ["--output-format", "stream-json"])
             args.append(contentsOf: ["--mode", mode == .plan ? "plan" : "auto"])
             if let cleanModel, !cleanModel.isEmpty {
@@ -369,6 +475,75 @@ public final class BranchChatEngine: @unchecked Sendable {
             lines.append("[/Topograph Project Onboarding Mode]")
         }
         lines.append("[/Topograph Branch Context]")
+        return lines.joined(separator: "\n")
+    }
+
+    public static func buildDetachedContextPreamble(
+        workspacePath: String,
+        currentBranch: String,
+        baseBranch: String,
+        allBranches: [(ref: String, title: String)],
+        activeFile: String?,
+        attachedBranchFiles: [String],
+        attachedImagePaths: [String],
+        linkedRepos: [String: String],
+        openReviewSummary: [String],
+        targetWorktreeBranch: String? = nil
+    ) -> String {
+        var lines: [String] = [
+            "[Topograph Local Workspace Chat — Detached Multi-Branch Mode]",
+            "This chat is stored locally on the user's computer (never inside the repo) and is NOT locked to a single branch.",
+            "Workspace: \(workspacePath)"
+        ]
+        if let targetWorktreeBranch, !targetWorktreeBranch.isEmpty {
+            lines.append("Isolated Worktree Active: You are running inside a temporary Git worktree checked out on branch '\(targetWorktreeBranch)'. Edit files directly here without disturbing the user's open working tree or switching branches.")
+        }
+        if !currentBranch.isEmpty {
+            lines.append("Currently Checked-Out Branch (Main Window): \(currentBranch) (base: \(baseBranch))")
+        }
+        if !allBranches.isEmpty {
+            lines.append("Available Local Branches (\(allBranches.count)):")
+            for b in allBranches.prefix(25) {
+                if b.title == b.ref || b.title.isEmpty {
+                    lines.append("  - \(b.ref)")
+                } else {
+                    lines.append("  - \(b.ref) (\(b.title))")
+                }
+            }
+        }
+        if let activeFile, !activeFile.isEmpty {
+            lines.append("Currently Open File: \(activeFile)")
+        }
+        if !attachedBranchFiles.isEmpty {
+            lines.append("Tagged Files (may use <branch>:<path> syntax):")
+            for f in attachedBranchFiles {
+                lines.append("  - \(f)")
+            }
+            lines.append("To inspect a file from another branch without switching, use `git show <branch>:<path>`.")
+        }
+        if !attachedImagePaths.isEmpty {
+            lines.append("Attached Local Images (\(attachedImagePaths.count)):")
+            for path in attachedImagePaths {
+                lines.append("  - \(path)")
+            }
+            lines.append("Inspect these attached image files directly when answering.")
+        }
+        if !linkedRepos.isEmpty {
+            let pairs = linkedRepos.keys.sorted().map { "\($0)=\(linkedRepos[$0] ?? "")" }
+            lines.append("Linked Repos: \(pairs.joined(separator: ", "))")
+        }
+        if !openReviewSummary.isEmpty {
+            lines.append("Open Review Threads (\(openReviewSummary.count)):")
+            for item in openReviewSummary.prefix(8) {
+                lines.append("  - \(item)")
+            }
+        }
+        if let targetWorktreeBranch, !targetWorktreeBranch.isEmpty {
+            lines.append("Multi-branch editing rules: keep edits inside this isolated worktree for '\(targetWorktreeBranch)', commit only if the user asks, and NEVER push to remote unless explicitly asked.")
+        } else {
+            lines.append("Multi-branch editing rules: NEVER run `git checkout` or `git switch` in a dirty working tree. Inspect other branches with `git show <branch>:<path>`. To edit a non-active branch safely, ask the user to select it in the Target Branch menu (isolated worktree) or use a temporary `git worktree`. Never push to remote unless explicitly asked.")
+        }
+        lines.append("[/Topograph Local Workspace Chat]")
         return lines.joined(separator: "\n")
     }
 
@@ -530,17 +705,35 @@ public final class BranchChatEngine: @unchecked Sendable {
         return events
     }
 
-    public func cancelActiveRun() {
+    public func cancelRun(forChatID chatID: String) {
         lock.lock()
-        let proc = activeProcess
-        activeProcess = nil
+        let proc = activeProcesses.removeValue(forKey: chatID)
+        cancelledChatIDs.insert(chatID)
         lock.unlock()
         if let proc, proc.isRunning {
             proc.terminate()
         }
     }
 
+    public func cancelAllRuns() {
+        lock.lock()
+        let procs = Array(activeProcesses.values)
+        for id in activeProcesses.keys {
+            cancelledChatIDs.insert(id)
+        }
+        activeProcesses.removeAll()
+        lock.unlock()
+        for proc in procs where proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    public func cancelActiveRun() {
+        cancelAllRuns()
+    }
+
     public func sendTurn(
+        chatID: String = "default",
         agent: AgentKind,
         mode: BranchChatMode,
         prompt: String,
@@ -586,6 +779,7 @@ public final class BranchChatEngine: @unchecked Sendable {
         let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Gemini.app/Contents/Helpers"]
         let currentPath = env["PATH"] ?? "/usr/bin:/bin"
         env["PATH"] = (extraPaths + [currentPath]).joined(separator: ":")
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         proc.environment = env
 
         let stdoutPipe = Pipe()
@@ -627,7 +821,8 @@ public final class BranchChatEngine: @unchecked Sendable {
                 }
 
                 self.lock.lock()
-                self.activeProcess = proc
+                self.cancelledChatIDs.remove(chatID)
+                self.activeProcesses[chatID] = proc
                 self.lock.unlock()
 
                 do {
@@ -635,7 +830,8 @@ public final class BranchChatEngine: @unchecked Sendable {
                 } catch {
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
                     self.lock.lock()
-                    self.activeProcess = nil
+                    self.activeProcesses.removeValue(forKey: chatID)
+                    self.cancelledChatIDs.remove(chatID)
                     self.lock.unlock()
                     onEvent(.completed(finalText: nil, durationMs: 0, errorMessage: "Failed to launch \(agent.displayName): \(error.localizedDescription)"))
                     return
@@ -676,12 +872,12 @@ public final class BranchChatEngine: @unchecked Sendable {
                 let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
 
                 self.lock.lock()
-                let wasCleared = self.activeProcess == nil
-                self.activeProcess = nil
+                let wasCancelled = self.cancelledChatIDs.remove(chatID) != nil
+                self.activeProcesses.removeValue(forKey: chatID)
                 self.lock.unlock()
 
                 if !sawCompleted {
-                    if wasCleared {
+                    if wasCancelled {
                         onEvent(.completed(finalText: nil, durationMs: elapsedMs, errorMessage: "Stopped by user."))
                     } else if proc.terminationStatus != 0 {
                         let errText = String(data: stderrBuffer.snapshot(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

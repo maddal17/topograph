@@ -417,7 +417,9 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var onOpenCodePeek: ((String?, String, Int?) -> Void)? = nil
     var onOpenLens: ((String) -> Void)? = nil
     var onCommentAnchor: ((ReviewTargetKind, String) -> Void)? = nil
+    var onCommentAnchorDetailed: ((ReviewTargetKind, String, String?, String?, String?) -> Void)? = nil
     var onCommentAction: ((String, String) -> Void)? = nil
+    var onCommentReply: ((String, String) -> Void)? = nil
     var onZoomChangedFromViewport: (Int) -> Void
     var onReloadRequested: () -> Void
     var onResetZoomRequested: () -> Void
@@ -844,14 +846,31 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
                 let resolvedAnchor = (rawAnchor.isEmpty && kind == .file)
                     ? (parent.documentURL?.lastPathComponent ?? "Document")
                     : rawAnchor
-                parent.onCommentAnchor?(kind, resolvedAnchor)
+                let quoteText = (body["quoteText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let quotePrefix = body["quotePrefix"] as? String
+                let quoteSuffix = body["quoteSuffix"] as? String
+                if let detailed = parent.onCommentAnchorDetailed {
+                    detailed(
+                        kind,
+                        resolvedAnchor,
+                        (quoteText?.isEmpty == false) ? quoteText : nil,
+                        (quotePrefix?.isEmpty == false) ? quotePrefix : nil,
+                        (quoteSuffix?.isEmpty == false) ? quoteSuffix : nil
+                    )
+                } else {
+                    parent.onCommentAnchor?(kind, resolvedAnchor)
+                }
                 return
             }
 
             if message.name == "commentAction", let body = message.body as? [String: Any],
                let action = body["action"] as? String,
                let threadID = body["threadId"] as? String {
-                parent.onCommentAction?(action, threadID)
+                if action == "reply", let replyBody = body["body"] as? String {
+                    parent.onCommentReply?(threadID, replyBody)
+                } else {
+                    parent.onCommentAction?(action, threadID)
+                }
                 return
             }
 

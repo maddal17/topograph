@@ -487,6 +487,18 @@ extension GitService {
         return res.succeeded
     }
 
+    public static func listFiles(atBranch branch: String, repoRootURL: URL) -> [String] {
+        let trimmed = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let res = runGit(arguments: ["ls-tree", "-r", "--name-only", trimmed], in: repoRootURL)
+        guard res.succeeded else { return [] }
+        return res.stdout
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+    }
+
     public static func restoreFileToBranch(
         relativePath: String,
         baseBranch: String,
@@ -862,6 +874,69 @@ extension GitService {
             didStash: false,
             message: message
         )
+    }
+
+    // MARK: - Temporary Isolated Worktrees (Safe Cross-Branch AI Edits)
+
+    public static func isWorkingTreeDirty(repoRootURL: URL) -> Bool {
+        let res = runGit(arguments: ["status", "--porcelain"], in: repoRootURL)
+        return res.succeeded && !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func createTemporaryWorktree(branch: String, repoRootURL: URL) -> Result<TemporaryWorktreeHandle, Error> {
+        let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBranch.isEmpty else {
+            return .failure(NSError(domain: "TopographWorktree", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Target branch name cannot be empty."
+            ]))
+        }
+        let currentRes = runGit(arguments: ["rev-parse", "--abbrev-ref", "HEAD"], in: repoRootURL)
+        if currentRes.succeeded && currentRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == cleanBranch {
+            return .failure(NSError(domain: "TopographWorktree", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Branch '\(cleanBranch)' is already checked out in the main working tree. Edit it directly without a temporary worktree."
+            ]))
+        }
+
+        let repoSlug = repoRootURL.lastPathComponent
+            .replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "-", options: .regularExpression)
+        let branchSlug = cleanBranch
+            .replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "-", options: .regularExpression)
+        let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+        let baseDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/Topograph/worktrees", isDirectory: true)
+            .appendingPathComponent(repoSlug, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        } catch {
+            return .failure(error)
+        }
+        let worktreeURL = baseDir.appendingPathComponent("\(branchSlug)-\(shortID)", isDirectory: true)
+        let addRes = runGit(arguments: ["worktree", "add", worktreeURL.path, cleanBranch], in: repoRootURL)
+        guard addRes.succeeded else {
+            return .failure(NSError(domain: "TopographWorktree", code: Int(addRes.exitCode), userInfo: [
+                NSLocalizedDescriptionKey: "Failed to create temporary worktree for '\(cleanBranch)': \(addRes.displayMessage)"
+            ]))
+        }
+        return .success(TemporaryWorktreeHandle(path: worktreeURL.path, branchName: cleanBranch))
+    }
+
+    public static func removeTemporaryWorktree(_ handle: TemporaryWorktreeHandle, repoRootURL: URL) {
+        _ = runGit(arguments: ["worktree", "remove", "--force", handle.path], in: repoRootURL)
+        _ = runGit(arguments: ["worktree", "prune"], in: repoRootURL)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: handle.path) {
+            try? fm.removeItem(atPath: handle.path)
+        }
+    }
+}
+
+public struct TemporaryWorktreeHandle: Sendable, Equatable {
+    public let path: String
+    public let branchName: String
+
+    public init(path: String, branchName: String) {
+        self.path = path
+        self.branchName = branchName
     }
 }
 

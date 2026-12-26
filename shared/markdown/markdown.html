@@ -487,6 +487,9 @@
     background: rgba(9, 105, 218, 0.18);
     border-bottom-color: rgba(9, 105, 218, 0.65);
   }
+  mark.md-comment-highlight.is-fuzzy {
+    border-bottom-style: dashed;
+  }
   mark.md-comment-highlight:hover {
     background: rgba(245, 158, 11, 0.36);
     box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
@@ -502,6 +505,133 @@
   body[data-backdrop="dark"] mark.md-comment-highlight.is-sent {
     background: rgba(88, 166, 255, 0.24);
     border-bottom-color: rgba(88, 166, 255, 0.75);
+  }
+  .doc-comment-state-outdated {
+    background: rgba(239, 68, 68, 0.14);
+    color: #b91c1c;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+  }
+  body[data-backdrop="dark"] .doc-comment-state-outdated {
+    background: rgba(248, 113, 113, 0.2);
+    color: #fca5a5;
+  }
+  .md-margin-pip-host {
+    position: relative;
+  }
+  .md-margin-comment-pip {
+    position: absolute;
+    right: -28px;
+    top: 2px;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    border: 1px solid rgba(217, 119, 6, 0.45);
+    background: rgba(254, 243, 199, 0.95);
+    color: #92400e;
+    font-size: 11px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+    transition: transform 0.12s ease, background-color 0.12s ease;
+    z-index: 6;
+  }
+  .md-margin-comment-pip:hover {
+    transform: scale(1.08);
+    background: #fde68a;
+  }
+  .md-margin-comment-pip.is-sent {
+    border-color: rgba(9, 105, 218, 0.45);
+    background: rgba(219, 234, 254, 0.95);
+    color: #1d4ed8;
+  }
+  body[data-backdrop="dark"] .md-margin-comment-pip {
+    background: rgba(120, 53, 15, 0.9);
+    color: #fde68a;
+    border-color: rgba(251, 191, 36, 0.55);
+  }
+  body[data-backdrop="dark"] .md-margin-comment-pip.is-sent {
+    background: rgba(30, 58, 138, 0.9);
+    color: #bfdbfe;
+    border-color: rgba(96, 165, 250, 0.55);
+  }
+  #md-comment-popover {
+    position: fixed;
+    display: none;
+    width: 340px;
+    max-width: calc(100vw - 24px);
+    max-height: 420px;
+    overflow-y: auto;
+    background: #ffffff;
+    color: #1f2328;
+    border: 1px solid rgba(15, 23, 42, 0.16);
+    border-radius: 10px;
+    box-shadow: 0 14px 38px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+    padding: 12px;
+    z-index: 120;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  body[data-backdrop="dark"] #md-comment-popover {
+    background: #1c2128;
+    color: #e6edf3;
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  }
+  .md-pop-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+  .md-pop-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 0 4px;
+    line-height: 1;
+  }
+  .md-pop-body {
+    white-space: pre-wrap;
+    margin-bottom: 8px;
+  }
+  .md-pop-replies {
+    margin: 6px 0 8px;
+    padding-left: 9px;
+    border-left: 2px solid var(--border);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .md-pop-reply-row {
+    display: flex;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+  .md-pop-reply-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    background: transparent;
+    color: inherit;
+    outline: none;
+  }
+  .md-pop-reply-input:focus {
+    border-color: #0969da;
+  }
+  .md-pop-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
   }
   .doc-comment-body {
     white-space: pre-wrap;
@@ -543,6 +673,7 @@
 <article id="md-root"></article>
 <section id="md-doc-comments"></section>
 <button id="md-selection-comment-pill" type="button">💬 Comment</button>
+<div id="md-comment-popover" role="dialog" aria-label="Inline Comment"></div>
 <script src="./marked.min.js"></script>
 <script src="./mermaid.min.js"></script>
 <script>
@@ -1513,19 +1644,43 @@
   function extractAnchorParts(anchor) {
     const raw = String(anchor || '').trim();
     if (!raw) return { headingPart: '', quotePart: '' };
-    const sepIdx = raw.indexOf(' — ');
     let headingPart = '';
     let quotePart = '';
-    if (sepIdx >= 0) {
-      headingPart = raw.slice(0, sepIdx).trim();
-      quotePart = raw.slice(sepIdx + 3).trim();
-    } else if (raw.startsWith('"') || raw.startsWith('«')) {
+    // Match trailing ` — "..."` (or smart quotes / guillemets) so headings containing ` — ` stay intact.
+    const trailingQuoteMatch = raw.match(/^(.*)\s+—\s+(["“«][\s\S]+)$/);
+    if (trailingQuoteMatch) {
+      headingPart = trailingQuoteMatch[1].trim();
+      quotePart = trailingQuoteMatch[2].trim();
+    } else if (raw.startsWith('"') || raw.startsWith('“') || raw.startsWith('«')) {
       quotePart = raw;
     } else {
-      headingPart = raw;
+      const lastQuoteDash = Math.max(raw.lastIndexOf(' — "'), raw.lastIndexOf(' — “'), raw.lastIndexOf(' — «'));
+      if (lastQuoteDash >= 0) {
+        headingPart = raw.slice(0, lastQuoteDash).trim();
+        quotePart = raw.slice(lastQuoteDash + 3).trim();
+      } else {
+        headingPart = raw;
+      }
     }
-    quotePart = quotePart.replace(/^["“«]+/, '').replace(/["”»]+$/, '').replace(/…+$/, '').replace(/\.{3,}$/, '').trim();
+    quotePart = quotePart.replace(/^["“«']+/, '').replace(/["”»']+$/, '').replace(/…+$/, '').replace(/\.{3,}$/, '').trim();
     return { headingPart: headingPart, quotePart: quotePart };
+  }
+
+  function closestBlockElement(node) {
+    const el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+    if (!el || !el.closest) return null;
+    return el.closest('p, li, td, th, div, h1, h2, h3, h4, h5, h6, blockquote, pre, tr');
+  }
+
+  function normalizeForFuzzyMatch(str) {
+    return String(str || '')
+      .replace(/[“”„«»]/g, '"')
+      .replace(/[‘’]/g, "'")
+      .replace(/[–—]/g, '-')
+      .replace(/[`*_~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
   }
 
   function collectTextNodes(container) {
@@ -1536,7 +1691,7 @@
         const p = node.parentElement;
         if (!p) return NodeFilter.FILTER_REJECT;
         const tag = p.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || p.closest('.puml-embed-canvas') || p.closest('.md-inline-pin-badge')) {
+        if (tag === 'SCRIPT' || tag === 'STYLE' || p.closest('.puml-embed-canvas') || p.closest('.md-inline-pin-badge') || p.closest('.md-margin-comment-pip')) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -1547,19 +1702,29 @@
     return nodes;
   }
 
-  function findQuoteRangeInNodes(textNodes, needleRaw) {
-    const needle = String(needleRaw || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (!needle || needle.length < 2 || !textNodes.length) return null;
-
-    // Build whitespace-normalized combined text mapped back to (node, offset).
+  function buildCombinedTextMap(textNodes, fuzzyFold) {
     let combined = '';
     const map = [];
     let lastWasSpace = true;
+    let prevBlock = null;
     for (let i = 0; i < textNodes.length; i++) {
       const node = textNodes[i];
+      const block = closestBlockElement(node);
+      if (prevBlock && block && prevBlock !== block && !lastWasSpace) {
+        combined += ' ';
+        map.push({ node: node, offset: 0, isVirtual: true });
+        lastWasSpace = true;
+      }
+      prevBlock = block;
       const val = node.nodeValue;
       for (let j = 0; j < val.length; j++) {
-        const ch = val[j];
+        let ch = val[j];
+        if (fuzzyFold) {
+          if (ch === '“' || ch === '”' || ch === '„' || ch === '«' || ch === '»') ch = '"';
+          else if (ch === '‘' || ch === '’') ch = "'";
+          else if (ch === '–' || ch === '—') ch = '-';
+          else if (ch === '`' || ch === '*' || ch === '_' || ch === '~') continue;
+        }
         if (/\s/.test(ch)) {
           if (!lastWasSpace) {
             combined += ' ';
@@ -1573,13 +1738,16 @@
         }
       }
     }
-    const idx = combined.indexOf(needle);
-    if (idx < 0) return null;
-    const endIdx = idx + needle.length - 1;
-    if (!map[idx] || !map[endIdx]) return null;
+    return { combined: combined, map: map };
+  }
+
+  function rangeFromMapSlice(map, startIdx, endIdx) {
+    while (startIdx <= endIdx && map[startIdx] && map[startIdx].isVirtual) startIdx++;
+    while (endIdx >= startIdx && map[endIdx] && map[endIdx].isVirtual) endIdx--;
+    if (startIdx > endIdx || !map[startIdx] || !map[endIdx]) return null;
     const range = document.createRange();
     try {
-      range.setStart(map[idx].node, map[idx].offset);
+      range.setStart(map[startIdx].node, map[startIdx].offset);
       range.setEnd(map[endIdx].node, map[endIdx].offset + 1);
       return range;
     } catch (_) {
@@ -1587,8 +1755,95 @@
     }
   }
 
-  function findQuoteRangeInRoot(root, headingPart, quotePart) {
-    if (!root || !quotePart) return null;
+  function pickBestMatchByContext(combined, matches, prefix, suffix) {
+    if (matches.length === 1) return matches[0];
+    const pNorm = normalizeForFuzzyMatch(prefix);
+    const sNorm = normalizeForFuzzyMatch(suffix);
+    if (!pNorm && !sNorm) return matches[0];
+    let bestIdx = matches[0];
+    let bestScore = -1;
+    for (let i = 0; i < matches.length; i++) {
+      const start = matches[i].idx;
+      const end = start + matches[i].len;
+      let score = 0;
+      if (pNorm) {
+        const before = combined.slice(Math.max(0, start - pNorm.length - 8), start);
+        if (before.endsWith(pNorm)) score += 100;
+        else if (before.includes(pNorm.slice(-Math.min(12, pNorm.length)))) score += 40;
+      }
+      if (sNorm) {
+        const after = combined.slice(end, Math.min(combined.length, end + sNorm.length + 8));
+        if (after.startsWith(sNorm)) score += 100;
+        else if (after.includes(sNorm.slice(0, Math.min(12, sNorm.length)))) score += 40;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = matches[i];
+      }
+    }
+    return bestIdx;
+  }
+
+  function findQuoteRangeInNodes(textNodes, needleRaw, prefix, suffix) {
+    const cleanNeedle = String(needleRaw || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cleanNeedle || cleanNeedle.length < 2 || !textNodes.length) return null;
+
+    // 1. Exact whitespace-normalized match (with virtual block separators)
+    const exactData = buildCombinedTextMap(textNodes, false);
+    const exactMatches = [];
+    let pos = exactData.combined.indexOf(cleanNeedle, 0);
+    while (pos >= 0 && exactMatches.length < 20) {
+      exactMatches.push({ idx: pos, len: cleanNeedle.length });
+      pos = exactData.combined.indexOf(cleanNeedle, pos + 1);
+    }
+    if (exactMatches.length > 0) {
+      const chosen = pickBestMatchByContext(exactData.combined, exactMatches, prefix, suffix);
+      const r = rangeFromMapSlice(exactData.map, chosen.idx, chosen.idx + chosen.len - 1);
+      if (r) return { range: r, isFuzzy: false };
+    }
+
+    // 2. Punctuation/smart-quote folded match
+    const foldedNeedle = normalizeForFuzzyMatch(needleRaw);
+    const fuzzyData = buildCombinedTextMap(textNodes, true);
+    if (foldedNeedle.length >= 2) {
+      const foldedMatches = [];
+      pos = fuzzyData.combined.indexOf(foldedNeedle, 0);
+      while (pos >= 0 && foldedMatches.length < 20) {
+        foldedMatches.push({ idx: pos, len: foldedNeedle.length });
+        pos = fuzzyData.combined.indexOf(foldedNeedle, pos + 1);
+      }
+      if (foldedMatches.length > 0) {
+        const chosen = pickBestMatchByContext(fuzzyData.combined, foldedMatches, prefix, suffix);
+        const r = rangeFromMapSlice(fuzzyData.map, chosen.idx, chosen.idx + chosen.len - 1);
+        if (r) return { range: r, isFuzzy: false };
+      }
+    }
+
+    // 3. Fuzzy window fallback (if paragraph was slightly edited)
+    if (foldedNeedle.length >= 28) {
+      const winLen = Math.min(36, Math.floor(foldedNeedle.length * 0.6));
+      const candidates = [
+        foldedNeedle.slice(0, winLen),
+        foldedNeedle.slice(Math.floor((foldedNeedle.length - winLen) / 2), Math.floor((foldedNeedle.length - winLen) / 2) + winLen),
+        foldedNeedle.slice(foldedNeedle.length - winLen)
+      ];
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i].trim();
+        if (c.length < 18) continue;
+        const idx = fuzzyData.combined.indexOf(c);
+        if (idx >= 0) {
+          const r = rangeFromMapSlice(fuzzyData.map, idx, idx + c.length - 1);
+          if (r) return { range: r, isFuzzy: true };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function findQuoteRangeInRoot(root, headingPart, quotePart, quoteText, quotePrefix, quoteSuffix) {
+    const primaryNeedle = String(quoteText || quotePart || '').trim();
+    if (!root || !primaryNeedle) return null;
     if (headingPart) {
       const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'));
       const wantH = headingPart.toLowerCase();
@@ -1603,15 +1858,183 @@
           sectionNodes.push.apply(sectionNodes, collectTextNodes(sib));
           sib = sib.nextElementSibling;
         }
-        const sectionRange = findQuoteRangeInNodes(sectionNodes, quotePart);
-        if (sectionRange) return sectionRange;
+        const sectionRes = findQuoteRangeInNodes(sectionNodes, primaryNeedle, quotePrefix, quoteSuffix);
+        if (sectionRes) return sectionRes;
       }
     }
-    return findQuoteRangeInNodes(collectTextNodes(root), quotePart);
+    return findQuoteRangeInNodes(collectTextNodes(root), primaryNeedle, quotePrefix, quoteSuffix);
   }
+
+  const commentPopover = document.getElementById('md-comment-popover');
+  let unmatchedOpenCommentIDs = new Set();
+
+  function hideCommentPopover() {
+    if (commentPopover) {
+      commentPopover.style.display = 'none';
+      commentPopover.innerHTML = '';
+    }
+  }
+
+  function openCommentPopoverForThread(thread, anchorRect, isOutdated) {
+    if (!commentPopover || !thread) return;
+    commentPopover.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'md-pop-head';
+
+    const state = isOutdated ? 'outdated' : String(thread.state || thread.status || 'pending').toLowerCase();
+    const stateBadge = document.createElement('span');
+    stateBadge.className = 'doc-comment-badge doc-comment-state-' + state;
+    stateBadge.textContent = state.toUpperCase();
+    head.appendChild(stateBadge);
+
+    const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+    if (msgs.length > 0) {
+      const authorEl = document.createElement('span');
+      authorEl.className = 'doc-comment-author';
+      authorEl.textContent = msgs[0].author || 'reviewer';
+      head.appendChild(authorEl);
+      const tsText = formatCommentTimestamp(msgs[0].createdAt);
+      if (tsText) {
+        const timeEl = document.createElement('span');
+        timeEl.className = 'doc-comment-time';
+        timeEl.textContent = tsText;
+        head.appendChild(timeEl);
+      }
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'md-pop-close';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', hideCommentPopover);
+    head.appendChild(closeBtn);
+    commentPopover.appendChild(head);
+
+    if (msgs.length > 0) {
+      const body = document.createElement('div');
+      body.className = 'md-pop-body';
+      body.textContent = msgs[0].body || '';
+      commentPopover.appendChild(body);
+      if (msgs.length > 1) {
+        const replies = document.createElement('div');
+        replies.className = 'md-pop-replies';
+        msgs.slice(1).forEach(function (m) {
+          const r = document.createElement('div');
+          r.style.marginTop = '4px';
+          const rts = formatCommentTimestamp(m.createdAt);
+          r.textContent = (m.author || 'reviewer') + (rts ? ' (' + rts + ')' : '') + ': ' + (m.body || '');
+          replies.appendChild(r);
+        });
+        commentPopover.appendChild(replies);
+      }
+    }
+
+    const replyRow = document.createElement('div');
+    replyRow.className = 'md-pop-reply-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'md-pop-reply-input';
+    input.placeholder = 'Reply…';
+    const submitReply = function () {
+      const text = input.value.trim();
+      if (!text) return;
+      postHostMessage('commentAction', { action: 'reply', threadId: thread.id, body: text });
+      input.value = '';
+      hideCommentPopover();
+    };
+    input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        submitReply();
+      } else if (ev.key === 'Escape') {
+        hideCommentPopover();
+      }
+    });
+    const replyBtn = document.createElement('button');
+    replyBtn.type = 'button';
+    replyBtn.className = 'puml-embed-btn';
+    replyBtn.textContent = 'Reply';
+    replyBtn.addEventListener('click', submitReply);
+    replyRow.appendChild(input);
+    replyRow.appendChild(replyBtn);
+    commentPopover.appendChild(replyRow);
+
+    const actions = document.createElement('div');
+    actions.className = 'md-pop-actions';
+    if (thread.status === 'open') {
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'puml-embed-btn';
+      sendBtn.textContent = 'Send to Chat';
+      sendBtn.addEventListener('click', function () {
+        postHostMessage('commentAction', { action: 'send', threadId: thread.id });
+        hideCommentPopover();
+      });
+      actions.appendChild(sendBtn);
+
+      const resBtn = document.createElement('button');
+      resBtn.type = 'button';
+      resBtn.className = 'puml-embed-btn';
+      resBtn.textContent = 'Resolve';
+      resBtn.addEventListener('click', function () {
+        postHostMessage('commentAction', { action: 'resolve', threadId: thread.id });
+        hideCommentPopover();
+      });
+      actions.appendChild(resBtn);
+    }
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'puml-embed-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', function () {
+      postHostMessage('commentAction', { action: 'delete', threadId: thread.id });
+      hideCommentPopover();
+    });
+    actions.appendChild(delBtn);
+
+    const footBtn = document.createElement('button');
+    footBtn.type = 'button';
+    footBtn.className = 'puml-embed-btn';
+    footBtn.style.marginLeft = 'auto';
+    footBtn.textContent = '↓ Footer';
+    footBtn.addEventListener('click', function () {
+      hideCommentPopover();
+      const container = document.getElementById('md-doc-comments');
+      if (!container) return;
+      const cardEl = container.querySelector('[data-comment-id="' + thread.id + '"]');
+      (cardEl || container).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    actions.appendChild(footBtn);
+    commentPopover.appendChild(actions);
+
+    commentPopover.style.display = 'block';
+    const popW = Math.min(340, window.innerWidth - 24);
+    const popH = Math.min(commentPopover.offsetHeight || 220, 420);
+    let left = anchorRect.right + 12;
+    if (left + popW > window.innerWidth - 12) {
+      left = Math.max(12, Math.min(window.innerWidth - popW - 12, anchorRect.left));
+    }
+    let top = anchorRect.bottom + 8;
+    if (top + popH > window.innerHeight - 12) {
+      top = Math.max(12, anchorRect.top - popH - 8);
+    }
+    commentPopover.style.left = left + 'px';
+    commentPopover.style.top = top + 'px';
+  }
+
+  document.addEventListener('mousedown', function (ev) {
+    if (!commentPopover || commentPopover.style.display === 'none') return;
+    if (commentPopover.contains(ev.target)) return;
+    if (ev.target.closest && (ev.target.closest('mark.md-comment-highlight') || ev.target.closest('.md-margin-comment-pip'))) return;
+    hideCommentPopover();
+  });
 
   function unwrapCommentHighlights(root) {
     if (!root) return;
+    hideCommentPopover();
+    root.querySelectorAll('.md-margin-comment-pip').forEach(function (pip) { pip.remove(); });
+    root.querySelectorAll('.md-margin-pip-host').forEach(function (el) { el.classList.remove('md-margin-pip-host'); });
     const marks = Array.from(root.querySelectorAll('mark.md-comment-highlight'));
     marks.forEach(function (mark) {
       const parent = mark.parentNode;
@@ -1622,7 +2045,7 @@
     });
   }
 
-  function wrapRangeWithHighlight(range, thread) {
+  function wrapRangeWithHighlight(range, thread, isFuzzy) {
     if (!range) return null;
     const startNode = range.startContainer;
     const endNode = range.endContainer;
@@ -1634,61 +2057,72 @@
       tipParts.push((firstMsg.author || 'reviewer') + (ts ? ' · ' + ts : ''));
       if (firstMsg.body) tipParts.push(firstMsg.body);
     }
+    if (isFuzzy) tipParts.push('(approximate match — passage was edited)');
     const tooltip = tipParts.join('\n');
 
     const attachMarkHandlers = function (mark) {
-      mark.className = 'md-comment-highlight is-' + state;
+      mark.className = 'md-comment-highlight is-' + state + (isFuzzy ? ' is-fuzzy' : '');
       if (thread.id) mark.setAttribute('data-comment-id', thread.id);
       if (tooltip) mark.title = tooltip;
       mark.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        const container = document.getElementById('md-doc-comments');
-        if (!container) return;
-        const cardEl = container.querySelector('[data-comment-id="' + thread.id + '"]');
-        if (cardEl) {
-          cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          cardEl.style.boxShadow = '0 0 0 2px #d97706';
-          setTimeout(function () { cardEl.style.boxShadow = ''; }, 1600);
-        } else {
-          container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        openCommentPopoverForThread(thread, mark.getBoundingClientRect(), false);
       });
     };
 
+    let firstMark = null;
     if (startNode === endNode && startNode.nodeType === 3) {
       try {
         const mark = document.createElement('mark');
         attachMarkHandlers(mark);
         range.surroundContents(mark);
-        return mark;
+        firstMark = mark;
       } catch (_) {
         return null;
       }
+    } else {
+      const targets = [];
+      const rootAncestor = range.commonAncestorContainer;
+      const walker = document.createTreeWalker(rootAncestor, NodeFilter.SHOW_TEXT, null);
+      let n;
+      while ((n = walker.nextNode())) {
+        if (n.parentElement && (n.parentElement.closest('mark.md-comment-highlight') || n.parentElement.closest('.puml-embed-canvas'))) continue;
+        if (!range.intersectsNode(n)) continue;
+        const s = (n === startNode) ? range.startOffset : 0;
+        const e = (n === endNode) ? range.endOffset : n.nodeValue.length;
+        if (e > s) targets.push({ node: n, start: s, end: e });
+      }
+      targets.forEach(function (seg) {
+        try {
+          const segRange = document.createRange();
+          segRange.setStart(seg.node, seg.start);
+          segRange.setEnd(seg.node, seg.end);
+          const mark = document.createElement('mark');
+          attachMarkHandlers(mark);
+          segRange.surroundContents(mark);
+          if (!firstMark) firstMark = mark;
+        } catch (_) {}
+      });
     }
 
-    const targets = [];
-    const rootAncestor = range.commonAncestorContainer;
-    const walker = document.createTreeWalker(rootAncestor, NodeFilter.SHOW_TEXT, null);
-    let n;
-    let firstMark = null;
-    while ((n = walker.nextNode())) {
-      if (n.parentElement && (n.parentElement.closest('mark.md-comment-highlight') || n.parentElement.closest('.puml-embed-canvas'))) continue;
-      if (!range.intersectsNode(n)) continue;
-      const s = (n === startNode) ? range.startOffset : 0;
-      const e = (n === endNode) ? range.endOffset : n.nodeValue.length;
-      if (e > s) targets.push({ node: n, start: s, end: e });
+    // Add subtle right-margin comment pip beside the commented block
+    if (firstMark) {
+      const hostBlock = closestBlockElement(firstMark);
+      if (hostBlock && !hostBlock.querySelector('.md-margin-comment-pip[data-comment-id="' + thread.id + '"]')) {
+        hostBlock.classList.add('md-margin-pip-host');
+        const pip = document.createElement('button');
+        pip.type = 'button';
+        pip.className = 'md-margin-comment-pip' + (state === 'sent' ? ' is-sent' : '');
+        pip.setAttribute('data-comment-id', thread.id || '');
+        pip.textContent = '💬';
+        pip.title = tooltip || 'Open inline comment';
+        pip.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          openCommentPopoverForThread(thread, pip.getBoundingClientRect(), false);
+        });
+        hostBlock.appendChild(pip);
+      }
     }
-    targets.forEach(function (seg) {
-      try {
-        const segRange = document.createRange();
-        segRange.setStart(seg.node, seg.start);
-        segRange.setEnd(seg.node, seg.end);
-        const mark = document.createElement('mark');
-        attachMarkHandlers(mark);
-        segRange.surroundContents(mark);
-        if (!firstMark) firstMark = mark;
-      } catch (_) {}
-    });
     return firstMark;
   }
 
@@ -1696,18 +2130,23 @@
     const root = document.getElementById('md-root');
     if (!root) return;
     unwrapCommentHighlights(root);
+    unmatchedOpenCommentIDs = new Set();
     document.querySelectorAll('.md-inline-pin-badge').forEach(function (el) {
       el.style.display = showCommentHighlights ? '' : 'none';
     });
-    if (!showCommentHighlights) return;
 
     cachedFileCommentThreads.forEach(function (t) {
       if (t.status !== 'open' || t.kind === 'file') return;
       const parts = extractAnchorParts(t.targetAnchor);
-      if (!parts.quotePart) return;
-      const range = findQuoteRangeInRoot(root, parts.headingPart, parts.quotePart);
-      if (range) {
-        wrapRangeWithHighlight(range, t);
+      const quoteCandidate = t.quoteText || parts.quotePart;
+      if (!quoteCandidate) return;
+      const matchRes = findQuoteRangeInRoot(root, parts.headingPart, parts.quotePart, t.quoteText, t.quotePrefix, t.quoteSuffix);
+      if (matchRes && matchRes.range) {
+        if (showCommentHighlights) {
+          wrapRangeWithHighlight(matchRes.range, t, matchRes.isFuzzy);
+        }
+      } else if (t.id) {
+        unmatchedOpenCommentIDs.add(t.id);
       }
     });
   }
@@ -1720,6 +2159,7 @@
   window.scrollToCommentQuote = function (anchor, threadId) {
     const root = document.getElementById('md-root');
     if (!root) return false;
+    const thread = threadId ? cachedFileCommentThreads.find(function (t) { return t.id === threadId; }) : null;
     if (threadId) {
       const existing = root.querySelector('mark.md-comment-highlight[data-comment-id="' + threadId + '"]');
       if (existing) {
@@ -1732,9 +2172,10 @@
       }
     }
     const parts = extractAnchorParts(anchor);
-    if (parts.quotePart) {
-      const range = findQuoteRangeInRoot(root, parts.headingPart, parts.quotePart);
-      if (range) {
+    if (parts.quotePart || (thread && thread.quoteText)) {
+      const matchRes = findQuoteRangeInRoot(root, parts.headingPart, parts.quotePart, thread ? thread.quoteText : null, thread ? thread.quotePrefix : null, thread ? thread.quoteSuffix : null);
+      if (matchRes && matchRes.range) {
+        const range = matchRes.range;
         const el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
         const block = el && el.closest ? (el.closest('p, li, td, th, blockquote, pre, h1, h2, h3, h4, h5, h6') || el) : el;
         if (block && block.scrollIntoView) {
@@ -1809,6 +2250,9 @@
   // --- Floating selection Comment pill ---
   const selPill = document.getElementById('md-selection-comment-pill');
   let activeSelectionAnchor = '';
+  let activeSelectionQuoteText = '';
+  let activeSelectionPrefix = '';
+  let activeSelectionSuffix = '';
 
   function nearestHeadingText(node) {
     let cur = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
@@ -1827,6 +2271,27 @@
 
   function hideSelectionPill() {
     if (selPill) selPill.style.display = 'none';
+  }
+
+  function captureSelectionSurroundingContext(range) {
+    try {
+      const host = closestBlockElement(range.startContainer) || document.getElementById('md-root');
+      if (!host) return { prefix: '', suffix: '' };
+      const preRange = document.createRange();
+      preRange.selectNodeContents(host);
+      preRange.setEnd(range.startContainer, range.startOffset);
+      const preStr = String(preRange.toString() || '').replace(/\s+/g, ' ');
+      const prefix = preStr.length > 40 ? preStr.slice(-40) : preStr;
+
+      const postRange = document.createRange();
+      postRange.selectNodeContents(host);
+      postRange.setStart(range.endContainer, range.endOffset);
+      const postStr = String(postRange.toString() || '').replace(/\s+/g, ' ');
+      const suffix = postStr.length > 40 ? postStr.slice(0, 40) : postStr;
+      return { prefix: prefix.trim(), suffix: suffix.trim() };
+    } catch (_) {
+      return { prefix: '', suffix: '' };
+    }
   }
 
   function updateSelectionPill() {
@@ -1848,6 +2313,10 @@
       return;
     }
     const snippet = text.length > 72 ? text.slice(0, 72) + '…' : text;
+    activeSelectionQuoteText = text.length > 600 ? text.slice(0, 600) : text;
+    const ctx = captureSelectionSurroundingContext(range);
+    activeSelectionPrefix = ctx.prefix;
+    activeSelectionSuffix = ctx.suffix;
     const heading = nearestHeadingText(range.startContainer);
     activeSelectionAnchor = heading ? (heading + ' — "' + snippet + '"') : ('"' + snippet + '"');
     const rect = range.getBoundingClientRect();
@@ -1864,6 +2333,7 @@
   document.addEventListener('keyup', function (e) {
     if (e.key === 'Escape') {
       hideSelectionPill();
+      hideCommentPopover();
       return;
     }
     setTimeout(updateSelectionPill, 20);
@@ -1879,7 +2349,13 @@
       e.stopPropagation();
       const anchor = activeSelectionAnchor || 'Document selection';
       hideSelectionPill();
-      postHostMessage('commentAnchor', { kind: 'markdown_section', anchor: anchor });
+      postHostMessage('commentAnchor', {
+        kind: 'markdown_section',
+        anchor: anchor,
+        quoteText: activeSelectionQuoteText,
+        quotePrefix: activeSelectionPrefix,
+        quoteSuffix: activeSelectionSuffix
+      });
     });
   }
 
@@ -1939,7 +2415,7 @@
         if (t.status !== 'open' || t.kind === 'file') return;
         const anchorRaw = String(t.targetAnchor || '').trim();
         if (!anchorRaw) return;
-        const headingPart = anchorRaw.split(' — ')[0].trim().toLowerCase();
+        const headingPart = extractAnchorParts(anchorRaw).headingPart.toLowerCase();
         if (!headingPart) return;
 
         let targetHost = null;
@@ -1984,6 +2460,9 @@
       });
     }
 
+    // Run inline highlights first so footer cards can reflect OUTDATED status for unmatched quotes.
+    applyInlineCommentHighlights();
+
     if (threads.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'doc-comments-empty';
@@ -2009,6 +2488,14 @@
       stateBadge.className = 'doc-comment-badge doc-comment-state-' + state;
       stateBadge.textContent = state.toUpperCase();
       meta.appendChild(stateBadge);
+
+      if (t.id && unmatchedOpenCommentIDs.has(t.id)) {
+        const outBadge = document.createElement('span');
+        outBadge.className = 'doc-comment-badge doc-comment-state-outdated';
+        outBadge.textContent = 'OUTDATED';
+        outBadge.title = 'The quoted passage could not be located in the current document text.';
+        meta.appendChild(outBadge);
+      }
 
       if (t.targetAnchor) {
         const anchorEl = document.createElement('button');
@@ -2101,8 +2588,6 @@
       card.appendChild(actions);
       container.appendChild(card);
     });
-
-    applyInlineCommentHighlights();
   };
 })();
 </script>

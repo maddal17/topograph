@@ -108,6 +108,7 @@ struct InspectorPanelView: View {
                         case .swagger, .mermaid, .likeC4:
                             documentSummaryInspectorView
                         }
+                        LocalReferencesInspectorSection(viewModel: viewModel)
                     }
                 }
             }

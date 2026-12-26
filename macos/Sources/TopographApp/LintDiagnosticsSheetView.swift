@@ -7,6 +7,7 @@ struct LintDiagnosticsSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var severityFilter: WorkspaceLintSeverity? = nil
+    @State private var driftOnlyFilter: Bool = false
     @State private var searchQuery: String = ""
 
     private var theme: StudioThemeColors {
@@ -21,6 +22,9 @@ struct LintDiagnosticsSheetView: View {
         guard let report else { return [] }
         let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return report.issues.filter { issue in
+            if driftOnlyFilter && !issue.ruleID.hasPrefix("drift.") {
+                return false
+            }
             if let filter = severityFilter, issue.severity != filter {
                 return false
             }
@@ -142,11 +146,45 @@ struct LintDiagnosticsSheetView: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
+        let driftCount = report?.issues.filter { $0.ruleID.hasPrefix("drift.") }.count ?? 0
+        return HStack(spacing: 8) {
             severityChip(title: "All", count: report?.issues.count ?? 0, target: nil, color: theme.accent)
             severityChip(title: "Errors", count: report?.errorCount ?? 0, target: .error, color: .red)
             severityChip(title: "Warnings", count: report?.warningCount ?? 0, target: .warning, color: theme.accentAmber)
             severityChip(title: "Info", count: report?.infoCount ?? 0, target: .info, color: .cyan)
+
+            Button {
+                driftOnlyFilter.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Drift")
+                    Text("\(driftCount)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                }
+                .font(.system(size: 11, weight: driftOnlyFilter ? .semibold : .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(driftOnlyFilter ? Color.purple.opacity(0.18) : theme.controlBackground)
+                .foregroundStyle(driftOnlyFilter ? Color.purple : theme.secondaryText)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cornerRadius)
+                        .stroke(driftOnlyFilter ? Color.purple.opacity(0.45) : theme.hairline, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+
+            if driftCount > 0 {
+                Button {
+                    viewModel.createGhostCommentsFromDriftIssues()
+                } label: {
+                    Label("Ghost Comments", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Create AI ghost review comments from drift warnings")
+            }
 
             Spacer(minLength: 8)
 

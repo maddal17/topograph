@@ -42,6 +42,13 @@ struct StudioMainWindowView: View {
                             .frame(height: 1)
                     }
 
+                    if !viewModel.isCompareModeActive, let aiReview = viewModel.activeFileAIEditReview {
+                        aiEditReviewBanner(aiReview)
+                        Rectangle()
+                            .fill(theme.hairline)
+                            .frame(height: 1)
+                    }
+
                     GeometryReader { geo in
                         mainContentLayout(width: geo.size.width, height: geo.size.height)
                     }
@@ -88,6 +95,12 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isRebaseWizardPresented) {
             RebaseWizardSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isBranchReadinessPresented) {
+            BranchReadinessSheetView(viewModel: viewModel)
+        }
+        .sheet(item: $viewModel.pendingSaveChatArtifact) { req in
+            SaveChatArtifactSheetView(viewModel: viewModel, request: req)
+        }
         .sheet(isPresented: $viewModel.isQuickBranchSwitcherPresented) {
             QuickBranchSwitcherSheetView(viewModel: viewModel)
         }
@@ -112,6 +125,44 @@ struct StudioMainWindowView: View {
                 viewModel.refreshMarkdownWalkthroughBlocks()
             }
         }
+    }
+
+    private func aiEditReviewBanner(_ review: AIEditReviewSnapshot) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(theme.accent)
+            Text("AI updated \(review.fileURL.lastPathComponent)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(theme.primaryText)
+            Text("+\(review.addedLines) / -\(review.removedLines) lines")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(theme.accent.opacity(0.14))
+                .foregroundStyle(theme.accent)
+                .clipShape(Capsule())
+            Spacer()
+            Button("Review Diff") {
+                viewModel.reviewActiveFileAIEditDiff()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Button("Accept") {
+                viewModel.acceptActiveFileAIEditReview()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(theme.accentNominal)
+            .controlSize(.small)
+            Button("Revert") {
+                viewModel.revertActiveFileAIEditReview()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(theme.accent.opacity(0.08))
     }
 
     // MARK: - Dynamic 4-Pane Split Layout
@@ -230,7 +281,7 @@ struct StudioMainWindowView: View {
             ActivityBarIconButton(
                 systemImage: "bubble.left.and.text.bubble.right",
                 isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .sessions,
-                badgeCount: viewModel.branchChats.count + viewModel.agentSessions.count,
+                badgeCount: viewModel.detachedChats.count + viewModel.branchChats.count,
                 theme: theme,
                 tooltip: "Chats — Branch Chats & Agent Sessions"
             ) {
@@ -281,14 +332,16 @@ struct StudioMainWindowView: View {
                 viewModel.toggleActivityTab(.git)
             }
 
-            ActivityBarIconButton(
-                systemImage: "cylinder.split.1x2",
-                isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .database,
-                badgeCount: viewModel.pgDockerStatus.containerRunning ? viewModel.pgDockerStatus.databases.count : 0,
-                theme: theme,
-                tooltip: "Database Navigator — Local PostgreSQL (⇧⌘D)"
-            ) {
-                viewModel.toggleActivityTab(.database)
+            if viewModel.showDatabaseSidebarModule {
+                ActivityBarIconButton(
+                    systemImage: "cylinder.split.1x2",
+                    isActive: viewModel.isSidebarVisible && viewModel.sidebarTab == .database,
+                    badgeCount: viewModel.pgDockerStatus.containerRunning ? viewModel.pgDockerStatus.databases.count : 0,
+                    theme: theme,
+                    tooltip: "Database Navigator — Local PostgreSQL (⇧⌘D)"
+                ) {
+                    viewModel.toggleActivityTab(.database)
+                }
             }
 
             Spacer(minLength: 0)
@@ -2817,8 +2870,25 @@ struct StudioMainWindowView: View {
                         viewModel.beginInlineComment(kind: kind, anchor: anchor, sourceLine: nil)
                     }
                 },
+                onCommentAnchorDetailed: { kind, anchor, quoteText, quotePrefix, quoteSuffix in
+                    if kind == .file && anchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        viewModel.beginWholeFileComment()
+                    } else {
+                        viewModel.beginInlineComment(
+                            kind: kind,
+                            anchor: anchor,
+                            sourceLine: nil,
+                            quoteText: quoteText,
+                            quotePrefix: quotePrefix,
+                            quoteSuffix: quoteSuffix
+                        )
+                    }
+                },
                 onCommentAction: { action, threadID in
                     viewModel.handleMarkdownCommentAction(action: action, threadID: threadID)
+                },
+                onCommentReply: { threadID, replyBody in
+                    viewModel.replyToReviewThread(threadID: threadID, body: replyBody)
                 },
                 onZoomChangedFromViewport: { newZoom in
                     viewModel.zoomPercent = newZoom

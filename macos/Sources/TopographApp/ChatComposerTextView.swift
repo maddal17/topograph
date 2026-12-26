@@ -17,6 +17,7 @@ struct ChatComposerTextView: NSViewRepresentable {
     var onSubmit: () -> Void
     var onCmdSubmit: (() -> Void)? = nil
     var onEscape: (() -> Void)? = nil
+    var onPasteImageData: ((Data, String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -62,6 +63,9 @@ struct ChatComposerTextView: NSViewRepresentable {
         }
         textView.onEscape = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onEscape?()
+        }
+        textView.onPasteImageData = { [weak coordinator = context.coordinator] data, ext in
+            coordinator?.parent.onPasteImageData?(data, ext)
         }
         textView.hasEscapeHandler = (onEscape != nil)
 
@@ -146,7 +150,49 @@ final class ComposerNSTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onCmdSubmit: (() -> Void)?
     var onEscape: (() -> Void)?
+    var onPasteImageData: ((Data, String) -> Void)?
     var hasEscapeHandler: Bool = false
+
+    override func paste(_ sender: Any?) {
+        if let onPasteImageData {
+            let pb = NSPasteboard.general
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp"]
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                let imageURLs = urls.filter { imageExts.contains($0.pathExtension.lowercased()) }
+                if !imageURLs.isEmpty {
+                    var handled = false
+                    for url in imageURLs {
+                        if let data = try? Data(contentsOf: url) {
+                            onPasteImageData(data, url.pathExtension.lowercased())
+                            handled = true
+                        }
+                    }
+                    if handled { return }
+                }
+            }
+            let hasPlainText = (pb.string(forType: .string)?.isEmpty == false)
+            if !hasPlainText {
+                if let png = pb.data(forType: .png), !png.isEmpty {
+                    onPasteImageData(png, "png")
+                    return
+                }
+                if let tiff = pb.data(forType: .tiff),
+                   let rep = NSBitmapImageRep(data: tiff),
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    onPasteImageData(png, "png")
+                    return
+                }
+                if let img = pb.readObjects(forClasses: [NSImage.self], options: nil)?.first as? NSImage,
+                   let tiff = img.tiffRepresentation,
+                   let rep = NSBitmapImageRep(data: tiff),
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    onPasteImageData(png, "png")
+                    return
+                }
+            }
+        }
+        super.paste(sender)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 && hasEscapeHandler && !hasMarkedText() {

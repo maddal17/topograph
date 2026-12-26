@@ -111,6 +111,17 @@ struct BranchBannerBarView: View {
                 }
 
                 Button {
+                    viewModel.openBranchReadinessSheet()
+                } label: {
+                    Label("Readiness", systemImage: "checkmark.shield")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .pointingHandCursor()
+                .help("Inspect changed files, review comments, lint/drift warnings, and export stakeholder handoff bundle")
+
+                Button {
                     if let curInfo = viewModel.gitSnapshot.branchInfoList.first(where: { $0.isCurrent }) {
                         viewModel.pendingMergeBranch = curInfo
                     }
