@@ -1088,7 +1088,7 @@ extension StudioViewModel {
                     targetKind: draft.targetKind,
                     targetAnchor: draft.targetAnchor,
                     body: trimmed,
-                    author: "reviewer",
+                    author: currentCommentAuthorName,
                     isGhost: false
                 )
                 fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
@@ -1099,7 +1099,7 @@ extension StudioViewModel {
                 return
             }
         } else {
-            let msg = ReviewAnnotationMessage(author: "reviewer", body: trimmed)
+            let msg = ReviewAnnotationMessage(author: currentCommentAuthorName, body: trimmed)
             thread = ReviewAnnotationThread(
                 filePath: draft.filePath,
                 targetKind: draft.targetKind,
@@ -1190,17 +1190,11 @@ extension StudioViewModel {
                 return
             }
         }
-        if documentMode == .markdown && thread.targetKind == .markdownSection && !thread.targetAnchor.isEmpty {
-            let headingPart = thread.targetAnchor.components(separatedBy: " — ").first ?? thread.targetAnchor
-            let outline = MarkdownOutlineParser.parse(sourceCode)
-            if let idx = outline.headings.firstIndex(where: { $0.title.localizedCaseInsensitiveContains(headingPart) || headingPart.localizedCaseInsensitiveContains($0.title) }) {
-                if !isDiagramVisible {
-                    isDiagramVisible = true
-                }
-                markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: idx, title: outline.headings[idx].title))
-            } else {
-                markdownScrollTarget = MarkdownScrollTarget(kind: .heading(index: -1, title: headingPart))
+        if documentMode == .markdown && !thread.targetAnchor.isEmpty {
+            if !isDiagramVisible {
+                isDiagramVisible = true
             }
+            markdownScrollTarget = MarkdownScrollTarget(kind: .commentQuote(anchor: thread.targetAnchor, threadID: thread.id))
         }
     }
 
@@ -1294,5 +1288,263 @@ extension StudioViewModel {
 
     public func askBranchChatAboutElement(anchor: String) {
         beginInlineComment(kind: .diagramElement, anchor: anchor, sourceLine: nil)
+    }
+
+    // MARK: - Git Author, Comment Highlights & Reading Position Resume
+
+    public var currentCommentAuthorName: String {
+        if let cached = cachedGitAuthorName, !cached.isEmpty {
+            return cached
+        }
+        let resolved = GitService.currentUserName(repoRootURL: gitSnapshot.repoRootURL)
+        cachedGitAuthorName = resolved
+        return resolved
+    }
+
+    public func toggleDocumentCommentHighlights() {
+        showDocumentCommentHighlights.toggle()
+        if shouldPersistPreferences {
+            userDefaults.set(showDocumentCommentHighlights, forKey: Self.showDocumentCommentHighlightsKey)
+        }
+    }
+
+    public func recordMarkdownReadingPosition(scrollY: Double, scrollRatio: Double) {
+        guard let url = currentFileURL, documentMode == .markdown else { return }
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+        ReadingPositionStore.shared.savePosition(forCanonicalPath: canon, scrollY: scrollY, scrollRatio: scrollRatio)
+    }
+
+    public func recordCodeReadingLine(_ line: Int) {
+        guard let url = currentFileURL, line > 0 else { return }
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+        ReadingPositionStore.shared.savePosition(forCanonicalPath: canon, codeLine: line)
+    }
+
+    public func showResumedReadingBanner(_ text: String) {
+        resumedReadingBannerText = text
+        resumedReadingDismissTask?.cancel()
+        resumedReadingDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.resumedReadingBannerText = nil
+        }
+    }
+
+    public func dismissResumedReadingBanner() {
+        resumedReadingDismissTask?.cancel()
+        resumedReadingBannerText = nil
+    }
+
+    public func scrollResumedReadingToTop() {
+        dismissResumedReadingBanner()
+        markdownScrollToTopNonce = UUID()
+        if let url = currentFileURL {
+            ReadingPositionStore.shared.savePosition(
+                forCanonicalPath: WorkspaceScanner.canonicalPath(for: url),
+                scrollY: 0,
+                scrollRatio: 0,
+                codeLine: 1
+            )
+        }
+    }
+
+    // MARK: - Interactive Rebase Wizard
+
+    public func openRebaseWizard(forBranch branch: GitBranchInfo? = nil) {
+        guard isGitRepository, let repoRoot = gitSnapshot.repoRootURL else {
+            showTransientStatus("Open a Git workspace to rebase branches", isWarning: true)
+            return
+        }
+        if isBranchChatStreaming {
+            showTransientStatus("Stop the active Branch Chat turn before rebasing", isWarning: true)
+            return
+        }
+        let targetBranchName = branch?.name ?? gitSnapshot.branchName
+        let baseBranch = gitSnapshot.baseBranchName
+        guard targetBranchName != baseBranch else {
+            showTransientStatus("Switch to a feature branch to rebase onto \(baseBranch)", isWarning: true)
+            return
+        }
+
+        rebaseErrorMessage = nil
+        rebaseDropFiles = []
+        rebaseAutoStash = false
+        isRunningRebaseAction = true
+        isRebaseWizardPresented = true
+
+        Task { [weak self] in
+            if let branch, !branch.isCurrent {
+                let sw = await Task.detached(priority: .userInitiated) {
+                    GitService.checkoutBranch(branch.name, repoRootURL: repoRoot)
+                }.value
+                guard let self else { return }
+                if !sw.succeeded {
+                    self.isRunningRebaseAction = false
+                    self.rebaseErrorMessage = sw.displayMessage
+                    return
+                }
+            }
+            let info = await Task.detached(priority: .userInitiated) {
+                GitService.rebasePreflight(baseBranch: baseBranch, repoRootURL: repoRoot)
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            self.rebasePreflightInfo = info
+            self.isGitRebaseInProgress = info.isRebaseInProgress
+            self.rebaseConflictedFiles = info.conflictedFiles
+            self.rebaseAutoStash = info.uncommittedCount > 0
+            self.rebaseWizardStep = info.isRebaseInProgress ? .conflicts : .preflight
+        }
+    }
+
+    public func toggleRebaseDropFile(_ relativePath: String) {
+        if rebaseDropFiles.contains(relativePath) {
+            rebaseDropFiles.remove(relativePath)
+        } else {
+            rebaseDropFiles.insert(relativePath)
+        }
+    }
+
+    public func startRebaseFromWizard() {
+        guard let repoRoot = gitSnapshot.repoRootURL else { return }
+        let base = rebasePreflightInfo?.baseBranch ?? gitSnapshot.baseBranchName
+        let drops = Array(rebaseDropFiles)
+        let autoStash = rebaseAutoStash
+        rebaseErrorMessage = nil
+        isRunningRebaseAction = true
+
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.startRebaseOnBase(
+                    baseBranch: base,
+                    dropBranchFiles: drops,
+                    autoStash: autoStash,
+                    repoRootURL: repoRoot
+                )
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            self.applyRebaseStepResult(res)
+        }
+    }
+
+    public func resolveRebaseConflictFromWizard(path: String, choice: GitConflictResolutionChoice) {
+        guard let repoRoot = gitSnapshot.repoRootURL else { return }
+        rebaseErrorMessage = nil
+        isRunningRebaseAction = true
+
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.resolveRebaseConflict(relativePath: path, choice: choice, repoRootURL: repoRoot)
+            }.value
+            let remaining = await Task.detached(priority: .userInitiated) {
+                GitService.conflictedFiles(repoRootURL: repoRoot)
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            if res.succeeded {
+                self.rebaseConflictedFiles = remaining
+                self.reloadActiveFileFromDiskIfClean()
+                self.refreshGitStatus()
+            } else {
+                self.rebaseErrorMessage = res.displayMessage
+            }
+        }
+    }
+
+    public func continueRebaseFromWizard() {
+        guard let repoRoot = gitSnapshot.repoRootURL else { return }
+        let base = rebasePreflightInfo?.baseBranch ?? gitSnapshot.baseBranchName
+        let drops = Array(rebaseDropFiles)
+        let popStash = rebaseDidStash
+        rebaseErrorMessage = nil
+        isRunningRebaseAction = true
+
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.continueRebase(
+                    baseBranch: base,
+                    dropBranchFiles: drops,
+                    popStashIfNeeded: popStash,
+                    repoRootURL: repoRoot
+                )
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            self.applyRebaseStepResult(res)
+        }
+    }
+
+    public func skipRebaseCommitFromWizard() {
+        guard let repoRoot = gitSnapshot.repoRootURL else { return }
+        let base = rebasePreflightInfo?.baseBranch ?? gitSnapshot.baseBranchName
+        let drops = Array(rebaseDropFiles)
+        let popStash = rebaseDidStash
+        rebaseErrorMessage = nil
+        isRunningRebaseAction = true
+
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.skipRebaseCommit(
+                    baseBranch: base,
+                    dropBranchFiles: drops,
+                    popStashIfNeeded: popStash,
+                    repoRootURL: repoRoot
+                )
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            self.applyRebaseStepResult(res)
+        }
+    }
+
+    public func abortRebaseFromWizard() {
+        guard let repoRoot = gitSnapshot.repoRootURL else { return }
+        let popStash = rebaseDidStash
+        rebaseErrorMessage = nil
+        isRunningRebaseAction = true
+
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.abortRebase(popStashIfNeeded: popStash, repoRootURL: repoRoot)
+            }.value
+            guard let self else { return }
+            self.isRunningRebaseAction = false
+            if res.succeeded {
+                self.rebaseDidStash = false
+                self.isGitRebaseInProgress = false
+                self.rebaseConflictedFiles = []
+                self.isRebaseWizardPresented = false
+                self.reloadActiveFileFromDiskIfClean()
+                self.refreshWorkspaceTree(silent: true, runLint: false)
+                self.refreshGitStatus()
+                self.showTransientStatus("Rebase aborted — branch restored")
+            } else {
+                self.rebaseErrorMessage = res.displayMessage
+            }
+        }
+    }
+
+    private func applyRebaseStepResult(_ res: GitRebaseStepResult) {
+        rebaseDidStash = res.didStash
+        rebaseConflictedFiles = res.conflictedFiles
+        switch res.status {
+        case .completed:
+            isGitRebaseInProgress = false
+            rebaseWizardStep = .complete(res.message)
+            reloadActiveFileFromDiskIfClean()
+            refreshWorkspaceTree(silent: true, runLint: false)
+            refreshGitStatus()
+            showTransientStatus(res.message)
+        case .conflicts:
+            isGitRebaseInProgress = true
+            rebaseWizardStep = .conflicts
+            rebaseErrorMessage = res.message
+            reloadActiveFileFromDiskIfClean()
+            refreshGitStatus()
+        case .failed:
+            rebaseErrorMessage = res.message
+            refreshGitStatus()
+        }
     }
 }

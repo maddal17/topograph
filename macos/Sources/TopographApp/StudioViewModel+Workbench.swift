@@ -148,6 +148,35 @@ extension StudioViewModel {
         openInSecondarySplit(url)
     }
 
+    // MARK: - Inline Media Lightbox Overlay
+
+    public func openInlineMediaLightbox(_ item: MarkdownMediaItem, gallery: [MarkdownMediaItem] = [], startIndex: Int = 0) {
+        let vm = inlineMediaViewModel ?? MarkdownMediaWindowViewModel(renderService: renderService, appearanceTheme: appearanceTheme)
+        vm.appearanceTheme = appearanceTheme
+        vm.backdrop = .dark
+        vm.open(item: item, gallery: gallery, startIndex: startIndex)
+        if inlineMediaViewModel !== vm {
+            inlineMediaViewModel = vm
+        }
+    }
+
+    public func closeInlineMediaLightbox() {
+        inlineMediaViewModel?.clearOnClose()
+        inlineMediaViewModel = nil
+    }
+
+    public func popOutInlineMediaLightbox() {
+        guard let vm = inlineMediaViewModel, let item = vm.item else { return }
+        let gallery = vm.gallery
+        let idx = vm.currentIndex
+        closeInlineMediaLightbox()
+        if gallery.count > 1, let onGallery = onRequestOpenMediaGallery {
+            onGallery(item, gallery, idx)
+        } else {
+            onRequestOpenMediaLightbox?(item)
+        }
+    }
+
     public func swapPrimaryAndSecondarySplit() {
         guard let secondaryURL = secondarySplitFileURL else { return }
         let oldPrimary = currentFileURL

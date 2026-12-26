@@ -601,6 +601,9 @@ struct FolderSidebarView: View {
                                         || (viewModel.documentMode == .swagger && nodeDetectedMode == .jsonData)
                                         || (viewModel.documentMode == .jsonData && nodeDetectedMode == .swagger)),
                                 canCompareWithGitHead: canCompareHead,
+                                canRestoreToBase: viewModel.canRestoreFileToBaseBranch(url: entry.node.url),
+                                baseBranchName: viewModel.gitSnapshot.baseBranchName,
+                                canDiscardToHead: viewModel.canDiscardFileChangesToHead(url: entry.node.url),
                                 onSelect: {
                                     isTreeFocused = true
                                     viewModel.focusedTreeEntryID = entry.id
@@ -669,6 +672,12 @@ struct FolderSidebarView: View {
                                     if !entry.node.isDirectory {
                                         viewModel.openInSecondarySplit(entry.node.url)
                                     }
+                                },
+                                onRestoreToBase: {
+                                    viewModel.confirmAndRestoreFileToBaseBranch(url: entry.node.url)
+                                },
+                                onDiscardToHead: {
+                                    viewModel.confirmAndDiscardFileToHead(url: entry.node.url)
                                 }
                             )
                             .id(entry.id)
@@ -815,6 +824,9 @@ private struct FileTreeRowView: View {
     let openReviewCount: Int
     let canCompareWithActive: Bool
     let canCompareWithGitHead: Bool
+    let canRestoreToBase: Bool
+    let baseBranchName: String
+    let canDiscardToHead: Bool
     let onSelect: () -> Void
     let onDoubleClickNonEditable: () -> Void
     let onNewDiagramHere: (DiagramTemplate?) -> Void
@@ -833,6 +845,8 @@ private struct FileTreeRowView: View {
     let onTogglePin: () -> Void
     let onOpenInNewWindow: () -> Void
     let onOpenToSide: () -> Void
+    let onRestoreToBase: () -> Void
+    let onDiscardToHead: () -> Void
 
     @State private var isHovering = false
 
@@ -1146,6 +1160,19 @@ private struct FileTreeRowView: View {
                     if canCompareWithGitHead {
                         Button("Compare with Git HEAD") {
                             onCompareWithGitHead()
+                        }
+                    }
+                    Divider()
+                }
+                if canRestoreToBase || canDiscardToHead {
+                    if canRestoreToBase {
+                        Button("Restore to \(baseBranchName)…") {
+                            onRestoreToBase()
+                        }
+                    }
+                    if canDiscardToHead {
+                        Button("Discard Uncommitted Changes…") {
+                            onDiscardToHead()
                         }
                     }
                     Divider()

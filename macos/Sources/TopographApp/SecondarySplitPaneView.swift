@@ -120,10 +120,10 @@ struct SecondarySplitPaneView: View {
                     viewModel.openInSecondarySplit(url)
                 },
                 onOpenMediaLightbox: { item in
-                    viewModel.onRequestOpenMediaLightbox?(item)
+                    viewModel.openInlineMediaLightbox(item)
                 },
                 onOpenMediaGallery: { item, gallery, index in
-                    viewModel.onRequestOpenMediaGallery?(item, gallery, index)
+                    viewModel.openInlineMediaLightbox(item, gallery: gallery, startIndex: index)
                 },
                 onZoomChangedFromViewport: { zoomPercent = $0 },
                 onReloadRequested: { reloadNonce = UUID() },

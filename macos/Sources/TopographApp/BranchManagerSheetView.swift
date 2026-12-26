@@ -305,6 +305,14 @@ struct BranchManagerSheetView: View {
                     }
 
                     if !branch.isBaseBranch {
+                        Button("Rebase…") {
+                            dismiss()
+                            viewModel.openRebaseWizard(forBranch: branch)
+                        }
+                        .controlSize(.small)
+                        .disabled(viewModel.isRunningGitAction)
+                        .help("Rebase onto \(viewModel.gitSnapshot.baseBranchName) with selective keep/drop wizard")
+
                         Button("Merge…") {
                             viewModel.pendingMergeBranch = branch
                         }

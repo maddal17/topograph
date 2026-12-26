@@ -796,6 +796,128 @@ extension TestRunner {
         let afterClear = modelStore.chats(repoPath: snapRepo.path, branchName: "main").first(where: { $0.chatID == clearChat.chatID })
         try assertEqual(afterClear?.externalSessionID, nil, "clearMessages must reset externalSessionID")
 
+        // 29. GitService.currentUserName reads local repo user.name
+        let authorRepo = fm.temporaryDirectory.appendingPathComponent("TopographAuthorTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: authorRepo, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: authorRepo) }
+        _ = GitService.runGit(arguments: ["init", "-b", "main"], in: authorRepo)
+        _ = GitService.runGit(arguments: ["config", "user.name", "Alice Systems"], in: authorRepo)
+        _ = GitService.runGit(arguments: ["config", "user.email", "alice@example.com"], in: authorRepo)
+        try assertEqual(GitService.currentUserName(repoRootURL: authorRepo), "Alice Systems", "Must resolve Git user.name from local repo config")
+
+        // 30. ReadingPositionStore persistence & 500-entry LRU cap
+        let rpURL = fm.temporaryDirectory.appendingPathComponent("TopographRP-\(UUID().uuidString).json")
+        defer { try? fm.removeItem(at: rpURL) }
+        let rpStore1 = ReadingPositionStore(storageURL: rpURL)
+        rpStore1.savePosition(forCanonicalPath: "/tmp/doc.md", scrollY: 420.5, scrollRatio: 0.45, codeLine: 33)
+        rpStore1.flushNow()
+        let rpStore2 = ReadingPositionStore(storageURL: rpURL)
+        let loadedPos = rpStore2.position(forCanonicalPath: "/tmp/doc.md")
+        try assertEqual(loadedPos?.scrollY, 420.5, "ReadingPositionStore must persist scrollY across instances")
+        try assertEqual(loadedPos?.codeLine, 33, "ReadingPositionStore must persist codeLine across instances")
+        for i in 0..<520 {
+            rpStore2.savePosition(forCanonicalPath: "/tmp/f-\(i).md", scrollY: Double(i), scrollRatio: 0.1)
+        }
+        rpStore2.flushNow()
+        let rpData = try Data(contentsOf: rpURL)
+        let rpDict = try JSONDecoder().decode([String: ReadingPositionEntry].self, from: rpData)
+        try assertEqual(rpDict.count, ReadingPositionStore.maxEntries, "ReadingPositionStore must cap persisted entries at maxEntries")
+
+        // 31. WhiteboardDiffEngine detects added, removed, modified, and moved Draw.io cells
+        let wbBase = """
+        <mxfile host="Topograph"><diagram id="d1" name="Page-1"><mxGraphModel><root>
+          <mxCell id="0"/>
+          <mxCell id="1" parent="0"/>
+          <mxCell id="a" value="Alpha" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="10" y="20" width="100" height="50" as="geometry"/></mxCell>
+          <mxCell id="b" value="Beta" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="200" y="20" width="100" height="50" as="geometry"/></mxCell>
+          <mxCell id="c" value="Gamma" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="10" y="120" width="100" height="50" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>
+        """
+        let wbTarget = """
+        <mxfile host="Topograph"><diagram id="d1" name="Page-1"><mxGraphModel><root>
+          <mxCell id="0"/>
+          <mxCell id="1" parent="0"/>
+          <mxCell id="a" value="Alpha v2" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="10" y="20" width="100" height="50" as="geometry"/></mxCell>
+          <mxCell id="c" value="Gamma" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="60" y="140" width="100" height="50" as="geometry"/></mxCell>
+          <mxCell id="d" value="Delta" vertex="1" style="rounded=0;" parent="1"><mxGeometry x="300" y="120" width="100" height="50" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>
+        """
+        let wbReport = WhiteboardDiffEngine.diff(baseXML: wbBase, targetXML: wbTarget)
+        try assertEqual(wbReport.strategy, .whiteboardSvgOverlay, "Whiteboard diff strategy mismatch")
+        try assertEqual(wbReport.counts.added, 1, "Must detect 1 added cell")
+        try assertEqual(wbReport.counts.removed, 1, "Must detect 1 removed cell")
+        try assertEqual(wbReport.counts.modified, 1, "Must detect 1 modified cell")
+        try assertEqual(wbReport.counts.moved, 1, "Must detect 1 moved cell")
+
+        // 32. GitService.restoreFileToBranch restores modified file and removes branch-only file
+        let rebaseRepo = fm.temporaryDirectory.appendingPathComponent("TopographRebaseTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: rebaseRepo, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: rebaseRepo) }
+        _ = GitService.runGit(arguments: ["init", "-b", "main"], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["config", "user.name", "Tester"], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["config", "user.email", "tester@example.com"], in: rebaseRepo)
+        let sharedFile = rebaseRepo.appendingPathComponent("shared.txt")
+        let cleanFile = rebaseRepo.appendingPathComponent("clean.txt")
+        try "base\n".write(to: sharedFile, atomically: true, encoding: .utf8)
+        try "clean-base\n".write(to: cleanFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "."], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "init"], in: rebaseRepo)
+
+        // Create feature branch with modified shared.txt and new extra.txt
+        _ = GitService.runGit(arguments: ["checkout", "-b", "MAD-1/test-rebase"], in: rebaseRepo)
+        let extraFile = rebaseRepo.appendingPathComponent("extra.txt")
+        try "branch-version\n".write(to: sharedFile, atomically: true, encoding: .utf8)
+        try "branch-only\n".write(to: extraFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "."], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "branch edits"], in: rebaseRepo)
+
+        // Restore extra.txt (removed) & shared.txt (reverted to main)
+        let restoreExtra = GitService.restoreFileToBranch(relativePath: "extra.txt", baseBranch: "main", repoRootURL: rebaseRepo)
+        try assertTrue(restoreExtra.succeeded && !fm.fileExists(atPath: extraFile.path), "restoreFileToBranch must remove branch-only file")
+        let restoreShared = GitService.restoreFileToBranch(relativePath: "shared.txt", baseBranch: "main", repoRootURL: rebaseRepo)
+        try assertTrue(restoreShared.succeeded, "restoreFileToBranch must succeed for modified file")
+        try assertEqual(try String(contentsOf: sharedFile, encoding: .utf8), "base\n", "restoreFileToBranch must restore base branch content")
+        // Reset feature branch back to committed state for rebase test
+        _ = GitService.runGit(arguments: ["reset", "--hard", "HEAD"], in: rebaseRepo)
+
+        // 33. Rebase wizard: conflict direction (--theirs = Keep Branch, --ours = Use Base), continue, and abort
+        _ = GitService.runGit(arguments: ["checkout", "main"], in: rebaseRepo)
+        try "main-version\n".write(to: sharedFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "shared.txt"], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "main edit"], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["checkout", "MAD-1/test-rebase"], in: rebaseRepo)
+
+        let preflight = GitService.rebasePreflight(baseBranch: "main", repoRootURL: rebaseRepo)
+        try assertTrue(preflight.overlappingFiles.contains("shared.txt"), "Preflight must detect overlapping file")
+
+        // Conflict -> Keep Branch (--theirs) -> Continue
+        let startKeep = GitService.startRebaseOnBase(baseBranch: "main", dropBranchFiles: [], autoStash: false, repoRootURL: rebaseRepo)
+        try assertEqual(startKeep.status, .conflicts, "Rebase must pause on conflict")
+        try assertTrue(startKeep.conflictedFiles.contains("shared.txt"), "shared.txt must be reported conflicted")
+        let keepRes = GitService.resolveRebaseConflict(relativePath: "shared.txt", choice: .keepBranch, repoRootURL: rebaseRepo)
+        try assertTrue(keepRes.succeeded, "keepBranch conflict resolution must succeed")
+        let contKeep = GitService.continueRebase(baseBranch: "main", repoRootURL: rebaseRepo)
+        try assertEqual(contKeep.status, .completed, "continueRebase must complete after resolving conflict")
+        try assertEqual(try String(contentsOf: sharedFile, encoding: .utf8), "branch-version\n", "keepBranch must preserve branch content (--theirs)")
+
+        // Reset branch before main edit (HEAD~2 == init) to test Use Base (--ours) and Abort
+        _ = GitService.runGit(arguments: ["checkout", "-B", "MAD-2/use-base", "HEAD~2"], in: rebaseRepo)
+        try "branch2-version\n".write(to: sharedFile, atomically: true, encoding: .utf8)
+        _ = GitService.runGit(arguments: ["add", "shared.txt"], in: rebaseRepo)
+        _ = GitService.runGit(arguments: ["commit", "-m", "branch2 edit"], in: rebaseRepo)
+        let startBase = GitService.startRebaseOnBase(baseBranch: "main", dropBranchFiles: [], autoStash: false, repoRootURL: rebaseRepo)
+        try assertEqual(startBase.status, .conflicts, "Second rebase must pause on conflict")
+        let abortRes = GitService.abortRebase(repoRootURL: rebaseRepo)
+        try assertTrue(abortRes.succeeded && !GitService.isRebaseInProgress(repoRootURL: rebaseRepo), "abortRebase must cleanly exit rebase")
+
+        let startBase2 = GitService.startRebaseOnBase(baseBranch: "main", dropBranchFiles: [], autoStash: false, repoRootURL: rebaseRepo)
+        try assertEqual(startBase2.status, .conflicts, "Third rebase must pause on conflict")
+        let useBaseRes = GitService.resolveRebaseConflict(relativePath: "shared.txt", choice: .useBase, repoRootURL: rebaseRepo)
+        try assertTrue(useBaseRes.succeeded, "useBase conflict resolution must succeed")
+        let contBase = GitService.continueRebase(baseBranch: "main", repoRootURL: rebaseRepo)
+        try assertEqual(contBase.status, .completed, "continueRebase after useBase must complete")
+        try assertEqual(try String(contentsOf: sharedFile, encoding: .utf8), "main-version\n", "useBase must take base branch content (--ours)")
+
         await server.shutdown()
         print("  PASS testPhase4CodeDiffLensesStepExtractorAndNewMCPTools")
     }

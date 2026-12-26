@@ -478,7 +478,7 @@ extension StudioViewModel {
                 targetKind: draftReviewTargetKind,
                 targetAnchor: draftReviewTargetAnchor,
                 body: trimmed,
-                author: asGhost ? "agent" : "reviewer",
+                author: asGhost ? "agent" : currentCommentAuthorName,
                 isGhost: asGhost
             )
             fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
@@ -494,7 +494,7 @@ extension StudioViewModel {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let wsURL = workspaceFolderURL else { return }
         let store = ReviewAnnotationStore(workspaceURL: wsURL)
-        _ = try? store.addReply(threadID: threadID, author: "reviewer", body: trimmed)
+        _ = try? store.addReply(threadID: threadID, author: currentCommentAuthorName, body: trimmed)
         fileWatcher.acknowledgeReviewsOnDisk(workspaceURL: wsURL)
         refreshReviewThreads()
     }

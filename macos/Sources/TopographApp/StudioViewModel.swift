@@ -195,10 +195,43 @@ public struct PinnedWorkspaceItem: Identifiable, Sendable, Equatable {
     }
 }
 
+public enum ReviewDateFormatter {
+    private static let currentYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d, HH:mm"
+        return f
+    }()
+
+    private static let fullYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d, yyyy HH:mm"
+        return f
+    }()
+
+    public static func format(_ timestamp: Double) -> String {
+        guard timestamp > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: timestamp)
+        let cal = Calendar.current
+        if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            return currentYearFormatter.string(from: date)
+        }
+        return fullYearFormatter.string(from: date)
+    }
+}
+
+public enum RebaseWizardStep: Equatable, Sendable {
+    case preflight
+    case conflicts
+    case complete(String)
+}
+
 public struct MarkdownScrollTarget: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case heading(index: Int, title: String)
         case embeddedDiagram(index: Int)
+        case commentQuote(anchor: String, threadID: String)
     }
 
     public let kind: Kind
@@ -288,7 +321,14 @@ public final class StudioViewModel: ObservableObject {
     public let editorTelemetry = EditorTelemetryStore()
     public var cursorLine: Int {
         get { editorTelemetry.cursorLine }
-        set { if editorTelemetry.cursorLine != newValue { editorTelemetry.cursorLine = newValue } }
+        set {
+            if editorTelemetry.cursorLine != newValue {
+                editorTelemetry.cursorLine = newValue
+                if currentFileURL != nil && isTextVisible {
+                    recordCodeReadingLine(newValue)
+                }
+            }
+        }
     }
     public var cursorColumn: Int {
         get { editorTelemetry.cursorColumn }
@@ -360,6 +400,24 @@ public final class StudioViewModel: ObservableObject {
     @Published public var callActivityNavigationError: CallActivityNavigationError?
     @Published public var jumpToLineTrigger: (line: Int, nonce: UUID)?
     @Published public var markdownScrollTarget: MarkdownScrollTarget?
+    @Published public var markdownRestoreScrollTrigger: (scrollY: Double, scrollRatio: Double, nonce: UUID)?
+    @Published public var markdownScrollToTopNonce: UUID?
+    @Published public var resumedReadingBannerText: String? = nil
+    @Published public var showDocumentCommentHighlights: Bool = true
+    @Published public var isRebaseWizardPresented: Bool = false
+    @Published public var rebasePreflightInfo: GitRebasePreflightInfo? = nil
+    @Published public var rebaseDropFiles: Set<String> = []
+    @Published public var rebaseAutoStash: Bool = false
+    @Published public var rebaseDidStash: Bool = false
+    @Published public var isGitRebaseInProgress: Bool = false
+    @Published public var rebaseConflictedFiles: [String] = []
+    @Published public var rebaseWizardStep: RebaseWizardStep = .preflight
+    @Published public var rebaseErrorMessage: String? = nil
+    @Published public var isRunningRebaseAction: Bool = false
+    var cachedGitAuthorName: String? = nil
+    let whiteboardCompareRasterizer = WhiteboardSVGRasterizer()
+    var resumedReadingDismissTask: Task<Void, Never>?
+    static let showDocumentCommentHighlightsKey = "Topograph.ShowDocumentCommentHighlights"
     @Published public var zoomFitNonce: UUID = UUID()
     @Published public var previewReloadNonce: UUID = UUID()
 
@@ -378,6 +436,7 @@ public final class StudioViewModel: ObservableObject {
     public var onRequestOpenManual: ((String?) -> Void)?
     public var onRequestOpenMediaLightbox: ((MarkdownMediaItem) -> Void)?
     public var onRequestOpenMediaGallery: ((MarkdownMediaItem, [MarkdownMediaItem], Int) -> Void)?
+    @Published var inlineMediaViewModel: MarkdownMediaWindowViewModel? = nil
     @Published public var templateManagerInitialSelectionID: String?
     @Published public var isQuickOpenPresented: Bool = false
     @Published public var focusedTreeEntryID: String?
@@ -603,7 +662,7 @@ public final class StudioViewModel: ObservableObject {
     private static let legacyBundleIdentifier = "com.plantumlstudio.app"
 
     let userDefaults: UserDefaults
-    private let shouldPersistPreferences: Bool
+    let shouldPersistPreferences: Bool
     private var hasFinishedInit = false
     private var isSyncingFromEditor = false
     private var isSyncingFromInspector = false
@@ -697,6 +756,11 @@ public final class StudioViewModel: ObservableObject {
             self.appearanceTheme = savedTheme
         } else {
             self.appearanceTheme = .system
+        }
+        if let savedHighlights = resolvedDefaults.object(forKey: Self.showDocumentCommentHighlightsKey) as? Bool {
+            self.showDocumentCommentHighlights = savedHighlights
+        } else {
+            self.showDocumentCommentHighlights = true
         }
 
         let loadedTemplates = resolvedStore.loadTemplates()
@@ -2985,6 +3049,9 @@ public final class StudioViewModel: ObservableObject {
         }
 
         let previousMode = documentMode
+        let previousCanonicalPath = currentFileURL.map { WorkspaceScanner.canonicalPath(for: $0) }
+        let newCanonicalPath = url.map { WorkspaceScanner.canonicalPath(for: $0) }
+        let isSwitchingFile = (newCanonicalPath != nil && newCanonicalPath != previousCanonicalPath)
         let detectedMode = (url == nil ? preferredMode : nil) ?? BPMNSupport.detectMode(for: url, content: code)
         applyPaneVisibility(from: previousMode, to: detectedMode)
         hasActiveDocument = true
@@ -2994,6 +3061,19 @@ public final class StudioViewModel: ObservableObject {
         refreshLineCount()
         currentFileURL = url
         syncFileWatcherTargets()
+        if isSwitchingFile, let newCanonicalPath {
+            if let saved = ReadingPositionStore.shared.position(forCanonicalPath: newCanonicalPath) {
+                if detectedMode == .markdown && saved.scrollY > 120 {
+                    markdownRestoreScrollTrigger = (saved.scrollY, saved.scrollRatio, UUID())
+                    showResumedReadingBanner("Resumed where you left off")
+                } else if detectedMode != .markdown, isTextVisible, let line = saved.codeLine, line > 1 {
+                    jumpToLineTrigger = (line, UUID())
+                }
+            } else {
+                resumedReadingBannerText = nil
+                markdownRestoreScrollTrigger = nil
+            }
+        }
         if draftReviewBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draftReviewTargetAnchor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             switch detectedMode {
             case .plantUML, .mermaid, .bpmn, .whiteboard, .likeC4:
@@ -3912,6 +3992,21 @@ public final class StudioViewModel: ObservableObject {
         } else {
             guard confirmDiscardUntitledIfDirty() else { return }
             clearToWelcomePage()
+        }
+    }
+
+    func finishClosingDeletedFile(canonicalPath: String) {
+        isDirty = false
+        hasExternalDiskConflict = false
+        unsavedBuffers.removeValue(forKey: canonicalPath)
+        if let item = openEditorsList.first(where: { $0.id == canonicalPath }) {
+            closeOpenEditor(item)
+        } else {
+            openEditorURLs.removeAll { WorkspaceScanner.canonicalPath(for: $0) == canonicalPath }
+        }
+        if activeCanonicalFilePath == canonicalPath {
+            currentFileURL = nil
+            hasActiveDocument = false
         }
     }
 

@@ -225,6 +225,7 @@ extension StudioViewModel {
         compareLayoutDriftPx = 0
         selectedDiffItemID = nil
         focusDiffItemRequest = nil
+        whiteboardCompareRasterizer.tearDown()
 
         if let saved = savedPaneVisibilityBeforeCompare {
             isTextVisible = saved.text
@@ -390,6 +391,63 @@ extension StudioViewModel {
                 self.compareReport = report
                 self.compareCanToggleUnifiedPlantUML = false
                 self.isCompareComputing = false
+                return
+            }
+
+            if mode == .whiteboard {
+                self.compareGeneratedMigrationSQL = nil
+                let baseIsEmpty = rawBaseSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let targetIsEmpty = rawTargetSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let baseSrc = baseIsEmpty ? WhiteboardSupport.blankWhiteboardXML : rawBaseSrc
+                let targetSrc = targetIsEmpty ? WhiteboardSupport.blankWhiteboardXML : rawTargetSrc
+
+                if !baseIsEmpty, let err = WhiteboardXMLValidator.validate(baseSrc) {
+                    self.isCompareComputing = false
+                    self.compareErrorMessage = "Base Whiteboard XML error (Line \(err.line)): \(err.message)"
+                    return
+                }
+                if !targetIsEmpty, let err = WhiteboardXMLValidator.validate(targetSrc) {
+                    self.isCompareComputing = false
+                    self.compareErrorMessage = "Target Whiteboard XML error (Line \(err.line)): \(err.message)"
+                    return
+                }
+
+                let report = await Task.detached(priority: .userInitiated) {
+                    WhiteboardDiffEngine.diff(baseXML: baseSrc, targetXML: targetSrc)
+                }.value
+
+                guard !Task.isCancelled, rev == self.compareRevision else { return }
+
+                do {
+                    let baseSVG = baseIsEmpty
+                        ? Self.emptyComparePlaceholderSVG
+                        : try await self.whiteboardCompareRasterizer.renderSVG(xml: baseSrc)
+                    guard !Task.isCancelled, rev == self.compareRevision else { return }
+                    let targetSVG = targetIsEmpty
+                        ? Self.emptyComparePlaceholderSVG
+                        : try await self.whiteboardCompareRasterizer.renderSVG(xml: targetSrc)
+                    guard !Task.isCancelled, rev == self.compareRevision else { return }
+
+                    let envelope = ComparePayloadEnvelope(
+                        format: "whiteboard",
+                        strategy: report.strategy.rawValue,
+                        baseLabel: baseLabel,
+                        targetLabel: targetLabel,
+                        baseSVG: baseSVG,
+                        targetSVG: targetSVG,
+                        mergedSVG: nil,
+                        baseXML: baseSrc,
+                        targetXML: targetSrc,
+                        diffReport: report
+                    )
+                    self.publishCompareEnvelope(envelope, canToggleUnified: false)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard rev == self.compareRevision else { return }
+                    self.isCompareComputing = false
+                    self.compareErrorMessage = "Failed to render Draw.io comparison: \(error.localizedDescription)"
+                }
                 return
             }
 
@@ -653,7 +711,11 @@ extension StudioViewModel {
             var types = Array(JSONDataSupport.allExtensions).compactMap { UTType(filenameExtension: $0) }
             types.append(contentsOf: [.json, .plainText])
             return types
-        case .markdown, .whiteboard:
+        case .whiteboard:
+            var types = ["drawio", "topograph"].compactMap { UTType(filenameExtension: $0) }
+            types.append(contentsOf: [.xml, .plainText])
+            return types
+        case .markdown:
             return [.plainText]
         }
     }

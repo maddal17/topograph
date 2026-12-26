@@ -979,14 +979,43 @@ public enum GitService {
         return nil
     }
 
-    public static func runGit(arguments: [String], in workingDirectory: URL) -> GitCommandResult {
-        let raw = runGit(arguments, workingDirectory: workingDirectory)
+    public static func currentUserName(repoRootURL: URL?) -> String {
+        if let repoRootURL {
+            let local = runGit(arguments: ["config", "user.name"], in: repoRootURL)
+            if local.succeeded {
+                let name = local.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+            }
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let global = runGit(arguments: ["config", "--global", "user.name"], in: home)
+        if global.succeeded {
+            let name = global.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !full.isEmpty { return full }
+        let short = NSUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !short.isEmpty { return short }
+        return "reviewer"
+    }
+
+    public static func runGit(
+        arguments: [String],
+        in workingDirectory: URL,
+        extraEnv: [String: String] = [:]
+    ) -> GitCommandResult {
+        let raw = runGit(arguments, workingDirectory: workingDirectory, extraEnv: extraEnv)
         let out = String(data: raw.stdout, encoding: .utf8) ?? ""
         let err = String(data: raw.stderr, encoding: .utf8) ?? ""
         return GitCommandResult(succeeded: raw.exitCode == 0, exitCode: raw.exitCode, stdout: out, stderr: err)
     }
 
-    private static func runGit(_ arguments: [String], workingDirectory: URL) -> (exitCode: Int32, stdout: Data, stderr: Data) {
+    private static func runGit(
+        _ arguments: [String],
+        workingDirectory: URL,
+        extraEnv: [String: String] = [:]
+    ) -> (exitCode: Int32, stdout: Data, stderr: Data) {
         let process = Process()
         if let gitURL = resolveGitExecutableURL() {
             process.executableURL = gitURL
@@ -1005,6 +1034,9 @@ public enum GitService {
             env["PATH"] = extraPath
         }
         env["GIT_TERMINAL_PROMPT"] = "0"
+        for (k, v) in extraEnv {
+            env[k] = v
+        }
         process.environment = env
 
         let stdoutPipe = Pipe()

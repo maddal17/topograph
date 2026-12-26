@@ -478,4 +478,452 @@ extension GitService {
         }
         return results
     }
+
+    // MARK: - File Restore to Base Branch / HEAD
+
+    public static func fileExists(atRef ref: String, relativePath: String, repoRootURL: URL) -> Bool {
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let res = runGit(arguments: ["cat-file", "-e", "\(ref):\(normalized)"], in: repoRootURL)
+        return res.succeeded
+    }
+
+    public static func restoreFileToBranch(
+        relativePath: String,
+        baseBranch: String,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let targetURL = repoRootURL.appendingPathComponent(normalized).standardizedFileURL
+        let rootCanon = WorkspaceScanner.canonicalPath(for: repoRootURL)
+        let targetCanon = WorkspaceScanner.canonicalPath(for: targetURL)
+        let rootPrefix = rootCanon.hasSuffix("/") ? rootCanon : rootCanon + "/"
+        guard targetCanon.hasPrefix(rootPrefix) else {
+            return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Refused to modify file outside repository root.")
+        }
+
+        if fileExists(atRef: baseBranch, relativePath: normalized, repoRootURL: repoRootURL) {
+            return runGit(arguments: ["checkout", baseBranch, "--", normalized], in: repoRootURL)
+        } else {
+            _ = runGit(arguments: ["rm", "-f", "--ignore-unmatch", "--", normalized], in: repoRootURL)
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                do {
+                    try FileManager.default.removeItem(at: targetURL)
+                } catch {
+                    return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: error.localizedDescription)
+                }
+            }
+            return GitCommandResult(succeeded: true, exitCode: 0, stdout: "Removed \(normalized) (not present on \(baseBranch))", stderr: "")
+        }
+    }
+
+    public static func restoreFileToHead(
+        relativePath: String,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let targetURL = repoRootURL.appendingPathComponent(normalized).standardizedFileURL
+        let rootCanon = WorkspaceScanner.canonicalPath(for: repoRootURL)
+        let targetCanon = WorkspaceScanner.canonicalPath(for: targetURL)
+        let rootPrefix = rootCanon.hasSuffix("/") ? rootCanon : rootCanon + "/"
+        guard targetCanon.hasPrefix(rootPrefix) else {
+            return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: "Refused to modify file outside repository root.")
+        }
+
+        if fileExists(atRef: "HEAD", relativePath: normalized, repoRootURL: repoRootURL) {
+            return runGit(arguments: ["checkout", "HEAD", "--", normalized], in: repoRootURL)
+        } else {
+            do {
+                if FileManager.default.fileExists(atPath: targetURL.path) {
+                    try FileManager.default.removeItem(at: targetURL)
+                }
+                return GitCommandResult(succeeded: true, exitCode: 0, stdout: "Removed untracked file \(normalized)", stderr: "")
+            } catch {
+                return GitCommandResult(succeeded: false, exitCode: 1, stdout: "", stderr: error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Interactive Rebase Wizard
+
+    public static func isRebaseInProgress(repoRootURL: URL) -> Bool {
+        for name in ["rebase-merge", "rebase-apply"] {
+            let res = runGit(arguments: ["rev-parse", "--git-path", name], in: repoRootURL)
+            guard res.succeeded else { continue }
+            let raw = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { continue }
+            let pathURL = raw.hasPrefix("/")
+                ? URL(fileURLWithPath: raw)
+                : repoRootURL.appendingPathComponent(raw)
+            if FileManager.default.fileExists(atPath: pathURL.path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func conflictedFiles(repoRootURL: URL) -> [String] {
+        let res = runGit(arguments: ["diff", "--name-only", "--diff-filter=U"], in: repoRootURL)
+        guard res.succeeded else { return [] }
+        return res.stdout
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public static func rebasePreflight(
+        baseBranch: String,
+        repoRootURL: URL
+    ) -> GitRebasePreflightInfo {
+        let curBranch = LinkedRepoResolver.currentBranch(for: repoRootURL) ?? ""
+        let resolvedBase = detectBaseBranch(repoRootURL: repoRootURL, preferred: baseBranch)
+        let inProgress = isRebaseInProgress(repoRootURL: repoRootURL)
+        let conflicts = inProgress ? conflictedFiles(repoRootURL: repoRootURL) : []
+
+        var ahead = 0
+        var behind = 0
+        let abRes = runGit(arguments: ["rev-list", "--left-right", "--count", "\(resolvedBase)...HEAD"], in: repoRootURL)
+        if abRes.succeeded {
+            let parts = abRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace)
+            if parts.count >= 2 {
+                behind = Int(parts[0]) ?? 0
+                ahead = Int(parts[1]) ?? 0
+            }
+        }
+
+        let statusRes = runGit(arguments: ["status", "--porcelain=v1", "-z"], in: repoRootURL)
+        var uncommittedCount = 0
+        if statusRes.succeeded, let data = statusRes.stdout.data(using: .utf8) {
+            uncommittedCount = data.split(separator: 0).count
+        }
+
+        var branchFiles: [String] = []
+        let bDiff = runGit(arguments: ["diff", "--name-only", "\(resolvedBase)...HEAD"], in: repoRootURL)
+        if bDiff.succeeded {
+            branchFiles = bDiff.stdout
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        var baseFiles = Set<String>()
+        let mDiff = runGit(arguments: ["diff", "--name-only", "HEAD...\(resolvedBase)"], in: repoRootURL)
+        if mDiff.succeeded {
+            for line in mDiff.stdout.components(separatedBy: .newlines) {
+                let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { baseFiles.insert(t) }
+            }
+        }
+
+        let overlap = Set(branchFiles).intersection(baseFiles)
+        return GitRebasePreflightInfo(
+            branchName: curBranch,
+            baseBranch: resolvedBase,
+            aheadCount: ahead,
+            behindCount: behind,
+            uncommittedCount: uncommittedCount,
+            branchChangedFiles: branchFiles,
+            baseChangedFiles: Array(baseFiles).sorted(),
+            overlappingFiles: overlap,
+            isRebaseInProgress: inProgress,
+            conflictedFiles: conflicts
+        )
+    }
+
+    public static func startRebaseOnBase(
+        baseBranch: String,
+        dropBranchFiles: [String] = [],
+        autoStash: Bool = false,
+        repoRootURL: URL
+    ) -> GitRebaseStepResult {
+        let resolvedBase = detectBaseBranch(repoRootURL: repoRootURL, preferred: baseBranch)
+        var didStash = false
+        if autoStash {
+            let statusRes = runGit(arguments: ["status", "--porcelain=v1"], in: repoRootURL)
+            if !statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let stashRes = runGit(arguments: ["stash", "push", "--include-untracked", "-m", "topograph-rebase-autostash"], in: repoRootURL)
+                if !stashRes.succeeded {
+                    return GitRebaseStepResult(
+                        status: .failed,
+                        conflictedFiles: [],
+                        didStash: false,
+                        message: stashRes.displayMessage
+                    )
+                }
+                didStash = true
+            }
+        }
+
+        let rebaseRes = runGit(
+            arguments: ["rebase", resolvedBase],
+            in: repoRootURL,
+            extraEnv: ["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]
+        )
+        return finishOrAdvanceRebase(
+            lastResult: rebaseRes,
+            baseBranch: resolvedBase,
+            dropBranchFiles: dropBranchFiles,
+            didStash: didStash,
+            repoRootURL: repoRootURL
+        )
+    }
+
+    /// Resolves a conflicted file during `git rebase <base>`.
+    /// NOTE: During `git rebase`, `HEAD` is `<base>` (`--ours` = Base / `main`)
+    /// and the replayed commit is the feature branch (`--theirs` = Keep Branch).
+    public static func resolveRebaseConflict(
+        relativePath: String,
+        choice: GitConflictResolutionChoice,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        switch choice {
+        case .markResolved:
+            let targetURL = repoRootURL.appendingPathComponent(normalized)
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                return runGit(arguments: ["add", "--", normalized], in: repoRootURL)
+            } else {
+                return runGit(arguments: ["rm", "-f", "--ignore-unmatch", "--", normalized], in: repoRootURL)
+            }
+        case .useBase:
+            if fileExists(atRef: "HEAD", relativePath: normalized, repoRootURL: repoRootURL) {
+                let co = runGit(arguments: ["checkout", "--ours", "--", normalized], in: repoRootURL)
+                guard co.succeeded else { return co }
+                return runGit(arguments: ["add", "--", normalized], in: repoRootURL)
+            } else {
+                return runGit(arguments: ["rm", "-f", "--ignore-unmatch", "--", normalized], in: repoRootURL)
+            }
+        case .keepBranch:
+            if fileExists(atRef: "REBASE_HEAD", relativePath: normalized, repoRootURL: repoRootURL) {
+                let co = runGit(arguments: ["checkout", "--theirs", "--", normalized], in: repoRootURL)
+                guard co.succeeded else { return co }
+                return runGit(arguments: ["add", "--", normalized], in: repoRootURL)
+            } else {
+                return runGit(arguments: ["rm", "-f", "--ignore-unmatch", "--", normalized], in: repoRootURL)
+            }
+        }
+    }
+
+    public static func continueRebase(
+        baseBranch: String = "main",
+        dropBranchFiles: [String] = [],
+        popStashIfNeeded: Bool = false,
+        repoRootURL: URL
+    ) -> GitRebaseStepResult {
+        let resolvedBase = detectBaseBranch(repoRootURL: repoRootURL, preferred: baseBranch)
+        let res = runGit(
+            arguments: ["rebase", "--continue"],
+            in: repoRootURL,
+            extraEnv: ["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]
+        )
+        return finishOrAdvanceRebase(
+            lastResult: res,
+            baseBranch: resolvedBase,
+            dropBranchFiles: dropBranchFiles,
+            didStash: popStashIfNeeded,
+            repoRootURL: repoRootURL
+        )
+    }
+
+    public static func skipRebaseCommit(
+        baseBranch: String = "main",
+        dropBranchFiles: [String] = [],
+        popStashIfNeeded: Bool = false,
+        repoRootURL: URL
+    ) -> GitRebaseStepResult {
+        let resolvedBase = detectBaseBranch(repoRootURL: repoRootURL, preferred: baseBranch)
+        let res = runGit(
+            arguments: ["rebase", "--skip"],
+            in: repoRootURL,
+            extraEnv: ["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]
+        )
+        return finishOrAdvanceRebase(
+            lastResult: res,
+            baseBranch: resolvedBase,
+            dropBranchFiles: dropBranchFiles,
+            didStash: popStashIfNeeded,
+            repoRootURL: repoRootURL
+        )
+    }
+
+    public static func abortRebase(
+        popStashIfNeeded: Bool = false,
+        repoRootURL: URL
+    ) -> GitCommandResult {
+        let res = runGit(arguments: ["rebase", "--abort"], in: repoRootURL)
+        if popStashIfNeeded && res.succeeded {
+            _ = runGit(arguments: ["stash", "pop"], in: repoRootURL)
+        }
+        return res
+    }
+
+    private static func finishOrAdvanceRebase(
+        lastResult: GitCommandResult,
+        baseBranch: String,
+        dropBranchFiles: [String],
+        didStash: Bool,
+        repoRootURL: URL
+    ) -> GitRebaseStepResult {
+        let dropSet = Set(dropBranchFiles.map { $0.replacingOccurrences(of: "\\", with: "/") })
+        var currentRes = lastResult
+        var iterations = 0
+
+        while isRebaseInProgress(repoRootURL: repoRootURL) && iterations < 25 {
+            iterations += 1
+            let conflicts = conflictedFiles(repoRootURL: repoRootURL)
+            if conflicts.isEmpty {
+                return GitRebaseStepResult(
+                    status: .failed,
+                    conflictedFiles: [],
+                    didStash: didStash,
+                    message: currentRes.displayMessage.isEmpty ? "Rebase paused without conflicted files." : currentRes.displayMessage
+                )
+            }
+            let autoDropTargets = conflicts.filter { dropSet.contains($0) }
+            if autoDropTargets.isEmpty {
+                return GitRebaseStepResult(
+                    status: .conflicts,
+                    conflictedFiles: conflicts,
+                    didStash: didStash,
+                    message: "Resolve \(conflicts.count) conflict\(conflicts.count == 1 ? "" : "s") to continue rebasing."
+                )
+            }
+            for rel in autoDropTargets {
+                _ = resolveRebaseConflict(relativePath: rel, choice: .useBase, repoRootURL: repoRootURL)
+            }
+            let remaining = conflictedFiles(repoRootURL: repoRootURL)
+            if !remaining.isEmpty {
+                return GitRebaseStepResult(
+                    status: .conflicts,
+                    conflictedFiles: remaining,
+                    didStash: didStash,
+                    message: "Auto-dropped \(autoDropTargets.count) file(s); \(remaining.count) conflict\(remaining.count == 1 ? "" : "s") remain."
+                )
+            }
+            currentRes = runGit(
+                arguments: ["rebase", "--continue"],
+                in: repoRootURL,
+                extraEnv: ["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]
+            )
+        }
+
+        if isRebaseInProgress(repoRootURL: repoRootURL) {
+            return GitRebaseStepResult(
+                status: .conflicts,
+                conflictedFiles: conflictedFiles(repoRootURL: repoRootURL),
+                didStash: didStash,
+                message: "Rebase still in progress."
+            )
+        }
+
+        if !currentRes.succeeded {
+            if didStash {
+                _ = runGit(arguments: ["stash", "pop"], in: repoRootURL)
+            }
+            return GitRebaseStepResult(
+                status: .failed,
+                conflictedFiles: [],
+                didStash: false,
+                message: currentRes.displayMessage
+            )
+        }
+
+        // Apply any remaining requested drops so the branch matches base on those files.
+        var droppedAfter = 0
+        for rel in dropSet.sorted() {
+            let diffCheck = runGit(arguments: ["diff", "--quiet", baseBranch, "--", rel], in: repoRootURL)
+            let baseExists = fileExists(atRef: baseBranch, relativePath: rel, repoRootURL: repoRootURL)
+            let headExists = fileExists(atRef: "HEAD", relativePath: rel, repoRootURL: repoRootURL)
+            if diffCheck.exitCode != 0 || baseExists != headExists {
+                let restoreRes = restoreFileToBranch(relativePath: rel, baseBranch: baseBranch, repoRootURL: repoRootURL)
+                if restoreRes.succeeded {
+                    if baseExists {
+                        _ = runGit(arguments: ["add", "--", rel], in: repoRootURL)
+                    }
+                    droppedAfter += 1
+                }
+            }
+        }
+        if droppedAfter > 0 {
+            _ = runGit(arguments: ["commit", "-m", "chore: drop selected branch changes after rebase"], in: repoRootURL)
+        }
+
+        var message = droppedAfter > 0
+            ? "Rebased onto \(baseBranch) and dropped \(droppedAfter) file(s)."
+            : "Rebased cleanly onto \(baseBranch)."
+        if didStash {
+            let pop = runGit(arguments: ["stash", "pop"], in: repoRootURL)
+            if !pop.succeeded {
+                message += " (Auto-stash had conflicts; check git stash list.)"
+            }
+        }
+        return GitRebaseStepResult(
+            status: .completed,
+            conflictedFiles: [],
+            didStash: false,
+            message: message
+        )
+    }
+}
+
+public enum GitConflictResolutionChoice: String, Sendable, Equatable {
+    case keepBranch
+    case useBase
+    case markResolved
+}
+
+public enum GitRebaseStepStatus: String, Sendable, Equatable {
+    case completed
+    case conflicts
+    case failed
+}
+
+public struct GitRebaseStepResult: Sendable, Equatable {
+    public let status: GitRebaseStepStatus
+    public let conflictedFiles: [String]
+    public let didStash: Bool
+    public let message: String
+
+    public init(status: GitRebaseStepStatus, conflictedFiles: [String], didStash: Bool, message: String) {
+        self.status = status
+        self.conflictedFiles = conflictedFiles
+        self.didStash = didStash
+        self.message = message
+    }
+}
+
+public struct GitRebasePreflightInfo: Sendable, Equatable {
+    public let branchName: String
+    public let baseBranch: String
+    public let aheadCount: Int
+    public let behindCount: Int
+    public let uncommittedCount: Int
+    public let branchChangedFiles: [String]
+    public let baseChangedFiles: [String]
+    public let overlappingFiles: Set<String>
+    public let isRebaseInProgress: Bool
+    public let conflictedFiles: [String]
+
+    public init(
+        branchName: String,
+        baseBranch: String,
+        aheadCount: Int,
+        behindCount: Int,
+        uncommittedCount: Int,
+        branchChangedFiles: [String],
+        baseChangedFiles: [String],
+        overlappingFiles: Set<String>,
+        isRebaseInProgress: Bool,
+        conflictedFiles: [String]
+    ) {
+        self.branchName = branchName
+        self.baseBranch = baseBranch
+        self.aheadCount = aheadCount
+        self.behindCount = behindCount
+        self.uncommittedCount = uncommittedCount
+        self.branchChangedFiles = branchChangedFiles
+        self.baseChangedFiles = baseChangedFiles
+        self.overlappingFiles = overlappingFiles
+        self.isRebaseInProgress = isRebaseInProgress
+        self.conflictedFiles = conflictedFiles
+    }
 }

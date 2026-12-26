@@ -85,6 +85,9 @@ struct StudioMainWindowView: View {
         .sheet(isPresented: $viewModel.isBranchManagerPresented) {
             BranchManagerSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.isRebaseWizardPresented) {
+            RebaseWizardSheetView(viewModel: viewModel)
+        }
         .sheet(isPresented: $viewModel.isQuickBranchSwitcherPresented) {
             QuickBranchSwitcherSheetView(viewModel: viewModel)
         }
@@ -178,19 +181,46 @@ struct StudioMainWindowView: View {
                     }
                 )
 
-                if replaceWorkspaceWithFullChat {
-                    BranchChatPanelView(viewModel: viewModel, isFullWorkspace: true)
-                        .frame(width: contentWidth)
-                } else {
-                    workspacePanes(totalWidth: contentWidth, totalHeight: totalHeight)
-                }
+                mainAreaWithInlineMedia(
+                    width: contentWidth,
+                    height: totalHeight,
+                    replaceWorkspaceWithFullChat: replaceWorkspaceWithFullChat
+                )
             } else {
-                if replaceWorkspaceWithFullChat {
-                    BranchChatPanelView(viewModel: viewModel, isFullWorkspace: true)
-                        .frame(width: remainingAfterActivity)
-                } else {
-                    workspacePanes(totalWidth: remainingAfterActivity, totalHeight: totalHeight)
-                }
+                mainAreaWithInlineMedia(
+                    width: remainingAfterActivity,
+                    height: totalHeight,
+                    replaceWorkspaceWithFullChat: replaceWorkspaceWithFullChat
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func mainAreaWithInlineMedia(width: CGFloat, height: CGFloat, replaceWorkspaceWithFullChat: Bool) -> some View {
+        ZStack {
+            if replaceWorkspaceWithFullChat {
+                BranchChatPanelView(viewModel: viewModel, isFullWorkspace: true)
+                    .frame(width: width, height: height)
+            } else {
+                workspacePanes(totalWidth: width, totalHeight: height)
+                    .frame(width: width, height: height)
+            }
+
+            if let mediaVM = viewModel.inlineMediaViewModel {
+                MarkdownMediaWindowView(
+                    viewModel: mediaVM,
+                    isInlineOverlay: true,
+                    onPopOut: {
+                        viewModel.popOutInlineMediaLightbox()
+                    },
+                    onClose: {
+                        viewModel.closeInlineMediaLightbox()
+                    }
+                )
+                .frame(width: width, height: height)
+                .transition(.opacity)
+                .zIndex(50)
             }
         }
     }
@@ -2054,6 +2084,31 @@ struct StudioMainWindowView: View {
                 .help("Add a document-level comment (Confluence-style) on this file")
 
                 if viewModel.documentMode == .markdown && !viewModel.isCompareModeActive {
+                    Button {
+                        viewModel.toggleDocumentCommentHighlights()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "highlighter")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Highlights")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(viewModel.showDocumentCommentHighlights ? theme.accentAmber.opacity(0.20) : theme.controlBackground)
+                        .foregroundStyle(viewModel.showDocumentCommentHighlights ? theme.accentAmber : theme.secondaryText)
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cornerRadius)
+                                .stroke(viewModel.showDocumentCommentHighlights ? theme.accentAmber.opacity(0.50) : theme.hairline, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .help("Toggle inline highlights for commented quotes in this document")
+
                     Divider()
                         .frame(height: 14)
 
@@ -2727,8 +2782,14 @@ struct StudioMainWindowView: View {
                 backdrop: viewModel.canvasBackdrop,
                 reloadNonce: viewModel.previewReloadNonce,
                 scrollTarget: viewModel.markdownScrollTarget,
+                showCommentHighlights: viewModel.showDocumentCommentHighlights,
+                restoreScrollTrigger: viewModel.markdownRestoreScrollTrigger,
+                scrollToTopNonce: viewModel.markdownScrollToTopNonce,
                 onRendered: { durationMs, wordCount in
                     viewModel.handleMarkdownRendered(durationMs: durationMs, wordCount: wordCount)
+                },
+                onReadingPositionChanged: { scrollY, scrollRatio in
+                    viewModel.recordMarkdownReadingPosition(scrollY: scrollY, scrollRatio: scrollRatio)
                 },
                 onOpenLinkedFile: { linkedURL in
                     if viewModel.confirmDiscardIfDirty() {
@@ -2736,10 +2797,10 @@ struct StudioMainWindowView: View {
                     }
                 },
                 onOpenMediaLightbox: { item in
-                    viewModel.onRequestOpenMediaLightbox?(item)
+                    viewModel.openInlineMediaLightbox(item)
                 },
                 onOpenMediaGallery: { item, gallery, index in
-                    viewModel.onRequestOpenMediaGallery?(item, gallery, index)
+                    viewModel.openInlineMediaLightbox(item, gallery: gallery, startIndex: index)
                 },
                 onOpenCodePeek: { repoAlias, relPath, line in
                     viewModel.openCodePeekTarget(repoAlias: repoAlias, relativePath: relPath, line: line)
@@ -2775,6 +2836,38 @@ struct StudioMainWindowView: View {
                     viewModel.markdownExportBridge = bridge
                 }
             )
+            .overlay(alignment: .bottom) {
+                if let resumedText = viewModel.resumedReadingBannerText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(theme.accent)
+                        Text(resumedText)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(theme.primaryText)
+                        Button("Back to Top") {
+                            viewModel.scrollResumedReadingToTop()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        Button {
+                            viewModel.dismissResumedReadingBanner()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.regularMaterial)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.bottom, 16)
+                }
+            }
 
         case .swagger:
             SwaggerPreviewWebView(

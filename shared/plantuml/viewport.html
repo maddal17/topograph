@@ -139,11 +139,16 @@
     const vh = viewport.clientHeight;
     if (!naturalWidth || !naturalHeight || vw < 40 || vh < 40) return;
 
-    const availW = Math.max(80, vw - 64);
-    const availH = Math.max(80, vh - 64);
-    scale = Math.max(0.15, Math.min(1.5, Math.min(availW / naturalWidth, availH / naturalHeight)));
-    panX = Math.round((vw - naturalWidth * scale) / 2);
-    panY = Math.round((vh - naturalHeight * scale) / 2);
+    const padX = 48;
+    const padY = 32;
+    const availW = Math.max(80, vw - padX);
+    const availH = Math.max(80, vh - padY * 2);
+    // Always fit PlantUML by width; anchor top-first when taller than viewport.
+    scale = Math.max(0.15, Math.min(1.5, availW / naturalWidth));
+    const scaledW = naturalWidth * scale;
+    const scaledH = naturalHeight * scale;
+    panX = Math.round((vw - scaledW) / 2);
+    panY = scaledH <= availH ? Math.round((vh - scaledH) / 2) : padY;
     hasInitialFit = true;
     applyTransform();
     if (notify) notifyZoom();

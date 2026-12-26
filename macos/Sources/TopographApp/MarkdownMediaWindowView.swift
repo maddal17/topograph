@@ -686,6 +686,8 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
       const stage = document.getElementById('stage');
 
       let activeEl = null;
+      let isVectorMode = false;
+      let userModifiedView = false;
       let naturalWidth = 0;
       let naturalHeight = 0;
       let scale = 1.0;
@@ -728,13 +730,27 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
       function fitAndCenter(notify) {
         const vw = viewport.clientWidth || 800;
         const vh = viewport.clientHeight || 600;
-        if (!naturalWidth || !naturalHeight) return;
-        const availW = Math.max(80, vw - 128);
-        const availH = Math.max(80, vh - 160);
-        scale = Math.max(0.15, Math.min(1.5, Math.min(availW / naturalWidth, availH / naturalHeight)));
-        lastFitScale = scale;
-        panX = (vw - naturalWidth * scale) / 2;
-        panY = (vh - naturalHeight * scale) / 2;
+        if (!naturalWidth || !naturalHeight || vw < 40 || vh < 40) return;
+        const topPad = 58;
+        const bottomPad = 68;
+        if (isVectorMode) {
+          // Fit PlantUML / vector diagrams by width; anchor top-first when taller than viewport.
+          const availW = Math.max(80, vw - 48);
+          const availH = Math.max(80, vh - topPad - bottomPad);
+          scale = Math.max(0.15, Math.min(1.5, availW / naturalWidth));
+          const scaledW = naturalWidth * scale;
+          const scaledH = naturalHeight * scale;
+          lastFitScale = scale;
+          panX = (vw - scaledW) / 2;
+          panY = scaledH <= availH ? topPad + (availH - scaledH) / 2 : topPad;
+        } else {
+          const availW = Math.max(80, vw - 96);
+          const availH = Math.max(80, vh - topPad - bottomPad - 12);
+          scale = Math.max(0.15, Math.min(1.5, Math.min(availW / naturalWidth, availH / naturalHeight)));
+          lastFitScale = scale;
+          panX = (vw - naturalWidth * scale) / 2;
+          panY = topPad + (availH - naturalHeight * scale) / 2;
+        }
         applyLayout();
         if (notify) notifyZoom();
       }
@@ -746,6 +762,7 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
         panX = anchorX - (anchorX - panX) * ratio;
         panY = anchorY - (anchorY - panY) * ratio;
         scale = clamped;
+        userModifiedView = true;
         applyLayout();
         notifyZoom();
       }
@@ -762,6 +779,8 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
         stage.innerHTML = svgText;
         const svg = stage.querySelector('svg');
         if (!svg) return;
+        isVectorMode = true;
+        userModifiedView = false;
 
         let w = parseFloat(svg.getAttribute('width'));
         let h = parseFloat(svg.getAttribute('height'));
@@ -800,6 +819,8 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
 
       window.setRasterURL = function(url) {
         stage.innerHTML = '';
+        isVectorMode = false;
+        userModifiedView = false;
         const img = document.createElement('img');
         img.decoding = 'async';
         img.draggable = false;
@@ -827,12 +848,22 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
       };
 
       window.zoomToFit = function() {
+        userModifiedView = false;
         fitAndCenter(true);
       };
 
       window.setBackdrop = function(mode) {
         document.body.className = 'backdrop-' + (mode || 'dark');
       };
+
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(function() {
+          if (naturalWidth > 0 && !userModifiedView) {
+            fitAndCenter(true);
+          }
+        });
+        ro.observe(viewport);
+      }
 
       viewport.addEventListener('mousedown', function(e) {
         if (e.button !== 0) return;
@@ -846,6 +877,9 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
 
       window.addEventListener('mousemove', function(e) {
         if (!isDragging) return;
+        if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) >= 4) {
+          userModifiedView = true;
+        }
         panX = panStartX + (e.clientX - dragStartX);
         panY = panStartY + (e.clientY - dragStartY);
         applyLayout();
@@ -868,6 +902,7 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
           const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
           zoomAround(scale * factor, e.clientX, e.clientY);
         } else {
+          userModifiedView = true;
           panX -= e.deltaX;
           panY -= e.deltaY;
           applyLayout();
@@ -911,6 +946,8 @@ struct MarkdownMediaViewportWebView: NSViewRepresentable {
 
 struct MarkdownMediaWindowView: View {
     @ObservedObject var viewModel: MarkdownMediaWindowViewModel
+    var isInlineOverlay: Bool = false
+    var onPopOut: (() -> Void)? = nil
     let onClose: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var showControls = true
@@ -942,11 +979,13 @@ struct MarkdownMediaWindowView: View {
             )
             .ignoresSafeArea()
 
-            // Floating top overlay: media badge + title + gallery counter (left) & close button (right)
+            // Floating top overlay: media badge + title + gallery counter (left) & pop-out/close buttons (right)
             VStack {
                 HStack(alignment: .center, spacing: 10) {
-                    // Spacer for macOS traffic lights when full-size content view is active
-                    Color.clear.frame(width: 68, height: 1)
+                    if !isInlineOverlay {
+                        // Spacer for macOS traffic lights when full-size content view is active
+                        Color.clear.frame(width: 68, height: 1)
+                    }
 
                     HStack(spacing: 8) {
                         Text(viewModel.effectiveKind.badgeLabel)
@@ -987,6 +1026,20 @@ struct MarkdownMediaWindowView: View {
                     .overlay(Capsule().strokeBorder(overlayBorder, lineWidth: 0.75))
 
                     Spacer(minLength: 12)
+
+                    if isInlineOverlay, let onPopOut {
+                        Button(action: onPopOut) {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(isDarkBackdrop ? .white : .primary)
+                                .frame(width: 30, height: 30)
+                                .background(overlayMaterial)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(overlayBorder, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open in separate floating window")
+                    }
 
                     Button(action: onClose) {
                         Image(systemName: "xmark")

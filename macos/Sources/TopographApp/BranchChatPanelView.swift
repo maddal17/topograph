@@ -6,8 +6,10 @@ struct BranchChatPanelView: View {
     var isFullWorkspace: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isCommentDraftFocused: Bool
-    @State private var composerHeight: CGFloat = ChatComposerTextView.minHeight
+    @State private var composerHeight: CGFloat = 34
     @State private var composerFocusNonce: UUID? = nil
+    @State private var commentDraftHeight: CGFloat = 54
+    @State private var commentDraftFocusNonce: UUID? = nil
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -240,7 +242,7 @@ struct BranchChatPanelView: View {
                                     viewModel.openWorkspaceFileFromChat(rel, inSplit: inSplit)
                                 },
                                 onInspectDiagram: { item in
-                                    viewModel.onRequestOpenMediaLightbox?(item)
+                                    viewModel.openInlineMediaLightbox(item)
                                 },
                                 onCopyText: { text, label in
                                     viewModel.copyTextWithStatus(text, label: label)
@@ -509,24 +511,45 @@ struct BranchChatPanelView: View {
                     .truncationMode(.middle)
             }
 
-            TextEditor(text: Binding(
-                get: { viewModel.inlineCommentDraft?.body ?? "" },
-                set: { viewModel.inlineCommentDraft?.body = $0 }
-            ))
-            .font(.system(size: 12))
-            .frame(height: 54)
-            .padding(3)
+            ChatComposerTextView(
+                text: Binding(
+                    get: { viewModel.inlineCommentDraft?.body ?? "" },
+                    set: { viewModel.inlineCommentDraft?.body = $0 }
+                ),
+                dynamicHeight: $commentDraftHeight,
+                placeholder: "Write a review comment…",
+                isDisabled: false,
+                focusNonce: commentDraftFocusNonce,
+                minHeight: 48,
+                maxHeight: 132,
+                fontSize: 12,
+                onSubmit: {
+                    guard !isEmpty else { return }
+                    viewModel.submitInlineCommentDraft(sendImmediately: false)
+                },
+                onCmdSubmit: {
+                    guard !isEmpty, !viewModel.isBranchChatStreaming else { return }
+                    viewModel.submitInlineCommentDraft(sendImmediately: true)
+                },
+                onEscape: {
+                    viewModel.cancelInlineCommentDraft()
+                }
+            )
+            .frame(height: commentDraftHeight)
+            .padding(.horizontal, 4)
             .background(theme.controlBackground)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(theme.accent.opacity(0.45), lineWidth: 1)
             )
-            .focused($isCommentDraftFocused)
+            .onAppear {
+                commentDraftFocusNonce = UUID()
+            }
 
             HStack(spacing: 8) {
-                Text("Queue multiple comments or send right away")
-                    .font(.system(size: 10))
+                Text("↵ Pending · ⇧↵ New line · ⌘↵ Send now · Esc Cancel")
+                    .font(.system(size: 9.5))
                     .foregroundStyle(theme.tertiaryText)
                     .lineLimit(1)
                 Spacer()
@@ -707,6 +730,14 @@ struct BranchChatPanelView: View {
                         commentCounterPill("PENDING", color: theme.accentAmber)
                     }
                     Spacer(minLength: 2)
+                }
+
+                if let firstMsg = thread.messages.first {
+                    let ts = ReviewDateFormatter.format(firstMsg.createdAt)
+                    Text(ts.isEmpty ? firstMsg.author : "\(firstMsg.author) · \(ts)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(theme.tertiaryText)
+                        .lineLimit(1)
                 }
 
                 Text(body)

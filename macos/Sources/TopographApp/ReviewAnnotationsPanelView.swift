@@ -5,6 +5,7 @@ struct ReviewAnnotationsPanelView: View {
     @ObservedObject var viewModel: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var replyDrafts: [String: String] = [:]
+    @State private var composerHeight: CGFloat = 58
 
     private var theme: StudioThemeColors {
         StudioThemeColors.palette(for: viewModel.appearanceTheme, colorScheme: colorScheme)
@@ -126,27 +127,41 @@ struct ReviewAnnotationsPanelView: View {
                         .controlSize(.small)
                 }
 
-                ZStack(alignment: .topLeading) {
-                    if viewModel.draftReviewBody.isEmpty {
-                        Text("Write a note or ask AI to change something…")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(theme.tertiaryText)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 6)
-                            .allowsHitTesting(false)
+                ChatComposerTextView(
+                    text: $viewModel.draftReviewBody,
+                    dynamicHeight: $composerHeight,
+                    placeholder: "Write a note or ask AI to change something…",
+                    isDisabled: false,
+                    minHeight: 54,
+                    maxHeight: 140,
+                    fontSize: 11.5,
+                    onSubmit: {
+                        guard canSubmitDraft else { return }
+                        if viewModel.draftReviewTargetKind == .file {
+                            viewModel.draftReviewTargetAnchor = ""
+                        }
+                        viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: false)
+                    },
+                    onCmdSubmit: {
+                        guard canSubmitDraft, !viewModel.isBranchChatStreaming else { return }
+                        if viewModel.draftReviewTargetKind == .file {
+                            viewModel.draftReviewTargetAnchor = ""
+                        }
+                        viewModel.addInspectorComment(body: viewModel.draftReviewBody, sendImmediately: true)
                     }
-                    TextEditor(text: $viewModel.draftReviewBody)
-                        .font(.system(size: 11.5))
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 58)
-                        .padding(3)
-                }
+                )
+                .frame(height: composerHeight)
+                .padding(.horizontal, 4)
                 .background(theme.controlBackground)
                 .clipShape(RoundedRectangle(cornerRadius: theme.cornerRadius))
                 .overlay(
                     RoundedRectangle(cornerRadius: theme.cornerRadius)
                         .stroke(theme.hairline, lineWidth: 1)
                 )
+
+                Text("↵ Save pending · ⇧↵ New line · ⌘↵ Send now")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(theme.tertiaryText)
 
                 HStack(spacing: 6) {
                     Button("Save Pending") {
@@ -277,9 +292,17 @@ struct ReviewAnnotationsPanelView: View {
 
             ForEach(thread.messages) { msg in
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(msg.author)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(theme.secondaryText)
+                    HStack(spacing: 5) {
+                        Text(msg.author)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(theme.primaryText.opacity(0.85))
+                        let ts = ReviewDateFormatter.format(msg.createdAt)
+                        if !ts.isEmpty {
+                            Text(ts)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(theme.tertiaryText)
+                        }
+                    }
                     Text(msg.body)
                         .font(.system(size: 11.5))
                         .fixedSize(horizontal: false, vertical: true)

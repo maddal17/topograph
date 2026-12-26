@@ -293,6 +293,7 @@ final class TopographAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
         manualWindowController?.close()
         mediaWindowController?.close()
+        ReadingPositionStore.shared.flushNow()
         sharedRenderService.terminateSynchronously()
         return .terminateNow
     }

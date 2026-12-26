@@ -406,7 +406,11 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var backdrop: CanvasBackdrop
     var reloadNonce: UUID
     var scrollTarget: MarkdownScrollTarget? = nil
+    var showCommentHighlights: Bool = true
+    var restoreScrollTrigger: (scrollY: Double, scrollRatio: Double, nonce: UUID)? = nil
+    var scrollToTopNonce: UUID? = nil
     var onRendered: (_ durationMs: Int, _ wordCount: Int) -> Void
+    var onReadingPositionChanged: ((Double, Double) -> Void)? = nil
     var onOpenLinkedFile: (URL) -> Void
     var onOpenMediaLightbox: ((MarkdownMediaItem) -> Void)? = nil
     var onOpenMediaGallery: ((MarkdownMediaItem, [MarkdownMediaItem], Int) -> Void)? = nil
@@ -420,7 +424,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
     var onCopyText: ((String, String) -> Void)? = nil
     var onAttachExportBridge: ((MarkdownExportBridge?) -> Void)? = nil
 
-    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText", "openMediaLightbox", "openCodePeek", "openLens", "openRelativeFile", "commentAnchor", "commentAction"]
+    private static let messageNames = ["markdownRendered", "zoomChanged", "copyText", "openMediaLightbox", "openCodePeek", "openLens", "openRelativeFile", "commentAnchor", "commentAction", "readingPositionChanged"]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -466,6 +470,10 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         context.coordinator.pendingZoom = zoomPercent
         context.coordinator.pendingBackdrop = backdrop
         context.coordinator.lastReloadNonce = reloadNonce
+        context.coordinator.lastShowCommentHighlights = showCommentHighlights
+        context.coordinator.pendingRestoreScroll = restoreScrollTrigger.map { ($0.scrollY, $0.scrollRatio) }
+        context.coordinator.lastRestoreScrollNonce = restoreScrollTrigger?.nonce
+        context.coordinator.lastScrollToTopNonce = scrollToTopNonce
 
         if let htmlURL = URL(string: "topograph-markdown://app/markdown.html") {
             webView.load(URLRequest(url: htmlURL))
@@ -527,6 +535,21 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             context.coordinator.applyZoom(zoomPercent)
         }
 
+        if context.coordinator.lastShowCommentHighlights != showCommentHighlights {
+            context.coordinator.applyShowCommentHighlights(showCommentHighlights)
+        }
+
+        if let restoreScrollTrigger, context.coordinator.lastRestoreScrollNonce != restoreScrollTrigger.nonce {
+            context.coordinator.lastRestoreScrollNonce = restoreScrollTrigger.nonce
+            context.coordinator.pendingRestoreScroll = (restoreScrollTrigger.scrollY, restoreScrollTrigger.scrollRatio)
+            context.coordinator.applyPendingRestoreScrollIfReady()
+        }
+
+        if let scrollToTopNonce, context.coordinator.lastScrollToTopNonce != scrollToTopNonce {
+            context.coordinator.lastScrollToTopNonce = scrollToTopNonce
+            context.coordinator.scrollToTop()
+        }
+
         if let scrollTarget, context.coordinator.lastScrollTargetNonce != scrollTarget.nonce {
             context.coordinator.lastScrollTargetNonce = scrollTarget.nonce
             context.coordinator.applyScrollTarget(scrollTarget)
@@ -558,6 +581,10 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
         var lastBackdrop: CanvasBackdrop = .grid
         var lastReloadNonce: UUID?
         var lastScrollTargetNonce: UUID?
+        var lastShowCommentHighlights: Bool = true
+        var lastRestoreScrollNonce: UUID?
+        var pendingRestoreScroll: (scrollY: Double, scrollRatio: Double)?
+        var lastScrollToTopNonce: UUID?
 
         var pendingSource: String = ""
         var pendingRevision: UInt64 = 0
@@ -575,6 +602,7 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             isLoaded = true
             applyBackdrop(pendingBackdrop)
             applyZoom(pendingZoom)
+            applyShowCommentHighlights(lastShowCommentHighlights)
             loadMarkdown(
                 pendingSource,
                 documentIdentity: pendingDocIdentity,
@@ -699,16 +727,37 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
             webView?.evaluateJavaScript("window.setBackdrop('\(mode)');", completionHandler: nil)
         }
 
+        func applyShowCommentHighlights(_ enabled: Bool) {
+            lastShowCommentHighlights = enabled
+            guard isLoaded, let webView else { return }
+            webView.evaluateJavaScript("window.setShowCommentHighlights && window.setShowCommentHighlights(\(enabled ? "true" : "false"));", completionHandler: nil)
+        }
+
+        func applyPendingRestoreScrollIfReady() {
+            guard isLoaded, let webView, let target = pendingRestoreScroll else { return }
+            webView.evaluateJavaScript("window.restoreScrollPosition && window.restoreScrollPosition(\(target.scrollY), \(target.scrollRatio));", completionHandler: nil)
+        }
+
+        func scrollToTop() {
+            pendingRestoreScroll = nil
+            guard isLoaded, let webView else { return }
+            webView.evaluateJavaScript("window.scrollToTopSmooth && window.scrollToTopSmooth();", completionHandler: nil)
+        }
+
         func applyScrollTarget(_ target: MarkdownScrollTarget) {
             guard isLoaded, let webView else { return }
-            switch target.kind {
-            case .heading(let index, let title):
-                let encodedTitle = (try? JSONSerialization.data(withJSONObject: [title]))
+            let encodeJSON: (String) -> String = { s in
+                (try? JSONSerialization.data(withJSONObject: [s]))
                     .flatMap { String(data: $0, encoding: .utf8) }
                     .map { String($0.dropFirst().dropLast()) } ?? "\"\""
-                webView.evaluateJavaScript("window.scrollToHeading && window.scrollToHeading(\(index), \(encodedTitle));", completionHandler: nil)
+            }
+            switch target.kind {
+            case .heading(let index, let title):
+                webView.evaluateJavaScript("window.scrollToHeading && window.scrollToHeading(\(index), \(encodeJSON(title)));", completionHandler: nil)
             case .embeddedDiagram(let index):
                 webView.evaluateJavaScript("window.scrollToEmbeddedDiagram && window.scrollToEmbeddedDiagram(\(index));", completionHandler: nil)
+            case .commentQuote(let anchor, let threadID):
+                webView.evaluateJavaScript("window.scrollToCommentQuote && window.scrollToCommentQuote(\(encodeJSON(anchor)), \(encodeJSON(threadID)));", completionHandler: nil)
             }
         }
 
@@ -803,6 +852,13 @@ struct MarkdownPreviewWebView: NSViewRepresentable {
                let action = body["action"] as? String,
                let threadID = body["threadId"] as? String {
                 parent.onCommentAction?(action, threadID)
+                return
+            }
+
+            if message.name == "readingPositionChanged", let body = message.body as? [String: Any] {
+                let scrollY = (body["scrollY"] as? NSNumber)?.doubleValue ?? 0
+                let scrollRatio = (body["scrollRatio"] as? NSNumber)?.doubleValue ?? 0
+                parent.onReadingPositionChanged?(scrollY, scrollRatio)
             }
         }
 

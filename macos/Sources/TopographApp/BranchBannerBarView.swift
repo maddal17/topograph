@@ -85,6 +85,31 @@ struct BranchBannerBarView: View {
                     .pointingHandCursor()
                 }
 
+                if viewModel.isGitRebaseInProgress {
+                    Button {
+                        viewModel.openRebaseWizard()
+                    } label: {
+                        Label("Resume Rebase…", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(theme.accentAmber)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Continue resolving conflicts from the active rebase")
+                } else {
+                    Button {
+                        viewModel.openRebaseWizard()
+                    } label: {
+                        Label("Rebase on \(viewModel.gitSnapshot.baseBranchName)…", systemImage: "arrow.triangle.pull")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .pointingHandCursor()
+                    .help("Rebase this branch onto \(viewModel.gitSnapshot.baseBranchName) with selective keep/drop wizard")
+                }
+
                 Button {
                     if let curInfo = viewModel.gitSnapshot.branchInfoList.first(where: { $0.isCurrent }) {
                         viewModel.pendingMergeBranch = curInfo

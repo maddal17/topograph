@@ -1,18 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// Native AppKit auto-growing chat composer with Enter-to-send, Shift+Enter newline,
-/// Cmd+Enter send, placeholder rendering, and IME composition safety.
+/// Native AppKit auto-growing composer with Enter / Cmd+Enter / Shift+Enter / Escape support,
+/// placeholder rendering, and IME composition safety.
+/// - When `onCmdSubmit` is `nil` (main chat composer): Enter & Cmd+Enter call `onSubmit`; Shift+Enter inserts newline.
+/// - When `onCmdSubmit` is set (comment composers): Enter calls `onSubmit` (queue pending), Cmd+Enter calls `onCmdSubmit` (send immediately), Shift+Enter inserts newline.
 struct ChatComposerTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var dynamicHeight: CGFloat
     var placeholder: String = "Ask anything about this branch… (/ for commands, @ for files)"
     var isDisabled: Bool = false
     var focusNonce: UUID? = nil
+    var minHeight: CGFloat = 34
+    var maxHeight: CGFloat = 156
+    var fontSize: CGFloat = 13
     var onSubmit: () -> Void
-
-    static let minHeight: CGFloat = 34
-    static let maxHeight: CGFloat = 156
+    var onCmdSubmit: (() -> Void)? = nil
+    var onEscape: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -26,7 +30,7 @@ struct ChatComposerTextView: NSViewRepresentable {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
 
-        let textView = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: Self.minHeight))
+        let textView = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: minHeight))
         textView.delegate = context.coordinator
         textView.drawsBackground = false
         textView.isRichText = false
@@ -40,7 +44,7 @@ struct ChatComposerTextView: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 2, height: 6)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 2
-        textView.font = NSFont.systemFont(ofSize: 13)
+        textView.font = NSFont.systemFont(ofSize: fontSize)
         textView.textColor = NSColor.labelColor
         textView.placeholderString = placeholder
         textView.string = text
@@ -48,6 +52,18 @@ struct ChatComposerTextView: NSViewRepresentable {
         textView.onSubmit = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onSubmit()
         }
+        textView.onCmdSubmit = { [weak coordinator = context.coordinator] in
+            guard let parent = coordinator?.parent else { return }
+            if let cmd = parent.onCmdSubmit {
+                cmd()
+            } else {
+                parent.onSubmit()
+            }
+        }
+        textView.onEscape = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onEscape?()
+        }
+        textView.hasEscapeHandler = (onEscape != nil)
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
@@ -66,6 +82,8 @@ struct ChatComposerTextView: NSViewRepresentable {
 
         textView.placeholderString = placeholder
         textView.isEditable = !isDisabled
+        textView.font = NSFont.systemFont(ofSize: fontSize)
+        textView.hasEscapeHandler = (onEscape != nil)
 
         if textView.string != text {
             context.coordinator.isSyncingFromSwiftUI = true
@@ -115,7 +133,7 @@ struct ChatComposerTextView: NSViewRepresentable {
             let used = layoutManager.usedRect(for: container).height
             let insetH = textView.textContainerInset.height * 2
             let desired = ceil(used + insetH + 2)
-            let clamped = min(ChatComposerTextView.maxHeight, max(ChatComposerTextView.minHeight, desired))
+            let clamped = min(parent.maxHeight, max(parent.minHeight, desired))
             if abs(parent.dynamicHeight - clamped) > 0.5 {
                 parent.dynamicHeight = clamped
             }
@@ -126,13 +144,23 @@ struct ChatComposerTextView: NSViewRepresentable {
 final class ComposerNSTextView: NSTextView {
     var placeholderString: String = ""
     var onSubmit: (() -> Void)?
+    var onCmdSubmit: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var hasEscapeHandler: Bool = false
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 && hasEscapeHandler && !hasMarkedText() {
+            onEscape?()
+            return
+        }
         let isReturn = (event.keyCode == 36 || event.keyCode == 76)
         if isReturn && !hasMarkedText() {
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            // Cmd+Enter always sends; plain Enter sends; Shift+Enter inserts a newline.
-            if mods.contains(.command) || (!mods.contains(.shift) && !mods.contains(.control) && !mods.contains(.option)) {
+            if mods.contains(.command) {
+                (onCmdSubmit ?? onSubmit)?()
+                return
+            }
+            if !mods.contains(.shift) && !mods.contains(.control) && !mods.contains(.option) {
                 onSubmit?()
                 return
             }

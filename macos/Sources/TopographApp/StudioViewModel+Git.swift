@@ -170,6 +170,22 @@ extension StudioViewModel {
             self.gitSnapshot = snapshot
             if let root = snapshot.repoRootURL {
                 self.lastKnownGitFingerprint = GitService.repoStateFingerprint(repoRootURL: root)
+                let authorAndRebase = await Task.detached(priority: .utility) {
+                    (
+                        GitService.currentUserName(repoRootURL: root),
+                        GitService.isRebaseInProgress(repoRootURL: root),
+                        GitService.conflictedFiles(repoRootURL: root)
+                    )
+                }.value
+                if !Task.isCancelled {
+                    self.cachedGitAuthorName = authorAndRebase.0
+                    self.isGitRebaseInProgress = authorAndRebase.1
+                    self.rebaseConflictedFiles = authorAndRebase.2
+                }
+            } else {
+                self.cachedGitAuthorName = nil
+                self.isGitRebaseInProgress = false
+                self.rebaseConflictedFiles = []
             }
             self.isLoadingGit = false
             self.refreshActiveFileGitHistory()
@@ -759,5 +775,122 @@ extension StudioViewModel {
         guard let url = currentFileURL else { return }
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         handleExternalFileChange(url: url, quietIfUnchanged: true)
+    }
+
+    // MARK: - Explorer Context Actions: Restore to Base Branch / Discard to HEAD
+
+    public func canRestoreFileToBaseBranch(url: URL) -> Bool {
+        guard isGitRepository, !isOnBaseBranch else { return false }
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+        return gitSnapshot.changedFilesVsBaseCanonicalPaths.contains(canon)
+            || unsavedBuffers[canon] != nil
+            || gitSnapshot.changes.contains(where: { $0.canonicalPath == canon })
+    }
+
+    public func canDiscardFileChangesToHead(url: URL) -> Bool {
+        guard isGitRepository else { return false }
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+        return gitSnapshot.changes.contains(where: { $0.canonicalPath == canon }) || unsavedBuffers[canon] != nil
+    }
+
+    public func confirmAndRestoreFileToBaseBranch(url: URL) {
+        guard isGitRepository,
+              let repoRoot = gitSnapshot.repoRootURL,
+              let relPath = GitService.relativePath(for: url, repoRootURL: repoRoot) else {
+            return
+        }
+        let baseBranch = gitSnapshot.baseBranchName
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+
+        Task { [weak self] in
+            let existsOnBase = await Task.detached(priority: .userInitiated) {
+                GitService.fileExists(atRef: baseBranch, relativePath: relPath, repoRootURL: repoRoot)
+            }.value
+            guard let self else { return }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = existsOnBase
+                ? "Restore \"\(url.lastPathComponent)\" to \(baseBranch)?"
+                : "Remove \"\(url.lastPathComponent)\" (not on \(baseBranch))?"
+            alert.informativeText = existsOnBase
+                ? "All branch and uncommitted changes to this file will be replaced with the version from \(baseBranch)."
+                : "This file does not exist on \(baseBranch). Restoring to \(baseBranch) will remove it from your working tree."
+            alert.addButton(withTitle: existsOnBase ? "Restore to \(baseBranch)" : "Remove File")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.restoreFileToBranch(relativePath: relPath, baseBranch: baseBranch, repoRootURL: repoRoot)
+            }.value
+            if res.succeeded {
+                self.clearUnsavedBuffer(forCanonicalPath: canon)
+                self.refreshAfterFileRestore(restoredURL: url, canonicalPath: canon, status: existsOnBase ? "Restored \(url.lastPathComponent) to \(baseBranch)" : "Removed \(url.lastPathComponent) (not on \(baseBranch))")
+            } else {
+                self.presentErrorAlert(title: "Could Not Restore File", message: res.displayMessage)
+            }
+        }
+    }
+
+    public func confirmAndDiscardFileToHead(url: URL) {
+        guard isGitRepository,
+              let repoRoot = gitSnapshot.repoRootURL,
+              let relPath = GitService.relativePath(for: url, repoRootURL: repoRoot) else {
+            return
+        }
+        let canon = WorkspaceScanner.canonicalPath(for: url)
+
+        Task { [weak self] in
+            let existsOnHead = await Task.detached(priority: .userInitiated) {
+                GitService.fileExists(atRef: "HEAD", relativePath: relPath, repoRootURL: repoRoot)
+            }.value
+            guard let self else { return }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = existsOnHead
+                ? "Discard uncommitted changes to \"\(url.lastPathComponent)\"?"
+                : "Remove untracked file \"\(url.lastPathComponent)\"?"
+            alert.informativeText = existsOnHead
+                ? "Your working tree and unsaved edits for this file will revert to HEAD."
+                : "This untracked file will be permanently removed from disk."
+            alert.addButton(withTitle: existsOnHead ? "Discard Changes" : "Remove File")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+            let res = await Task.detached(priority: .userInitiated) {
+                GitService.restoreFileToHead(relativePath: relPath, repoRootURL: repoRoot)
+            }.value
+            if res.succeeded {
+                self.clearUnsavedBuffer(forCanonicalPath: canon)
+                self.refreshAfterFileRestore(restoredURL: url, canonicalPath: canon, status: existsOnHead ? "Discarded changes to \(url.lastPathComponent)" : "Removed untracked \(url.lastPathComponent)")
+            } else {
+                self.presentErrorAlert(title: "Could Not Discard Changes", message: res.displayMessage)
+            }
+        }
+    }
+
+    private func refreshAfterFileRestore(restoredURL: URL, canonicalPath: String, status: String) {
+        let stillExists = FileManager.default.fileExists(atPath: restoredURL.path)
+        if activeCanonicalFilePath == canonicalPath {
+            if stillExists, let diskText = try? String(contentsOf: restoredURL, encoding: .utf8) {
+                hasExternalDiskConflict = false
+                fileWatcher.acknowledgeActiveFileOnDisk(restoredURL)
+                let mode = BPMNSupport.detectMode(for: restoredURL, content: diskText)
+                loadFreshContent(diskText, url: restoredURL, savedBaseline: diskText, dirty: false, preferredMode: mode)
+            } else {
+                finishClosingDeletedFile(canonicalPath: canonicalPath)
+            }
+        }
+        if let secURL = secondarySplitFileURL, WorkspaceScanner.canonicalPath(for: secURL) == canonicalPath {
+            if stillExists {
+                refreshSecondarySplitFromDiskIfChanged()
+            } else {
+                closeSecondarySplit()
+            }
+        }
+        refreshWorkspaceTree(silent: true, runLint: false)
+        refreshGitStatus()
+        showTransientStatus(status)
     }
 }

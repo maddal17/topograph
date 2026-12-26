@@ -16,7 +16,7 @@ public enum DiagramDocumentMode: String, Codable, Sendable, Equatable {
     }
 
     public var supportsCompareMode: Bool {
-        self == .plantUML || self == .bpmn || self == .mermaid || self == .likeC4 || self == .sqlDDL || self == .swagger || self == .jsonData
+        self == .plantUML || self == .bpmn || self == .mermaid || self == .likeC4 || self == .whiteboard || self == .sqlDDL || self == .swagger || self == .jsonData
     }
 
     public var isStructuredCompareMode: Bool {

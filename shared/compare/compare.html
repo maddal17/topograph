@@ -1091,6 +1091,103 @@
     attachDiffInteractions(svgEl, itemById);
   }
 
+  function renderWhiteboardSemanticComposite(baseSvgText, targetSvgText, report) {
+    const baseSvg = parseSvgElement(baseSvgText);
+    const targetSvg = parseSvgElement(targetSvgText);
+    if (!baseSvg || !targetSvg) throw new Error('Invalid Whiteboard SVG output.');
+
+    scopeSvgIds(baseSvg, 'wbb_');
+    scopeSvgIds(targetSvg, 'wbt_');
+
+    const vbBase = parseSvgViewBox(baseSvg);
+    const vbTarget = parseSvgViewBox(targetSvg);
+    const vbUnion = unionViewBox(vbBase, vbTarget, 0, 0, 32);
+
+    const outSvg = createSvgNode('svg', {
+      viewBox: `${vbUnion.x} ${vbUnion.y} ${vbUnion.width} ${vbUnion.height}`,
+      width: Math.round(vbUnion.width),
+      height: Math.round(vbUnion.height)
+    });
+
+    const targetGroup = createSvgNode('g', { id: 'cmp-wb-target' });
+    while (targetSvg.firstChild) targetGroup.appendChild(targetSvg.firstChild);
+
+    const unchangedSet = new Set(report.unchangedTargetIds || []);
+    targetGroup.querySelectorAll('[data-cell-id]').forEach((el) => {
+      const id = el.getAttribute('data-cell-id');
+      if (id && unchangedSet.has(id)) {
+        el.style.opacity = String(options.contextOpacity);
+      }
+    });
+
+    const badgeGroup = createSvgNode('g', { id: 'cmp-wb-badges' });
+    for (const item of (report.items || [])) {
+      const id = item.targetElementId;
+      if (!id) continue;
+      const el = targetGroup.querySelector(`[data-cell-id="${CSS.escape(id)}"]`);
+      if (!el) continue;
+
+      if (item.kind === 'added' && options.showAdded) {
+        el.classList.add('cmp-added');
+        el.setAttribute('data-diff-id', item.id);
+        if (item.targetBounds) {
+          drawBadgePill(badgeGroup, item.targetBounds.x + item.targetBounds.width, item.targetBounds.y, '+', '#16a34a');
+        }
+      } else if (item.kind === 'modified' && options.showModified) {
+        el.classList.add('cmp-modified');
+        el.setAttribute('data-diff-id', item.id);
+        if (item.targetBounds) {
+          drawBadgePill(badgeGroup, item.targetBounds.x + item.targetBounds.width, item.targetBounds.y, '~', '#d97706');
+        }
+      } else if (item.kind === 'moved' && options.showMoved) {
+        el.classList.add('cmp-moved');
+        el.setAttribute('data-diff-id', item.id);
+        if (item.targetBounds) {
+          drawBadgePill(badgeGroup, item.targetBounds.x + item.targetBounds.width, item.targetBounds.y, '↔', '#2563eb');
+        }
+      }
+    }
+
+    const ghostGroup = createSvgNode('g', { id: 'cmp-wb-ghosts' });
+    for (const item of (report.items || [])) {
+      if (item.kind === 'removed' && options.showRemoved && item.baseElementId) {
+        const bEl = baseSvg.querySelector(`[data-cell-id="${CSS.escape(item.baseElementId)}"]`);
+        if (bEl) {
+          const clone = bEl.cloneNode(true);
+          clone.classList.add('cmp-removed-ghost');
+          clone.setAttribute('data-diff-id', item.id);
+          ghostGroup.appendChild(clone);
+        }
+        if (item.baseBounds) {
+          drawBadgePill(ghostGroup, item.baseBounds.x + item.baseBounds.width, item.baseBounds.y, '−', '#dc2626');
+        }
+      } else if (item.kind === 'moved' && options.showMoved && item.baseElementId) {
+        const bEl = baseSvg.querySelector(`[data-cell-id="${CSS.escape(item.baseElementId)}"]`);
+        if (bEl) {
+          const clone = bEl.cloneNode(true);
+          clone.classList.add('cmp-moved-ghost');
+          ghostGroup.appendChild(clone);
+        }
+      }
+    }
+
+    outSvg.appendChild(ghostGroup);
+    outSvg.appendChild(targetGroup);
+    outSvg.appendChild(badgeGroup);
+
+    naturalWidth = vbUnion.width;
+    naturalHeight = vbUnion.height;
+    hostBase.innerHTML = '';
+    hostTarget.innerHTML = '';
+    hostTarget.appendChild(outSvg);
+    hostTarget.style.width = `${Math.round(vbUnion.width)}px`;
+    hostTarget.style.height = `${Math.round(vbUnion.height)}px`;
+    hostBase.style.width = `${Math.round(vbUnion.width)}px`;
+    hostBase.style.height = `${Math.round(vbUnion.height)}px`;
+    layoutDriftPx = 0;
+    collidingGhostCount = 0;
+  }
+
   function renderPlantUMLAlignedOverlay(baseSvgText, targetSvgText, report) {
     const baseSvg = parseSvgElement(baseSvgText);
     const targetSvg = parseSvgElement(targetSvgText);
@@ -1478,6 +1575,8 @@
       if (lens === 'diff') {
         if (payload.format === 'bpmn') {
           renderBPMNSemanticComposite(baseSvgText, targetSvgText, payload.diffReport);
+        } else if (payload.format === 'whiteboard') {
+          renderWhiteboardSemanticComposite(baseSvgText, targetSvgText, payload.diffReport);
         } else if (payload.strategy === 'plantUmlUnifiedGraph' && payload.mergedSVG) {
           renderPlantUMLUnifiedDiff(payload.mergedSVG, payload.diffReport);
         } else {
